@@ -131,8 +131,31 @@ export class FicoSdPostingService {
             CUSTOMER_ADVANCE: 'CUSTOMER_ADVANCE',
             BANK_CHARGES: 'BANK_CHARGES',
             SALES_RETURN: 'SALES_RETURN',
+            SALES_DISCOUNT: 'SALES_DISCOUNT',
         }
         return map[transactionType] ?? transactionType
+    }
+
+    /** Optional determination — missing mapping returns null (net-revenue fallback). */
+    private async tryResolveRuleAccount(
+        companyId: string,
+        postingDate: Date,
+        currency: string,
+        transactionType: string,
+        side: 'DEBIT' | 'CREDIT',
+    ): Promise<string | null> {
+        try {
+            return await this.resolveRuleAccount(
+                companyId,
+                postingDate,
+                currency,
+                transactionType,
+                side,
+                null,
+            )
+        } catch {
+            return null
+        }
     }
 
     private async merchantFeeParts(methodCode: string, gross: Prisma.Decimal) {
@@ -328,10 +351,14 @@ export class FicoSdPostingService {
             where: { id: sale.salesOrderId },
             select: {
                 branchId: true,
+                discountAmount: true,
                 lines: {
                     select: {
+                        quantity: true,
                         taxAmount: true,
                         lineTotal: true,
+                        listUnitPrice: true,
+                        discountAmount: true,
                         materialId: true,
                         material: {
                             select: {
@@ -354,6 +381,14 @@ export class FicoSdPostingService {
             ) ?? new Decimal(sale.taxAmount ?? 0)
         const totalAmount = new Decimal(sale.totalAmount)
         const netRevenue = totalAmount.minus(totalVat)
+        const lineDiscountTotal =
+            order?.lines.reduce((sum, line) => {
+                const perUnit = new Decimal(line.discountAmount ?? 0)
+                if (perUnit.lte(0)) return sum
+                return sum.plus(perUnit.mul(line.quantity ?? 1))
+            }, new Decimal(0)) ?? new Decimal(0)
+        const headerDiscount = new Decimal(order?.discountAmount ?? 0)
+        const discountTotal = lineDiscountTotal.plus(headerDiscount)
 
         const lines: FlatLine[] = []
         const tenderCtx = {
@@ -395,17 +430,43 @@ export class FicoSdPostingService {
             })
         }
 
-        if (netRevenue.gt(0)) {
+        const salesDiscountAccountId =
+            discountTotal.gt(0)
+                ? await this.tryResolveRuleAccount(
+                      payload.companyId,
+                      postingDate,
+                      currency,
+                      'SALES_DISCOUNT',
+                      'DEBIT',
+                  )
+                : null
+        const postGrossWithContra =
+            Boolean(salesDiscountAccountId) && discountTotal.gt(0)
+        const revenueBase = postGrossWithContra
+            ? netRevenue.plus(discountTotal)
+            : netRevenue
+
+        if (revenueBase.gt(0)) {
             const revenueCredits = await this.buildPosRevenueCreditLines({
                 companyId: payload.companyId,
                 postingDate,
                 currency,
                 orderNumber: sale.orderNumber,
-                netRevenue,
+                netRevenue: revenueBase,
                 orderLines: order?.lines ?? [],
                 defaultRevenueAccountId: settings.defaultSalesRevenueAccountId,
+                useListPriceGross: postGrossWithContra,
             })
             lines.push(...revenueCredits)
+        }
+
+        if (postGrossWithContra && salesDiscountAccountId) {
+            lines.push({
+                glAccountId: salesDiscountAccountId,
+                debit: discountTotal,
+                credit: new Decimal(0),
+                description: `Sales discount · ${sale.orderNumber}`,
+            })
         }
 
         if (totalVat.gt(0)) {
@@ -951,8 +1012,11 @@ export class FicoSdPostingService {
         orderNumber: string
         netRevenue: Decimal
         orderLines: Array<{
+            quantity?: Decimal | null
             taxAmount: Decimal | null
             lineTotal: Decimal | null
+            listUnitPrice?: Decimal | null
+            discountAmount?: Decimal | null
             materialId: string | null
             material: {
                 materialCode: string | null
@@ -962,6 +1026,8 @@ export class FicoSdPostingService {
             } | null
         }>
         defaultRevenueAccountId: string | null
+        /** When true, allocate revenue from list price (gross before discount). */
+        useListPriceGross?: boolean
     }): Promise<FlatLine[]> {
         const buckets = new Map<
             string,
@@ -969,7 +1035,17 @@ export class FicoSdPostingService {
         >()
         if (input.orderLines.length) {
             for (const line of input.orderLines) {
-                const lineGross = new Decimal(line.lineTotal ?? 0)
+                const qty = new Decimal(line.quantity ?? 1)
+                const discountedGross = new Decimal(line.lineTotal ?? 0)
+                const listGross =
+                    line.listUnitPrice != null
+                        ? new Decimal(line.listUnitPrice).mul(qty)
+                        : discountedGross.plus(
+                              new Decimal(line.discountAmount ?? 0).mul(qty),
+                          )
+                const lineGross = input.useListPriceGross
+                    ? listGross
+                    : discountedGross
                 const lineTax = new Decimal(line.taxAmount ?? 0)
                 const lineNet = Decimal.max(
                     lineGross.minus(lineTax),

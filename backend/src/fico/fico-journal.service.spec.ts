@@ -119,4 +119,90 @@ describe('FicoJournalService', () => {
             'rule-2',
         ])
     })
+
+    it('reverses the original MM_GI journal for GoodsIssueReversed events', async () => {
+        const prisma = {
+            ficoJournalEntry: {
+                findUnique: jest.fn().mockResolvedValue(null),
+                findFirst: jest.fn().mockResolvedValue({
+                    id: 'gi-journal-1',
+                    status: 'POSTED',
+                    documentNumber: 'GI-2026-000023',
+                }),
+            },
+            mmAccountingEvent: {
+                update: jest.fn().mockResolvedValue({}),
+            },
+        }
+        const service = new FicoJournalService(
+            prisma as never,
+            { canPostToPeriod: jest.fn() } as never,
+            { validate: jest.fn() } as never,
+            {
+                allocateDocumentNumber: jest.fn(),
+                persistJournalInTransaction: jest.fn(),
+                assertBalancedLines: jest.fn(),
+            } as never,
+            { resolveMmPosting: jest.fn() } as never,
+        )
+
+        const reverseEntry = jest
+            .spyOn(service, 'reverseEntry')
+            .mockResolvedValue({
+                originalId: 'gi-journal-1',
+                originalStatus: 'REVERSED',
+                reversalId: 'vp-journal-1',
+                reversalDocumentNumber: 'VP-2026-000017',
+                reversalPostedAt: new Date('2026-12-01T00:00:00.000Z'),
+            })
+
+        await expect(
+            service.createFromAccountingEvent({
+                schemaVersion: 'v2',
+                eventType: 'GoodsIssueReversed',
+                companyId: 'company-1',
+                postingDate: '2026-12-01T00:00:00.000Z',
+                transactionDate: '2026-12-01T00:00:00.000Z',
+                currencyCode: 'PHP',
+                documentType: 'GOODS_ISSUE',
+                documentId: 'gi-doc-1',
+                sourceModule: 'STOCK_OPS',
+                accountingEffects: ['INVENTORY_INCREASE'],
+                lines: [],
+                financiallyRelevant: true,
+                mmAccountingEventId: 'event-gi-rev-1',
+            }),
+        ).resolves.toEqual({
+            created: true,
+            duplicate: true,
+            journalEntryId: 'vp-journal-1',
+        })
+
+        expect(prisma.ficoJournalEntry.findFirst).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    sourceDocumentId: 'gi-doc-1',
+                    documentType: 'MM_GI',
+                }),
+            }),
+        )
+        expect(reverseEntry).toHaveBeenCalledWith(
+            'gi-journal-1',
+            expect.objectContaining({
+                companyId: 'company-1',
+                reason: expect.stringContaining('Goods issue reversal'),
+            }),
+            expect.objectContaining({ id: 'MM_GI_REVERSE' }),
+            { operationalSourceReversal: true },
+        )
+        expect(prisma.mmAccountingEvent.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { id: 'event-gi-rev-1' },
+                data: expect.objectContaining({
+                    status: 'CONSUMED',
+                    journalEntryId: 'vp-journal-1',
+                }),
+            }),
+        )
+    })
 })

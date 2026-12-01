@@ -70,6 +70,9 @@ describe('FicoAccountsReceivableService', () => {
             ficoJournalEntry: {
                 findUnique: jest.fn().mockResolvedValue(null),
             },
+            ficoArPayment: {
+                findUnique: jest.fn().mockResolvedValue(null),
+            },
             ficoCompanyAccountingSettings: {
                 findFirst: jest.fn().mockResolvedValue({
                     chartOfAccountsId: 'coa-1',
@@ -127,6 +130,7 @@ describe('FicoAccountsReceivableService', () => {
             resolveFlatLines: jest.fn().mockResolvedValue([]),
         }
         const treasuryPayment = { resolvePaymentAccount: jest.fn() }
+        const paymentAttachments = { saveAttachment: jest.fn() }
         const service = new FicoAccountsReceivableService(
             prisma,
             access as any,
@@ -135,6 +139,8 @@ describe('FicoAccountsReceivableService', () => {
             journal as any,
             sdPosting as any,
             treasuryPayment as any,
+            paymentAttachments as any,
+            {} as any,
         )
         return { service, prisma, journal, tx, access }
     }
@@ -411,9 +417,9 @@ describe('FicoAccountsReceivableService', () => {
         } as any)
 
         expect(access.assertAccess).toHaveBeenCalled()
-        expect(aging.buckets.CURRENT.toString()).toBe('10')
-        expect(aging.buckets.D1_30.toString()).toBe('20')
-        expect(aging.buckets.D90_PLUS.toString()).toBe('30')
+        expect(aging.buckets.current.toString()).toBe('10')
+        expect(aging.buckets.days1To30.toString()).toBe('20')
+        expect(aging.buckets.over90.toString()).toBe('30')
         expect(prisma.ficoArOpenItem.findMany).toHaveBeenCalled()
     })
 
@@ -615,6 +621,8 @@ describe('FicoAccountsReceivableService', () => {
             {} as never,
             { isSdAccountingPayload: () => false, resolveFlatLines: jest.fn() } as never,
             { resolvePaymentAccount: jest.fn() } as never,
+            {} as never,
+            {} as never,
         )
         expect(
             service.supportsAccountingPayload({
@@ -643,6 +651,8 @@ describe('FicoAccountsReceivableService', () => {
                 resolveFlatLines: jest.fn(),
             } as never,
             { resolvePaymentAccount: jest.fn() } as never,
+            {} as never,
+            {} as never,
         )
         const result = await service.postFromAccountingEvent({
             eventType: 'PosSaleCompleted',

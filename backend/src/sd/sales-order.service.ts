@@ -12,6 +12,7 @@ import { Decimal } from '@prisma/client/runtime/library'
 import { randomUUID } from 'crypto'
 import { PrismaService } from '../prisma/prisma.service'
 import { PricingResolutionService } from './pricing-resolution.service'
+import { DiscountResolutionService } from './discount/discount-resolution.service'
 import {
     ChangeSalesOrderLineQtyDto,
     CheckoutPaymentMethod,
@@ -165,6 +166,7 @@ export class SalesOrderService {
         private commercialAvailability: CommercialAvailabilityService,
         private invoices: SalesInvoiceService,
         private pricingResolution: PricingResolutionService,
+        private discountResolution: DiscountResolutionService,
         @Optional() private readonly arCreditCheck?: FicoArCreditCheckService,
     ) {}
 
@@ -514,14 +516,21 @@ export class SalesOrderService {
         })
         if (existing) return existing
 
-        await this.resolveAndSetUnitPrices(dto.divisionId, dto.lines, dto.channel, dto.promoCode)
-        const totals = this.verifyRetailTotals(dto)
         const isPos = dto.channel === 'POS'
         if (isPos && !dto.branchId) {
             throw new BadRequestException(
                 'Select a branch before completing a POS sale.',
             )
         }
+        await this.resolveAndSetUnitPrices(
+            dto.divisionId,
+            dto.lines,
+            dto.channel,
+            dto.promoCode,
+            dto.branchId,
+        )
+        this.applyResolvedPricesToLines(dto.lines)
+        const totals = this.verifyRetailTotals(dto)
         const account = await this.requireSignedInClient(
             dto.channel,
             [dto.divisionId],
@@ -694,7 +703,9 @@ export class SalesOrderService {
                 items,
                 master.channel,
                 dto.promoCode,
+                master.branchId,
             )
+            this.applyResolvedPricesToLines(items)
             await this.verifyCatalogPrices(divisionId, items)
         }
         const totals = this.verifyRetailTotals(master)
@@ -1173,8 +1184,35 @@ export class SalesOrderService {
                         variantSku: variant?.sku ?? null,
                         variantBarcode: variant?.barcode ?? null,
                         quantity: new Decimal(line.quantity),
-                        unitPrice: new Decimal(line.unitPrice),
-                        lineTotal: new Decimal(line.lineTotal),
+                        unitPrice: new Decimal(
+                            (line as any)._resolvedUnitPrice ?? line.unitPrice,
+                        ),
+                        lineTotal: new Decimal(
+                            (line as any)._resolvedUnitPrice != null
+                                ? Number((line as any)._resolvedUnitPrice) *
+                                      Number(line.quantity)
+                                : line.lineTotal,
+                        ),
+                        listUnitPrice:
+                            (line as any)._resolvedListUnitPrice != null
+                                ? new Decimal((line as any)._resolvedListUnitPrice)
+                                : null,
+                        discountTemplateId:
+                            (line as any)._resolvedDiscountTemplateId ?? null,
+                        discountCode:
+                            (line as any)._resolvedDiscountCode ?? null,
+                        discountName:
+                            (line as any)._resolvedDiscountName ?? null,
+                        discountType:
+                            (line as any)._resolvedDiscountType ?? null,
+                        discountValue:
+                            (line as any)._resolvedDiscountValue != null
+                                ? new Decimal((line as any)._resolvedDiscountValue)
+                                : null,
+                        discountAmount:
+                            (line as any)._resolvedDiscountPerUnit != null
+                                ? new Decimal((line as any)._resolvedDiscountPerUnit)
+                                : null,
                         integrationStatus:
                             isPos && !deferred ? 'FULFILLED' : 'OPEN',
                     }
@@ -1833,31 +1871,53 @@ export class SalesOrderService {
         return start
     }
 
+    /** Rewrite submitted line money fields from discount/pricing resolution. */
+    private applyResolvedPricesToLines(
+        lines: ReadonlyArray<CreateRetailSalesOrderLineDto>,
+    ) {
+        for (const line of lines) {
+            const resolvedRaw = (line as any)?._resolvedUnitPrice
+            const resolvedPrice = Number(resolvedRaw)
+            if (!Number.isFinite(resolvedPrice) || resolvedPrice < 0) continue
+            ;(line as any).unitPrice = resolvedPrice
+            ;(line as any).lineTotal = new Decimal(resolvedPrice)
+                .times(line.quantity)
+                .toDecimalPlaces(2)
+                .toNumber()
+        }
+    }
+
     /**
-     * Resolve unit prices for each order line using active pricing conditions,
-     * then set the resolved unitPrice on each line for subsequent verification.
-     *
-     * Channel → customerType mapping:
-     *   POS / ecommerce walk-in → 'RETAIL'
-     *   B2B / wholesale customer → 'B2B'
-     *   Unknown → 'RETAIL' (prefer retail for storefront)
+     * Resolve unit prices for each order line using Discount Management
+     * (with legacy pricing-condition fallback), then stamp `_resolved*` fields.
      */
     private async resolveAndSetUnitPrices(
         divisionId: string,
         lines: ReadonlyArray<CreateRetailSalesOrderLineDto>,
         channel: string,
         promoCode?: string | null,
+        branchId?: string | null,
     ) {
-        // Map channel to customerType
-        const customerType = channel === 'POS' || channel === 'WEBSITE'
-            ? 'RETAIL'
-            : 'RETAIL' // default; B2B path should pass customerType explicitly
+        let companyId: string | null = null
+        if (branchId) {
+            const branch = await this.prisma.branch.findUnique({
+                where: { id: branchId },
+                select: { companyId: true },
+            })
+            companyId = branch?.companyId ?? null
+        }
+        if (!companyId) {
+            try {
+                companyId = await this.mmPipeline.resolveCheckoutCompanyId()
+            } catch {
+                companyId = null
+            }
+        }
 
         for (const line of lines) {
-            // Load product to get productId for resolver
             const product = await this.prisma.sdProduct.findFirst({
                 where: { divisionId, sku: line.sku },
-                select: { id: true, sku: true },
+                select: { id: true, sku: true, price: true },
             })
 
             if (!product) {
@@ -1866,6 +1926,34 @@ export class SalesOrderService {
                 )
             }
 
+            if (companyId) {
+                const resolved = await this.discountResolution.resolveForProduct({
+                    companyId,
+                    branchId,
+                    productId: product.id,
+                    listUnitPrice: Number(product.price),
+                })
+                ;(line as any)._resolvedUnitPrice = Number(resolved.unitPrice)
+                ;(line as any)._resolvedListUnitPrice = Number(
+                    resolved.listUnitPrice,
+                )
+                ;(line as any)._resolvedDiscountPerUnit = Number(
+                    resolved.discountPerUnit,
+                )
+                ;(line as any)._resolvedDiscountTemplateId =
+                    resolved.discountTemplateId
+                ;(line as any)._resolvedDiscountCode = resolved.discountCode
+                ;(line as any)._resolvedDiscountName = resolved.discountName
+                ;(line as any)._resolvedDiscountType = resolved.discountType
+                ;(line as any)._resolvedDiscountValue = resolved.discountValue
+                    ? Number(resolved.discountValue)
+                    : null
+                continue
+            }
+
+            // Fallback: legacy pricing conditions when company scope is unavailable.
+            const customerType =
+                channel === 'POS' || channel === 'WEBSITE' ? 'RETAIL' : 'RETAIL'
             const resolved = await this.pricingResolution.resolveUnitPrice({
                 productId: product.id,
                 sku: line.sku,
@@ -1874,15 +1962,15 @@ export class SalesOrderService {
                 customerType,
                 promoCode,
             })
-
-            // Store resolved price on the line - we'll use a type assertion
-            // since CreateRetailSalesOrderLineDto has unitPrice as required
             ;(line as any)._resolvedUnitPrice = resolved.unitPrice
+            ;(line as any)._resolvedListUnitPrice = resolved.baseUnitPrice
             ;(line as any)._resolvedDiscountPerUnit = resolved.discountPerUnit
-            ;(line as any)._resolvedAppliedConditionId = resolved.appliedConditionId
-            ;(line as any)._resolvedAppliedConditionCode = resolved.appliedConditionCode
-            ;(line as any)._resolvedAppliedValueType = resolved.appliedValueType
-            ;(line as any)._resolvedAppliedValue = resolved.appliedValue
+            ;(line as any)._resolvedDiscountTemplateId = null
+            ;(line as any)._resolvedDiscountCode =
+                resolved.appliedConditionCode
+            ;(line as any)._resolvedDiscountName = null
+            ;(line as any)._resolvedDiscountType = null
+            ;(line as any)._resolvedDiscountValue = resolved.appliedValue
         }
     }
 

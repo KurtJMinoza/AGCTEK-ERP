@@ -13,6 +13,7 @@ import { PrismaService } from '../../prisma/prisma.service'
 import { GoodsIssueService } from '../../mm/stock-ops/goods-issue.service'
 import { buildMaterialTaxProjection } from '../../mm/materials/material-tax'
 import { SalesOrderService } from '../sales-order.service'
+import { DiscountResolutionService } from '../discount/discount-resolution.service'
 import { MaterialResolutionService } from '../material-resolution.service'
 import { SdEventEmitterService } from '../sd-event-emitter.service'
 import { SD_EVENTS } from '../sd-event.types'
@@ -222,6 +223,7 @@ export class PosCheckoutService {
         private readonly salesOrders: SalesOrderService,
         private readonly sessions: PosSessionService,
         private readonly materials: MaterialResolutionService,
+        private readonly discounts: DiscountResolutionService,
         private readonly goodsIssue: GoodsIssueService,
         private readonly sdEvents: SdEventEmitterService,
         private readonly customers: PosCustomerService,
@@ -247,6 +249,7 @@ export class PosCheckoutService {
             dto.divisionId,
             dto.lines,
             dto.companyId,
+            dto.branchId,
         )
         const subtotal = round2(
             lines.reduce((sum, line) => sum + line.lineTotal, 0),
@@ -488,6 +491,7 @@ export class PosCheckoutService {
             dto.divisionId,
             dto.lines,
             session.companyId,
+            dto.branchId,
         )
         const subtotal = round2(
             lines.reduce((sum, line) => sum + line.lineTotal, 0),
@@ -1226,7 +1230,7 @@ export class PosCheckoutService {
         )
     }
 
-    /** Cart lines → material, MM tax classification and the line tax split. */
+    /** Cart lines → discount, material, MM tax classification and the line tax split. */
     private async resolveLines(
         divisionId: string,
         lines: ReadonlyArray<{
@@ -1238,6 +1242,7 @@ export class PosCheckoutService {
             unitPrice: number
         }>,
         companyId: string,
+        branchId?: string | null,
     ): Promise<ResolvedLine[]> {
         const resolved: ResolvedLine[] = []
 
@@ -1271,14 +1276,21 @@ export class PosCheckoutService {
                 materialId = assignment.materialId
             }
 
-            const lineTotal = round2(line.unitPrice * line.quantity)
+            const discount = await this.discounts.resolveForProduct({
+                companyId,
+                branchId,
+                productId: product.id,
+                listUnitPrice: product.price,
+            })
+            const unitPrice = round2(Number(discount.unitPrice))
+            const lineTotal = round2(unitPrice * line.quantity)
             resolved.push({
                 sku: line.sku,
                 variantId: line.variantId,
                 variantName: line.variantName,
                 description: line.description,
                 quantity: line.quantity,
-                unitPrice: round2(line.unitPrice),
+                unitPrice,
                 lineTotal,
                 materialId,
                 taxClassification: null,

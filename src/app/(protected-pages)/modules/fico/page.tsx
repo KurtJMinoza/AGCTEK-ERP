@@ -28,7 +28,7 @@ const FICO_SUBMODULES = [
     'tax-codes',
     'document-types-fi',
     'accounting-events',
-    'ar-open-items',
+    'customer-accounts',
 ]
 export default async function Page() {
     return (

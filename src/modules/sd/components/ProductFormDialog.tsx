@@ -48,6 +48,11 @@ import {
     type ProductInput,
     type SdProductRecord,
 } from '../services/productCatalogService'
+import {
+    numericDiscountValue,
+    resolveDiscount,
+} from '../services/discountService'
+import { formatSdMoney } from './SdDataTableCells'
 
 const MAX_PRICE = 999_999_999.99
 
@@ -138,6 +143,73 @@ const productSchema = z
  * assignment. VARIABLE products link one material per variant instead, and
  * non-stock / service products carry no inventory link at all.
  */
+function ProductDiscountPreview({
+    companyId,
+    productId,
+    listUnitPrice,
+}: {
+    companyId: string
+    productId: string
+    listUnitPrice: number
+}) {
+    const [loading, setLoading] = useState(false)
+    const [message, setMessage] = useState<string | null>(null)
+    const [line, setLine] = useState<string | null>(null)
+
+    useEffect(() => {
+        if (!companyId || !productId || listUnitPrice <= 0) {
+            setLine(null)
+            setMessage(null)
+            return
+        }
+        let alive = true
+        setLoading(true)
+        resolveDiscount({ companyId, productId, listUnitPrice })
+            .then((r) => {
+                if (!alive) return
+                if (r.discountCode) {
+                    setLine(
+                        `${r.discountCode} (${r.discountName ?? 'discount'}) → net ${formatSdMoney(numericDiscountValue(r.unitPrice))}`,
+                    )
+                    setMessage(null)
+                } else {
+                    setLine(null)
+                    setMessage('No active discount applies for this company.')
+                }
+            })
+            .catch((err: unknown) => {
+                if (!alive) return
+                setLine(null)
+                setMessage(
+                    err instanceof Error
+                        ? err.message
+                        : 'Unable to resolve discount',
+                )
+            })
+            .finally(() => {
+                if (alive) setLoading(false)
+            })
+        return () => {
+            alive = false
+        }
+    }, [companyId, productId, listUnitPrice])
+
+    if (loading) {
+        return (
+            <p className="mt-1 text-xs text-gray-500">Checking discount…</p>
+        )
+    }
+    if (line) {
+        return (
+            <p className="mt-1 text-xs text-primary">{line}</p>
+        )
+    }
+    if (message) {
+        return <p className="mt-1 text-xs text-gray-500">{message}</p>
+    }
+    return null
+}
+
 const buildProductSchema = (editing: boolean) =>
     productSchema.refine(
         (values) =>
@@ -1479,6 +1551,13 @@ const ProductFormDialog = ({
                                 />
                             )}
                         />
+                        {editing && product?.id && companyId ? (
+                            <ProductDiscountPreview
+                                companyId={companyId}
+                                productId={product.id}
+                                listUnitPrice={Number(watchedPrice) || 0}
+                            />
+                        ) : null}
                     </FormItem>
                     <FormItem
                         label={

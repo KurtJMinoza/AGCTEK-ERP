@@ -290,27 +290,9 @@ export class FicoAccountingEventProcessorService {
             return
         }
 
-        if (payload.eventType === 'PosCollectionCompleted') {
-            const collection = payload as MmAccountingDispatchPayload & {
-                collectedAmount?: string
-            }
-            try {
-                await this.accountsReceivable.applyPosCollectionToOpenItem({
-                    companyId: payload.companyId,
-                    collectionId: payload.documentId,
-                    journalEntryId,
-                    collectedAmount: collection.collectedAmount,
-                })
-            } catch (error) {
-                this.logger.error(
-                    `POS AR open-item collection sync failed for ${payload.documentId}: ${
-                        error instanceof Error ? error.message : String(error)
-                    }`,
-                )
-                throw error
-            }
-            return
-        }
+        // PosCollectionCompleted: open-item allocation is owned exclusively by
+        // FicoAccountsReceivableService.postPosCollection (via handleAccountingPayload).
+        // Do not call applyPosCollectionToOpenItem here — that double-cleared OIs.
 
         if (payload.eventType === 'ExtPlatformSaleApproved') {
             try {

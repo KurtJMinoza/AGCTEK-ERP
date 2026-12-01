@@ -295,6 +295,10 @@ export class PosQuoteDto {
     @IsNotEmpty()
     companyId!: string
 
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
     @IsIn(RETAIL_SALES_DIVISIONS)
     divisionId!: (typeof RETAIL_SALES_DIVISIONS)[number]
 

@@ -56,6 +56,9 @@ import { FicoAccountsPayableService } from './fico-accounts-payable.service'
 import { FicoApPaymentProposalService } from './fico-ap-payment-proposal.service'
 import { FicoApPaymentVoucherService } from './fico-ap-payment-voucher.service'
 import { FicoApDocumentAttachmentService } from './fico-ap-document-attachment.service'
+import { FicoArCollectionProposalService } from './fico-ar-collection-proposal.service'
+import { FicoArDocumentAttachmentService } from './fico-ar-document-attachment.service'
+import { FicoArPaymentAttachmentService } from './fico-ar-payment-attachment.service'
 import { FicoAccountsReceivableController } from './fico-accounts-receivable.controller'
 import { FicoAccountsReceivableService } from './fico-accounts-receivable.service'
 import { FicoGrIrController } from './fico-grir.controller'
@@ -102,6 +105,9 @@ import { FicoTaxReconciliationService } from './fico-tax-reconciliation.service'
         FicoApPaymentProposalService,
         FicoApPaymentVoucherService,
         FicoApDocumentAttachmentService,
+        FicoArPaymentAttachmentService,
+        FicoArDocumentAttachmentService,
+        FicoArCollectionProposalService,
         FicoAccountsReceivableService,
         FicoGrIrOpenItemService,
         FicoGrIrWorkbenchService,

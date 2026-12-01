@@ -20,4 +20,12 @@ describe('merchandisingGlCodesForCategory', () => {
             '4004',
         )
     })
+
+    it('maps SKINCARE to skincare revenue, COGS, and inventory codes', () => {
+        expect(merchandisingGlCodesForCategory('SKINCARE')).toEqual({
+            revenue: '4018',
+            cogs: '5016',
+            inventory: '1316',
+        })
+    })
 })

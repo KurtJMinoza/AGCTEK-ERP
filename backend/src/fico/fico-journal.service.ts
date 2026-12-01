@@ -450,6 +450,82 @@ export class FicoJournalService {
             }
         }
 
+        /**
+         * Operational MM reversals must flip the *original* posted journal
+         * (same accounts, reversalOf link, original status → REVERSED).
+         * Do not re-resolve account determination — that leaves the original
+         * POSTED and posts an unlinked offset document (e.g. VP without
+         * linking GI).
+         */
+        if (
+            (payload.eventType === 'GoodsIssueReversed' ||
+                payload.eventType === 'GoodsReceiptReversed') &&
+            payload.documentId
+        ) {
+            const originalDocumentType =
+                payload.eventType === 'GoodsIssueReversed' ? 'MM_GI' : 'MM_GR'
+            const original = await this.prisma.ficoJournalEntry.findFirst({
+                where: {
+                    companyId: payload.companyId,
+                    sourceDocumentId: payload.documentId,
+                    documentType: originalDocumentType,
+                    status: { in: ['POSTED', 'REVERSED'] },
+                    reversalOfId: null,
+                },
+                orderBy: { createdAt: 'asc' },
+                select: { id: true, status: true, documentNumber: true },
+            })
+            if (original) {
+                const reversal = await this.reverseEntry(
+                    original.id,
+                    {
+                        companyId: payload.companyId,
+                        reason:
+                            payload.reversalReason?.trim() ||
+                            (payload.eventType === 'GoodsIssueReversed'
+                                ? `Goods issue reversal${
+                                      original.documentNumber
+                                          ? ` of ${original.documentNumber}`
+                                          : ''
+                                  }`
+                                : `Goods receipt reversal${
+                                      original.documentNumber
+                                          ? ` of ${original.documentNumber}`
+                                          : ''
+                                  }`),
+                        postingDate: payload.postingDate,
+                    },
+                    {
+                        id:
+                            payload.eventType === 'GoodsIssueReversed'
+                                ? 'MM_GI_REVERSE'
+                                : 'MM_GR_REVERSE',
+                        name:
+                            payload.eventType === 'GoodsIssueReversed'
+                                ? 'Goods issue reverse'
+                                : 'Goods receipt reverse',
+                    },
+                    { operationalSourceReversal: true },
+                )
+                if (payload.mmAccountingEventId) {
+                    await this.prisma.mmAccountingEvent.update({
+                        where: { id: payload.mmAccountingEventId },
+                        data: {
+                            status: 'CONSUMED',
+                            journalEntryId: reversal.reversalId,
+                            consumedAt: new Date(),
+                            processingStartedAt: null,
+                        },
+                    })
+                }
+                return {
+                    created: true,
+                    duplicate: Boolean(reversal.reversalPostedAt),
+                    journalEntryId: reversal.reversalId,
+                }
+            }
+        }
+
         const period = await this.financialPeriods.canPostToPeriod({
             companyId: payload.companyId,
             postingDate,

@@ -30,6 +30,10 @@ export const AWIC_MERCHANDISING_GL: Record<string, MerchandisingGlTriplet> = {
     SLIMMING: { revenue: '4003', cogs: '5003', inventory: '1303' },
     SPEAKER: { revenue: '4007', cogs: '5007', inventory: '1307' },
     SPEAKERS: { revenue: '4007', cogs: '5007', inventory: '1307' },
+    /** Skincare merchandise (e.g. HADALABO) — COA 4018 / 5016 / 1316. */
+    SKINCARE: { revenue: '4018', cogs: '5016', inventory: '1316' },
+    SKIN: { revenue: '4018', cogs: '5016', inventory: '1316' },
+    BEAUTY: { revenue: '4018', cogs: '5016', inventory: '1316' },
 }
 
 export function merchandisingGlCodesForCategory(

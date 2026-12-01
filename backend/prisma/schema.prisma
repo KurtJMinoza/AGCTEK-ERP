@@ -321,6 +321,9 @@ model Company {
   sdBranchFulfillments         SdBranchFulfillment[]
   sdFulfillments               SdFulfillment[]
   sdSalesOrderPayments         SdSalesOrderPayment[]
+  sdDiscountTemplates          SdDiscountTemplate[]
+  sdDiscountCategoryAssignments SdDiscountCategoryAssignment[]
+  sdDiscountAuditLogs          SdDiscountAuditLog[]
   ppBillOfMaterials            PpBillOfMaterial[]
   ppProductionOrders           PpProductionOrder[]
   plants                       Plant[]
@@ -368,6 +371,7 @@ model Company {
   ficoArOpenItems                  FicoArOpenItem[]
   ficoArPayments                   FicoArPayment[]
   ficoArClearings                  FicoArClearing[]
+  ficoArCollectionProposals        FicoArCollectionProposal[]
   ficoGrIrOpenItems                FicoGrIrOpenItem[]
   extPlatformTransactions          SdExtPlatformTransaction[] @relation("ExtPlatformTxCompany")
   posReceivables                   SdPosReceivable[]
@@ -422,6 +426,7 @@ model Branch {
   ficoApOpenItems               FicoApOpenItem[]
   ficoApPaymentProposals        FicoApPaymentProposal[]
   ficoApPayments                FicoApPayment[]
+  sdDiscountTemplateBranches    SdDiscountTemplateBranch[]
 
   @@unique([companyId, code])
   @@index([companyId])
@@ -4847,9 +4852,18 @@ model FicoArDocument {
   originalDocumentId        String?
   originalDocument          FicoArDocument?             @relation("FicoArDocumentReversal", fields: [originalDocumentId], references: [id], onDelete: Restrict)
   reversalDocuments         FicoArDocument[]            @relation("FicoArDocumentReversal")
-  documentType              String // INVOICE | CREDIT_MEMO | POS_CHARGE | SALES_RETURN
+  /// Original customer invoice / receivable referenced by an adjustment (not the reversal chain).
+  referencedDocumentId      String?
+  referencedDocument        FicoArDocument?             @relation("FicoArDocumentReference", fields: [referencedDocumentId], references: [id], onDelete: Restrict)
+  referencingDocuments      FicoArDocument[]            @relation("FicoArDocumentReference")
+  documentType              String // INVOICE | CREDIT_MEMO | POS_CHARGE | SALES_RETURN | DEBIT_MEMO | ADVANCE | WRITE_OFF
   status                    String                      @default("POSTED") // POSTED | REVERSED
   referenceNumber           String?
+  reasonCode                String?                     @db.VarChar(40)
+  reasonDetail              String?
+  approvedBy                String?
+  bankAccountId             String?
+  treasuryAccountId         String?
   documentDate              DateTime                    @db.Date
   postingDate               DateTime                    @db.Date
   baselineDate              DateTime                    @db.Date
@@ -4873,12 +4887,34 @@ model FicoArDocument {
   updatedAt                 DateTime                    @updatedAt
   lines                     FicoArDocumentLine[]
   openItem                  FicoArOpenItem?
+  attachments               FicoArDocumentAttachment[]
 
   @@index([companyId, customerId, status])
   @@index([companyId, dueDate])
   @@index([sourceSalesOrderId])
   @@index([reconciliationAccountId])
+  @@index([referencedDocumentId])
   @@map("fico_ar_documents")
+}
+
+/// Phase 12 — supporting documentation for AR adjustments.
+model FicoArDocumentAttachment {
+  id           String         @id @default(cuid())
+  documentId   String
+  document     FicoArDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  /// CREDIT_MEMO_SUPPORT | DEBIT_NOTE | WRITE_OFF_APPROVAL | BANK_SLIP | OTHER
+  documentType String         @default("OTHER") @db.VarChar(40)
+  fileName     String
+  version      Int            @default(1)
+  storageKey   String
+  mimeType     String?
+  fileSize     Int?
+  uploadedBy   String?
+  uploadedAt   DateTime       @default(now())
+  deletedAt    DateTime?
+
+  @@index([documentId, deletedAt])
+  @@map("fico_ar_document_attachments")
 }
 
 model FicoArDocumentLine {
@@ -4925,6 +4961,7 @@ model FicoArOpenItem {
   paymentAllocations      FicoArPaymentAllocation[]
   debitClearingLines      FicoArClearingLine[]  @relation("FicoArClearingDebitItem")
   creditClearingLines     FicoArClearingLine[]  @relation("FicoArClearingCreditItem")
+  collectionProposalLines FicoArCollectionProposalLine[]
 
   @@index([companyId, customerId, status])
   @@index([companyId, dueDate, status])
@@ -4946,14 +4983,19 @@ model FicoArPayment {
   reversalJournalEntry     FicoJournalEntry?           @relation("FicoArPaymentReversalJournal", fields: [reversalJournalEntryId], references: [id], onDelete: Restrict)
   paymentNumber            String                      @unique
   idempotencyKey           String                      @unique
+  /// Business collection date (customer receipt date).
   paymentDate              DateTime                    @db.Date
+  /// Accounting posting date (may differ from collection date).
+  postingDate              DateTime                    @db.Date
   currencyCode             String                      @db.VarChar(3)
   totalAmount              Decimal                     @db.Decimal(18, 4)
   allocatedAmount          Decimal                     @default(0) @db.Decimal(18, 4)
   unallocatedAmount        Decimal                     @default(0) @db.Decimal(18, 4)
   paymentMethodCode        String?
   bankAccountId            String?
+  treasuryAccountId        String?
   paymentReference         String?
+  remarks                  String?
   status                   String                      @default("POSTED")
   reversalReason           String?
   reversedAt               DateTime?
@@ -4962,10 +5004,31 @@ model FicoArPayment {
   createdAt                DateTime                    @default(now())
   updatedAt                DateTime                    @updatedAt
   allocations              FicoArPaymentAllocation[]
+  attachments              FicoArPaymentAttachment[]
 
   @@index([companyId, customerId, status])
   @@index([companyId, paymentDate])
   @@map("fico_ar_payments")
+}
+
+/// Phase 11 — supporting documentation for customer collections.
+model FicoArPaymentAttachment {
+  id           String        @id @default(cuid())
+  paymentId    String
+  payment      FicoArPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  /// RECEIPT | DEPOSIT_SLIP | BANK_ADVICE | APPROVAL | OTHER
+  documentType String        @default("OTHER") @db.VarChar(40)
+  fileName     String
+  version      Int           @default(1)
+  storageKey   String
+  mimeType     String?
+  fileSize     Int?
+  uploadedBy   String?
+  uploadedAt   DateTime      @default(now())
+  deletedAt    DateTime?
+
+  @@index([paymentId, deletedAt])
+  @@map("fico_ar_payment_attachments")
 }
 
 model FicoArPaymentAllocation {
@@ -4991,8 +5054,9 @@ model FicoArClearing {
   company                Company              @relation(fields: [companyId], references: [id], onDelete: Restrict)
   customerId             String
   customer               SdCustomer           @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  journalEntryId         String               @unique
-  journalEntry           FicoJournalEntry     @relation("FicoArClearingJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  /// Null when same-recon netting posts no G/L transfer (subledger-only clearing).
+  journalEntryId         String?              @unique
+  journalEntry           FicoJournalEntry?    @relation("FicoArClearingJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
   reversalJournalEntryId String?              @unique
   reversalJournalEntry   FicoJournalEntry?    @relation("FicoArClearingReversalJournal", fields: [reversalJournalEntryId], references: [id], onDelete: Restrict)
   clearingNumber         String               @unique
@@ -5030,6 +5094,59 @@ model FicoArClearingLine {
 
   @@unique([clearingId, debitOpenItemId, creditOpenItemId])
   @@map("fico_ar_clearing_lines")
+}
+
+/// Phase 14 — operational collection follow-up (no journal / no receivable reduction).
+model FicoArCollectionProposal {
+  id                     String                         @id @default(cuid())
+  companyId              String
+  company                Company                        @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  customerId             String
+  customer               SdCustomer                     @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  proposalNumber         String
+  /// PENDING | FOLLOWED_UP | PROMISED_PAYMENT | PARTIALLY_COLLECTED | COLLECTED | CANCELLED
+  status                 String                         @default("PENDING")
+  asOfDate               DateTime                       @db.Date
+  expectedCollectionDate DateTime?                      @db.Date
+  followUpDate           DateTime?                      @db.Date
+  currencyCode           String                         @db.VarChar(3)
+  totalReceivable        Decimal                        @default(0) @db.Decimal(18, 4)
+  overdueAmount          Decimal                        @default(0) @db.Decimal(18, 4)
+  proposedAmount         Decimal                        @default(0) @db.Decimal(18, 4)
+  promisedAmount         Decimal?                       @db.Decimal(18, 4)
+  collectedAmount        Decimal                        @default(0) @db.Decimal(18, 4)
+  agingBucket            String?                        @db.VarChar(40)
+  minOverdueDays         Int?
+  remarks                String?
+  assignedUserId         String?
+  cancelReason           String?                        @db.VarChar(500)
+  createdBy              String?
+  updatedBy              String?
+  createdAt              DateTime                       @default(now())
+  updatedAt              DateTime                       @updatedAt
+  lines                  FicoArCollectionProposalLine[]
+
+  @@unique([companyId, proposalNumber])
+  @@index([companyId, status])
+  @@index([companyId, customerId, status])
+  @@index([companyId, expectedCollectionDate])
+  @@map("fico_ar_collection_proposals")
+}
+
+model FicoArCollectionProposalLine {
+  id             String                   @id @default(cuid())
+  proposalId     String
+  proposal       FicoArCollectionProposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  openItemId     String
+  openItem       FicoArOpenItem           @relation(fields: [openItemId], references: [id], onDelete: Restrict)
+  proposedAmount Decimal                  @db.Decimal(18, 4)
+  included       Boolean                  @default(true)
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+
+  @@unique([proposalId, openItemId])
+  @@index([openItemId])
+  @@map("fico_ar_collection_proposal_lines")
 }
 
 /// Phase 05 — authoritative GR/IR subledger open item (line-level procurement clearing).
@@ -5130,6 +5247,8 @@ model FicoCompanyAccountingSettings {
   reconciliationPolicy             String                           @default("BLOCK_MANUAL") // BLOCK_MANUAL | ALLOW_MANUAL
   /// POS checkout tax: FOLLOW_MATERIAL | NON_VAT_OUTPUT (store non-VAT while material may be VATable online).
   posSaleTaxPolicy                 String                           @default("FOLLOW_MATERIAL")
+  /// SD discount below cost: WARN | REQUIRE_APPROVAL
+  discountBelowCostPolicy          String                           @default("WARN")
   /// When true, AP electronic payment requires a VERIFIED supplier bank approval.
   bankVerificationRequired         Boolean                          @default(false)
   allowNegativePostings            Boolean                          @default(false)
@@ -6088,6 +6207,7 @@ model SdCustomer {
   ficoArOpenItems             FicoArOpenItem[]
   ficoArPayments              FicoArPayment[]
   ficoArClearings             FicoArClearing[]
+  ficoArCollectionProposals   FicoArCollectionProposal[]
   ficoJournalEntries          FicoJournalEntry[]
 
   @@index([status])
@@ -6140,6 +6260,8 @@ model SdProduct {
   variants            SdProductVariant[]            @relation("ProductVariants")
   reviews             ProductReview[]
   pricingConditions   SdPricingCondition[]
+  discountProductAssignments SdDiscountProductAssignment[]
+  discountCategoryExclusions SdDiscountCategoryExclusion[]
 
   @@unique([divisionId, sku])
   @@index([divisionId, isActive, sortOrder])
@@ -6177,6 +6299,116 @@ model SdPricingCondition {
   @@index([conditionType, validFrom])
   @@index([productId])
   @@map("sd_pricing_conditions")
+}
+
+/// Reusable SD discount template (PERCENT or FIXED_AMOUNT). Soft-replaces
+/// Pricing Conditions TIER_DISCOUNT / PROMO for new selling-price discounts.
+model SdDiscountTemplate {
+  id          String   @id @default(cuid())
+  /// Auto-generated unique code, e.g. DSC-000012
+  code        String   @unique
+  name        String
+  description String   @default("")
+  /// PERCENT | FIXED_AMOUNT
+  discountType String
+  value       Decimal  @db.Decimal(18, 4)
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  /// ACTIVE | INACTIVE | ARCHIVED
+  status      String   @default("ACTIVE")
+  validFrom   DateTime? @db.Date
+  validTo     DateTime? @db.Date
+  createdBy   String?
+  updatedBy   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  branches            SdDiscountTemplateBranch[]
+  productAssignments  SdDiscountProductAssignment[]
+  categoryAssignments SdDiscountCategoryAssignment[]
+  auditLogs           SdDiscountAuditLog[]
+
+  @@index([companyId, status])
+  @@index([companyId, validFrom, validTo])
+  @@map("sd_discount_templates")
+}
+
+model SdDiscountTemplateBranch {
+  id         String            @id @default(cuid())
+  templateId String
+  template   SdDiscountTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  branchId   String
+  branch     Branch            @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdAt  DateTime          @default(now())
+
+  @@unique([templateId, branchId])
+  @@index([branchId])
+  @@map("sd_discount_template_branches")
+}
+
+model SdDiscountProductAssignment {
+  id         String            @id @default(cuid())
+  templateId String
+  template   SdDiscountTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  productId  String
+  product    SdProduct         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdBy  String?
+  createdAt  DateTime          @default(now())
+
+  @@unique([templateId, productId])
+  @@index([productId])
+  @@map("sd_discount_product_assignments")
+}
+
+model SdDiscountCategoryAssignment {
+  id           String            @id @default(cuid())
+  templateId   String
+  template     SdDiscountTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  companyId    String
+  company      Company           @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  /// Normalized SdProduct.category code/name (uppercase).
+  categoryCode String
+  createdBy    String?
+  createdAt    DateTime          @default(now())
+  exclusions   SdDiscountCategoryExclusion[]
+
+  @@unique([templateId, companyId, categoryCode])
+  @@index([companyId, categoryCode])
+  @@map("sd_discount_category_assignments")
+}
+
+model SdDiscountCategoryExclusion {
+  id           String                      @id @default(cuid())
+  assignmentId String
+  assignment   SdDiscountCategoryAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  productId    String
+  product      SdProduct                   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdBy    String?
+  createdAt    DateTime                    @default(now())
+
+  @@unique([assignmentId, productId])
+  @@index([productId])
+  @@map("sd_discount_category_exclusions")
+}
+
+model SdDiscountAuditLog {
+  id         String             @id @default(cuid())
+  companyId  String
+  company    Company            @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  templateId String?
+  template   SdDiscountTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  /// TEMPLATE_CREATE | TEMPLATE_UPDATE | TEMPLATE_STATUS | PRODUCT_ASSIGN | …
+  action     String
+  entityType String
+  entityId   String
+  previousValues Json?
+  newValues  Json?
+  performedBy String?
+  createdAt  DateTime           @default(now())
+
+  @@index([companyId, createdAt])
+  @@index([templateId, createdAt])
+  @@map("sd_discount_audit_logs")
 }
 
 /// One Excel bulk-import run shared by MM Material Master and the SD Product
@@ -6568,6 +6800,16 @@ model SdSalesOrderLine {
   materialCodeSnapshot String?
   unitPrice            Decimal?
   lineTotal            Decimal?
+  /// List / catalog unit price before template discount (snapshot).
+  listUnitPrice        Decimal?              @db.Decimal(18, 4)
+  discountTemplateId   String?
+  discountCode         String?
+  discountName         String?
+  /// PERCENT | FIXED_AMOUNT
+  discountType         String?
+  discountValue        Decimal?              @db.Decimal(18, 4)
+  /// Absolute ₱ discount per unit at sale time.
+  discountAmount       Decimal?              @db.Decimal(18, 4)
   /// Commercial sales quantity (sales UOM).
   quantity             Decimal
   salesUomId           String?

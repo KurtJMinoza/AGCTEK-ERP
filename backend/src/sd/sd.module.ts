@@ -54,6 +54,9 @@ import { ProductMaterialLinkService } from './product-material-link.service'
 import { PricingConditionController } from './pricing-condition.controller'
 import { PricingConditionService } from './pricing-condition.service'
 import { PricingResolutionService } from './pricing-resolution.service'
+import { DiscountController } from './discount/discount.controller'
+import { DiscountService } from './discount/discount.service'
+import { DiscountResolutionService } from './discount/discount-resolution.service'
 import { SalesAnalyticsController } from './sales-analytics.controller'
 import { UploadsController } from './uploads.controller'
 import { SalesAnalyticsService } from './sales-analytics.service'
@@ -107,6 +110,7 @@ import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
         DeliveryController,
         SalesInvoiceController,
         PricingConditionController,
+        DiscountController,
         SalesAnalyticsController,
         UploadsController,
         BackorderReportController,
@@ -149,7 +153,9 @@ import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
         ProductVariantService,
         ProductMaterialLinkService,
         PricingConditionService,
-         PricingResolutionService,
+        PricingResolutionService,
+        DiscountService,
+        DiscountResolutionService,
         SalesAnalyticsService,
         SalesPerformanceService,
         MonthlyCollectionService,
@@ -185,6 +191,8 @@ import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
         SalesReturnService,
         ReturnRequestService,
         ReviewModule,
+        DiscountResolutionService,
+        DiscountService,
     ],
 })
 export class SdModule {}

@@ -59,11 +59,11 @@ export const ERP_MODULES: ErpModule[] = [
                         icon: 'tag',
                     },
                     {
-                        code: 'pricing-conditions',
-                        title: 'Pricing Conditions',
+                        code: 'discounts',
+                        title: 'Discount Management',
                         description:
-                            'Define price lists, discounts, and condition records.',
-                        path: '/modules/sd/pricing-conditions',
+                            'Reusable discount templates, product and category assignments, and price preview.',
+                        path: '/modules/sd/discounts',
                         icon: 'receipt',
                     },
                 ],
@@ -202,15 +202,6 @@ export const ERP_MODULES: ErpModule[] = [
                         icon: 'fileText',
                     },
                     {
-                        code: 'ar-open-items',
-                        permissionCode: 'fico.accounts-receivable',
-                        title: 'Accounts Receivable',
-                        description:
-                            'Customer invoice open items, aging buckets, and links to SD billing and journals.',
-                        path: '/modules/fico/accounts-receivable',
-                        icon: 'receipt',
-                    },
-                    {
                         code: 'general-ledger',
                         permissionCode: 'fico.journal-entries',
                         title: 'General Ledger',
@@ -251,6 +242,15 @@ export const ERP_MODULES: ErpModule[] = [
                             'Customer invoices, collections, open items, credit exposure, and AR reconciliation.',
                         path: '/modules/fico/accounts-receivable',
                         icon: 'fileText',
+                    },
+                    {
+                        code: 'customer-accounts',
+                        permissionCode: 'fico.accounts-receivable',
+                        title: 'Customer Accounts',
+                        description:
+                            'Company-specific customer FI master: reconciliation account, payment terms, credit limit, blocks, and exposure.',
+                        path: '/modules/fico/accounts-receivable/customer-accounts',
+                        icon: 'users',
                     },
                 ],
             },

@@ -19,12 +19,7 @@ import {
     divisionTheme,
     formatPrice,
 } from '../marketplaceUi'
-import {
-    useEffect,
-    useState,
-    type KeyboardEvent,
-    type MouseEvent,
-} from 'react'
+import { type KeyboardEvent, type MouseEvent } from 'react'
 
 type MarketplaceProductCardProps = {
     product: SdProductRecord
@@ -54,81 +49,29 @@ const stopCardClick = {
     onKeyDown: (event: KeyboardEvent) => event.stopPropagation(),
 }
 
+/** List-price display; Discount Management templates apply at checkout. */
 const usePricingResolve = ({
     product,
-    promoCode,
-    customerType,
 }: {
     product: SdProductRecord
     promoCode?: string
     customerType?: 'RETAIL' | 'B2B' | 'ALL'
 }) => {
-    const [resolved, setResolved] = useState<{
-        baseUnitPrice: number
-        unitPrice: number
-        discountPerUnit: number
-        hasActiveCondition: boolean
-        appliedConditionId: string | null
-        appliedConditionCode: string | null
-        appliedValueType: 'PERCENT_OFF' | 'FIXED_PRICE' | null
-        appliedValue: number | null
-    } | null>(null)
-
-    const [loading, setLoading] = useState(true)
-
-    useEffect(() => {
-        let cancelled = false
-
-        const resolve = async () => {
-            if (!product.sku) {
-                setResolved(null)
-                setLoading(false)
-                return
-            }
-
-            setLoading(true)
-            try {
-                const response = await fetch(
-                    '/api/v1/sd/pricing-conditions/resolve',
-                    {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({
-                            productId: product.id,
-                            sku: product.sku,
-                            quantity: 1,
-                            customerType: customerType ?? 'RETAIL',
-                            promoCode,
-                        }),
-                    }
-                )
-
-                if (!response.ok) {
-                    throw new Error('Failed to resolve pricing')
-                }
-                const data = await response.json()
-                if (!cancelled) {
-                    setResolved(data)
-                    setLoading(false)
-                }
-            } catch {
-                if (!cancelled) {
-                    setResolved(null)
-                    setLoading(false)
-                }
-            }
-        }
-
-        resolve()
-
-        return () => {
-            cancelled = true
-        }
-    }, [product.id, product.sku, promoCode, customerType])
-
-    return { resolved, loading }
+    const price = Number(product.price ?? 0)
+    const resolved = {
+        baseUnitPrice: price,
+        unitPrice: price,
+        discountPerUnit: 0,
+        hasActiveCondition: false,
+        appliedConditionId: null,
+        appliedConditionCode: null,
+        appliedValueType: null as
+            | 'PERCENT_OFF'
+            | 'FIXED_PRICE'
+            | null,
+        appliedValue: null as number | null,
+    }
+    return { resolved, loading: false }
 }
 
 const MarketplaceProductCard = ({
