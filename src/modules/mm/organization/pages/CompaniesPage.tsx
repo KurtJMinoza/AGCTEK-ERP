@@ -15,6 +15,7 @@ import {
     OrgTinCell,
 } from '../components/organizationTableUi'
 import { HiOutlineOfficeBuilding } from 'react-icons/hi'
+import CompanyLogo from '@/components/shared/CompanyLogo'
 
 const ROUTE_PATH = '/modules/mm/organization/companies'
 
@@ -159,6 +160,7 @@ const CompaniesPage = () => {
                     : 'Add a legal entity with code, TIN, registered address, and logo.'
             }
             getItemLabel={(item) => `${item.code} — ${item.name}`}
+            headerIcon={<CompanyLogo className="h-8 w-8" />}
             animatedTable
             integrateBreadcrumbs
             tableMinWidthClass="min-w-[720px]"

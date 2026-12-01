@@ -214,6 +214,8 @@ interface RefCrudPageProps<T extends { id: string }> {
     tableMobile?: ReceivingMobileConfig<T>
     /** Put breadcrumbs on PageHeader and omit duplicate leaf title in the trail. */
     integrateBreadcrumbs?: boolean
+    /** Optional brand/company logo shown next to the page title. */
+    headerIcon?: ReactNode
 }
 
 export default function RefCrudPage<T extends { id: string }>({
@@ -238,6 +240,7 @@ export default function RefCrudPage<T extends { id: string }>({
     tableMinWidthClass,
     tableMobile,
     integrateBreadcrumbs = false,
+    headerIcon,
 }: RefCrudPageProps<T>) {
     const breadcrumbItems = buildErpBreadcrumbs(routePath)
     const parentBreadcrumbs =
@@ -576,6 +579,7 @@ export default function RefCrudPage<T extends { id: string }>({
             {!integrateBreadcrumbs ? <Breadcrumb items={breadcrumbItems} /> : null}
             <PageHeader
                 breadcrumbs={integrateBreadcrumbs ? parentBreadcrumbs : undefined}
+                icon={headerIcon}
                 title={title}
                 description={description}
                 actions={canCreate ? <Button variant="solid" size="sm" icon={<HiOutlinePlus />} onClick={openCreate}>Add {title.toLowerCase()}</Button> : undefined}
