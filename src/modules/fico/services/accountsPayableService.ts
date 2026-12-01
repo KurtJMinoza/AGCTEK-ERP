@@ -3,18 +3,23 @@ import { toApiError } from '@/modules/sd/services/apiError'
 import type {
     ApAgingReport,
     ApClearingRow,
+    ApOpenItemClearingHistory,
     ApDashboard,
     ApDocumentRow,
     ApOpenItemRow,
-    ApPaymentProposal,
+    ApPaymentProposalPreview,
+    ApPaymentRun,
     ApPaymentRow,
     ApReconciliationReport,
     ApReferenceData,
     ApSupplierStatement,
+    ApAdjustmentPreview,
+    ApAdjustmentReasonOption,
     CreateApAdjustmentInput,
     CreateApClearingInput,
     CreateApDirectInvoiceInput,
     CreateApPaymentInput,
+    CreateApPaymentRunInput,
 } from '../types/accountsPayable'
 
 const BASE = '/fico/accounts-payable'
@@ -70,14 +75,152 @@ export const accountsPayableService = {
         }
     },
 
-    async fetchPaymentProposals(companyId: string, asOfDate?: string) {
+    async fetchPaymentProposalPreview(companyId: string, asOfDate?: string) {
         try {
-            const { data } = await ErpAxiosBase.get<ApPaymentProposal[]>(
-                `${BASE}/payment-proposals${queryString({ companyId, asOfDate })}`,
+            const { data } = await ErpAxiosBase.get<ApPaymentProposalPreview[]>(
+                `${BASE}/payment-proposals/preview${queryString({ companyId, asOfDate })}`,
             )
             return data
         } catch (error) {
-            throw toApiError(error, 'Unable to load payment proposals')
+            throw toApiError(error, 'Unable to load payment proposal preview')
+        }
+    },
+
+    /** @deprecated Prefer fetchPaymentRuns / fetchPaymentProposalPreview */
+    async fetchPaymentProposals(companyId: string, asOfDate?: string) {
+        return this.fetchPaymentProposalPreview(companyId, asOfDate)
+    },
+
+    async fetchPaymentRuns(params: {
+        companyId: string
+        status?: string
+        supplierId?: string
+    }) {
+        try {
+            const { data } = await ErpAxiosBase.get<ApPaymentRun[]>(
+                `${BASE}/payment-proposals${queryString(params)}`,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to load payment runs')
+        }
+    },
+
+    async fetchPaymentRun(id: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.get<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}${queryString({ companyId })}`,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to load payment run')
+        }
+    },
+
+    async createPaymentRun(payload: CreateApPaymentRunInput) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApPaymentRun>(
+                `${BASE}/payment-proposals`,
+                payload,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to create payment proposal')
+        }
+    },
+
+    async generatePaymentRun(id: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}/generate`,
+                { companyId },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to generate payment proposal')
+        }
+    },
+
+    async updatePaymentRunLines(
+        id: string,
+        payload: {
+            companyId: string
+            lines: Array<{
+                lineId: string
+                included?: boolean
+                proposedAmount?: number
+                overrideReason?: string
+            }>
+        },
+    ) {
+        try {
+            const { data } = await ErpAxiosBase.put<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}/lines`,
+                payload,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to update payment proposal lines')
+        }
+    },
+
+    async submitPaymentRun(id: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}/submit`,
+                { companyId },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to submit payment proposal')
+        }
+    },
+
+    async approvePaymentRun(id: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}/approve`,
+                { companyId },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to approve payment proposal')
+        }
+    },
+
+    async rejectPaymentRun(id: string, companyId: string, reason: string) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}/reject`,
+                { companyId, reason },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to reject payment proposal')
+        }
+    },
+
+    async cancelPaymentRun(id: string, companyId: string, reason?: string) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}/cancel`,
+                { companyId, reason },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to cancel payment proposal')
+        }
+    },
+
+    async convertPaymentRun(id: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApPaymentRun>(
+                `${BASE}/payment-proposals/${id}/convert`,
+                { companyId },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to convert payment proposal')
         }
     },
 
@@ -108,18 +251,109 @@ export const accountsPayableService = {
         }
     },
 
+    async fetchSupplierAccount(supplierId: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.get<Record<string, unknown>>(
+                `${BASE}/supplier-accounts/${supplierId}${queryString({ companyId })}`,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to load supplier financial profile')
+        }
+    },
+
+    async saveSupplierAccount(
+        supplierId: string,
+        payload: Record<string, unknown>,
+    ) {
+        try {
+            const { data } = await ErpAxiosBase.put<Record<string, unknown>>(
+                `${BASE}/supplier-accounts/${supplierId}`,
+                payload,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to save supplier financial profile')
+        }
+    },
+
+    async saveSupplierBankApproval(
+        supplierId: string,
+        bankAccountId: string,
+        payload: Record<string, unknown>,
+    ) {
+        try {
+            const { data } = await ErpAxiosBase.put<Record<string, unknown>>(
+                `${BASE}/supplier-accounts/${supplierId}/bank-approvals/${bankAccountId}`,
+                payload,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to save supplier bank approval')
+        }
+    },
+
+    async fetchSupplierAudit(supplierId: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.get<Array<Record<string, unknown>>>(
+                `${BASE}/supplier-audit${queryString({ companyId, supplierId })}`,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to load supplier audit history')
+        }
+    },
+
+    async changeDueDate(
+        documentId: string,
+        payload: { companyId: string; dueDate: string; reason: string },
+    ) {
+        try {
+            const { data } = await ErpAxiosBase.post<Record<string, unknown>>(
+                `${BASE}/documents/${documentId}/change-due-date`,
+                payload,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to change AP due date')
+        }
+    },
+
+    async previewDirectSupplierInvoice(payload: Record<string, unknown>) {
+        try {
+            const { data } = await ErpAxiosBase.post<Record<string, unknown>>(
+                `${BASE}/supplier-invoices/preview`,
+                payload,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to preview supplier invoice accounting')
+        }
+    },
+
     async fetchOpenItems(params: {
         companyId: string
         supplierId?: string
+        branchId?: string
+        currencyCode?: string
         status?: string
         overdueOnly?: boolean
+        paymentBlocked?: boolean
         asOfDate?: string
+        dueDateFrom?: string
+        dueDateTo?: string
+        postingDateFrom?: string
+        postingDateTo?: string
     }) {
         try {
             const { data } = await ErpAxiosBase.get<ApOpenItemRow[]>(
                 `${BASE}/open-items${queryString({
                     ...params,
                     overdueOnly: params.overdueOnly ? true : undefined,
+                    paymentBlocked:
+                        params.paymentBlocked === undefined
+                            ? undefined
+                            : params.paymentBlocked,
                 })}`,
             )
             return data
@@ -186,6 +420,17 @@ export const accountsPayableService = {
         }
     },
 
+    async fetchOpenItemClearingHistory(openItemId: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.get<ApOpenItemClearingHistory>(
+                `${BASE}/open-items/${openItemId}/clearing-history${queryString({ companyId })}`,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to load AP clearing history')
+        }
+    },
+
     async postPayment(input: CreateApPaymentInput) {
         try {
             const { data } = await ErpAxiosBase.post<{
@@ -199,12 +444,52 @@ export const accountsPayableService = {
         }
     },
 
+    async downloadPaymentVoucher(paymentId: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.get<Blob>(
+                `${BASE}/payments/${paymentId}/voucher${queryString({ companyId })}`,
+                { responseType: 'blob' },
+            )
+            const url = URL.createObjectURL(data)
+            window.open(url, '_blank', 'noopener,noreferrer')
+            setTimeout(() => URL.revokeObjectURL(url), 60_000)
+        } catch (error) {
+            throw toApiError(error, 'Unable to download payment voucher')
+        }
+    },
+
+    async fetchAdjustmentReasons(documentType?: string) {
+        try {
+            const { data } = await ErpAxiosBase.get<ApAdjustmentReasonOption[]>(
+                `${BASE}/adjustment-reasons${queryString({ documentType })}`,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to load AP adjustment reasons')
+        }
+    },
+
+    async previewAdjustment(input: CreateApAdjustmentInput) {
+        try {
+            const { data } = await ErpAxiosBase.post<ApAdjustmentPreview>(
+                `${BASE}/documents/preview`,
+                input,
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to preview AP adjustment')
+        }
+    },
+
     async postAdjustment(input: CreateApAdjustmentInput) {
         try {
             const { data } = await ErpAxiosBase.post<{
                 id: string
+                journalEntryId?: string
+                documentNumber?: string
                 duplicate?: boolean
                 created?: boolean
+                reasonCode?: string | null
             }>(`${BASE}/documents`, input)
             return data
         } catch (error) {
@@ -236,6 +521,48 @@ export const accountsPayableService = {
             return data
         } catch (error) {
             throw toApiError(error, 'Unable to post AP clearing')
+        }
+    },
+
+    async resetClearing(input: {
+        clearingId: string
+        companyId: string
+        reason: string
+        postingDate?: string
+    }) {
+        try {
+            const { data } = await ErpAxiosBase.post(
+                `${BASE}/clearings/${input.clearingId}/reset`,
+                {
+                    companyId: input.companyId,
+                    reason: input.reason,
+                    postingDate: input.postingDate,
+                },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to reset AP clearing')
+        }
+    },
+
+    async reverseClearing(input: {
+        clearingId: string
+        companyId: string
+        reason: string
+        postingDate?: string
+    }) {
+        try {
+            const { data } = await ErpAxiosBase.post(
+                `${BASE}/clearings/${input.clearingId}/reverse`,
+                {
+                    companyId: input.companyId,
+                    reason: input.reason,
+                    postingDate: input.postingDate,
+                },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to reverse AP clearing')
         }
     },
 }

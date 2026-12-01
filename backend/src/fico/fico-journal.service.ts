@@ -537,6 +537,9 @@ export class FicoJournalService {
                 debitAmount: Number(line.debit.toString()),
                 creditAmount: Number(line.credit.toString()),
                 currency: request.currencyCode,
+                branchId: line.branchId ?? null,
+                costCenterId: line.costCenterId ?? null,
+                profitCenterId: line.profitCenterId ?? null,
             })),
         })
 
@@ -1728,8 +1731,9 @@ export class FicoJournalService {
                         grossAmount: true,
                     },
                 },
-                apDocument: {
+                apDocuments: {
                     select: { id: true, referenceNumber: true, status: true },
+                    take: 5,
                 },
                 arDocument: {
                     select: { id: true, referenceNumber: true, status: true },
@@ -1884,7 +1888,7 @@ export class FicoJournalService {
             createdAt: journal.createdAt.toISOString(),
             capabilities,
             documentFlow,
-            relatedApDocument: journal.apDocument,
+            relatedApDocument: journal.apDocuments?.[0] ?? null,
             relatedArDocument: journal.arDocument,
             fiscalPeriod: journal.fiscalPeriod,
             lines: journal.lines.map((line) => ({

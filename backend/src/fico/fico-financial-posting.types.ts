@@ -10,6 +10,9 @@ export type FinancialPostingLineInput = {
     description?: string | null
     materialId?: string | null
     warehouseId?: string | null
+    branchId?: string | null
+    costCenterId?: string | null
+    profitCenterId?: string | null
     accountDeterminationRuleId?: string | null
     sourceDocumentLineId?: string | null
 }

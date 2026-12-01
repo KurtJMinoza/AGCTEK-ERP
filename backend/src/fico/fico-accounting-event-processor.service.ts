@@ -363,6 +363,20 @@ export class FicoAccountingEventProcessorService {
                 'Maximum retry attempts exceeded for this accounting event.',
             )
         }
+        if (
+            event.eventType === 'SupplierInvoiceMatched' &&
+            event.documentType === 'SUPPLIER_INVOICE' &&
+            event.documentId
+        ) {
+            await this.prisma.mmSupplierInvoice.updateMany({
+                where: {
+                    id: event.documentId,
+                    postingStatus: 'FAILED',
+                    lifecycleStatus: { notIn: ['POSTED', 'CANCELLED', 'REVERSED'] },
+                },
+                data: { postingStatus: 'PENDING' },
+            })
+        }
         const payload = {
             ...(event.payload as object),
             mmAccountingEventId: event.id,
@@ -473,23 +487,30 @@ export class FicoAccountingEventProcessorService {
     ) {
         const event = await this.prisma.mmAccountingEvent.findUnique({
             where: { id: eventId },
-            select: { attemptCount: true },
+            select: {
+                attemptCount: true,
+                eventType: true,
+                documentType: true,
+                documentId: true,
+            },
         })
         const attempts = event?.attemptCount ?? 0
         const deadLetter = attempts >= FICO_ACCOUNTING_MAX_ATTEMPTS
         const delayMs = ficoAccountingRetryDelayMs(attempts)
+        const status = deadLetter
+            ? 'DEAD_LETTER'
+            : retryable
+              ? 'RETRY_SCHEDULED'
+              : 'FAILED'
         await this.prisma.mmAccountingEvent.update({
             where: { id: eventId },
             data: {
-                status: deadLetter
-                    ? 'DEAD_LETTER'
-                    : retryable
-                      ? 'RETRY_SCHEDULED'
-                      : 'FAILED',
-                retryEligible: !deadLetter,
-                retryAfter: deadLetter
-                    ? null
-                    : new Date(Date.now() + delayMs),
+                status,
+                retryEligible: !deadLetter && retryable,
+                retryAfter:
+                    deadLetter || !retryable
+                        ? null
+                        : new Date(Date.now() + delayMs),
                 lastError: message.slice(0, 2000),
                 lastErrorCode: code,
                 processingStartedAt: null,
@@ -497,6 +518,24 @@ export class FicoAccountingEventProcessorService {
                 processedAt: new Date(),
             },
         })
+        // Keep MM supplier-invoice posting status honest — never leave PENDING
+        // when automatic AP journal posting failed.
+        if (
+            event?.eventType === 'SupplierInvoiceMatched' &&
+            event.documentType === 'SUPPLIER_INVOICE' &&
+            event.documentId
+        ) {
+            await this.prisma.mmSupplierInvoice.updateMany({
+                where: {
+                    id: event.documentId,
+                    postingStatus: { in: ['PENDING', 'NOT_POSTED'] },
+                    lifecycleStatus: { notIn: ['POSTED', 'CANCELLED', 'REVERSED'] },
+                },
+                data: {
+                    postingStatus: 'FAILED',
+                },
+            })
+        }
     }
 
     private async linkExistingJournal(

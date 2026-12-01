@@ -74,6 +74,164 @@ export class FicoTreasurySettlementService {
         })
     }
 
+    /**
+     * Phase 12 — match a bank statement debit to a posted AP payment that used
+     * outgoing bank clearing. Posts clearing → main bank once; never re-clears AP.
+     */
+    async matchApPaymentBankStatement(
+        input: {
+            companyId: string
+            paymentId: string
+            bankStatementLineId: string
+            treasuryAccountId?: string
+        },
+        user: Actor,
+    ) {
+        await this.access.assertAccess(user, input.companyId)
+        const payment = await this.prisma.ficoApPayment.findFirst({
+            where: { id: input.paymentId, companyId: input.companyId },
+        })
+        if (!payment) throw new NotFoundException('AP payment not found.')
+        if (payment.postingStatus !== 'POSTED' || !payment.journalEntryId) {
+            throw new BadRequestException('Only posted AP payments can be bank-reconciled.')
+        }
+        if (payment.bankReconStatus === 'RECONCILED') {
+            return {
+                paymentId: payment.id,
+                bankStatementLineId: payment.bankStatementLineId,
+                duplicate: true,
+            }
+        }
+        if (payment.bankReconStatus !== 'PENDING_RECONCILIATION' || !payment.clearingGlAccountId) {
+            throw new BadRequestException(
+                'This payment did not use outgoing bank clearing, or is not pending reconciliation.',
+            )
+        }
+
+        const line = await this.prisma.ficoTreasuryBankStatementLine.findFirst({
+            where: { id: input.bankStatementLineId, companyId: input.companyId },
+            include: { treasuryAccount: true },
+        })
+        if (!line) throw new NotFoundException('Bank statement line not found.')
+        if (line.status !== 'UNMATCHED') {
+            throw new BadRequestException('Bank statement line is already matched.')
+        }
+        if (line.direction !== 'DEBIT') {
+            throw new BadRequestException(
+                'Supplier disbursement reconciliation requires a bank debit statement line.',
+            )
+        }
+        if (!money(line.amount).minus(money(payment.netDisbursementAmount)).abs().lte(new Decimal('0.01'))) {
+            throw new BadRequestException(
+                'Bank statement amount does not match the AP payment net disbursement.',
+            )
+        }
+        if (
+            input.treasuryAccountId &&
+            line.treasuryAccountId !== input.treasuryAccountId
+        ) {
+            throw new BadRequestException('Statement line treasury account mismatch.')
+        }
+
+        const postingDate = day(line.statementDate)
+        const idempotencyKey = `AP_PAYMENT_BANK_RECON:${payment.id}:${line.id}`
+        const existingSettlement = await this.prisma.ficoTreasurySettlement.findUnique({
+            where: { idempotencyKey },
+            select: { id: true, journalEntryId: true },
+        })
+        if (existingSettlement) {
+            return { ...existingSettlement, duplicate: true }
+        }
+
+        const journalResult = await this.journal.postAutomaticJournal({
+            companyId: input.companyId,
+            documentType: 'TREASURY_SETTLEMENT',
+            documentDate: postingDate,
+            postingDate,
+            currencyCode: payment.currencyCode,
+            sourceModule: 'TREASURY',
+            sourceDocumentType: 'AP_PAYMENT_BANK_RECON',
+            sourceDocumentId: idempotencyKey,
+            idempotencyKey,
+            sourcePostingKey: idempotencyKey,
+            description: `AP payment bank clearing ${payment.paymentNumber}`,
+            reference: payment.paymentNumber,
+            lines: [
+                {
+                    glAccountId: payment.clearingGlAccountId,
+                    debit: money(payment.netDisbursementAmount),
+                    credit: new Decimal(0),
+                    description: 'Clear outgoing bank clearing',
+                },
+                {
+                    glAccountId: line.treasuryAccount.glAccountId,
+                    debit: new Decimal(0),
+                    credit: money(payment.netDisbursementAmount),
+                    description: 'Main bank account',
+                },
+            ],
+            metadata: {
+                apPaymentId: payment.id,
+                bankStatementLineId: line.id,
+            },
+            postImmediately: true,
+            postingSource: 'AUTOMATIC',
+            actorUserId: user?.id ?? null,
+            afterPersist: async (tx, journalEntry) => {
+                await tx.ficoTreasurySettlement.create({
+                    data: {
+                        companyId: input.companyId,
+                        settlementNumber: `SET-${journalEntry.documentNumber ?? journalEntry.id}`,
+                        settlementType: 'OUTGOING_PAYMENT',
+                        status: 'POSTED',
+                        journalEntryId: journalEntry.id,
+                        toTreasuryAccountId: line.treasuryAccountId,
+                        grossAmount: money(payment.netDisbursementAmount),
+                        feeAmount: new Decimal(0),
+                        netAmount: money(payment.netDisbursementAmount),
+                        currencyCode: payment.currencyCode,
+                        postingDate,
+                        valueDate: postingDate,
+                        paymentMethodCode: payment.paymentMethodCode,
+                        reference: payment.paymentNumber,
+                        idempotencyKey,
+                        metadata: {
+                            apPaymentId: payment.id,
+                            bankStatementLineId: line.id,
+                        },
+                        createdBy: user?.id ?? null,
+                    },
+                })
+                await tx.ficoTreasuryBankStatementLine.update({
+                    where: { id: line.id },
+                    data: {
+                        status: 'MATCHED',
+                        journalEntryId: journalEntry.id,
+                    },
+                })
+                await tx.ficoApPayment.update({
+                    where: { id: payment.id },
+                    data: {
+                        bankReconStatus: 'RECONCILED',
+                        bankStatementLineId: line.id,
+                        bankClearingJournalEntryId: journalEntry.id,
+                        reconciledAt: new Date(),
+                        reconciledBy: user?.id ?? null,
+                    },
+                })
+            },
+        })
+
+        return {
+            paymentId: payment.id,
+            bankStatementLineId: line.id,
+            journalEntryId: journalResult.journalEntryId,
+            documentNumber: journalResult.documentNumber,
+            duplicate: journalResult.duplicate,
+            created: journalResult.created,
+        }
+    }
+
     async importBankStatement(dto: ImportBankStatementDto, user: Actor) {
         await this.access.assertAccess(user, dto.companyId)
         let imported = 0

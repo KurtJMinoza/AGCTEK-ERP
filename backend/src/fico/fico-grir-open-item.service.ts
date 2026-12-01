@@ -139,8 +139,9 @@ export class FicoGrIrOpenItemService {
             }>
             journalEntryId?: string | null
         },
-    ): Promise<void> {
+    ): Promise<string[]> {
         const now = new Date()
+        const missingGoodsReceiptLineIds: string[] = []
         for (const allocation of input.allocations) {
             const item = await tx.ficoGrIrOpenItem.findUnique({
                 where: { goodsReceiptLineId: allocation.goodsReceiptLineId },
@@ -149,6 +150,7 @@ export class FicoGrIrOpenItemService {
                 this.logger.warn(
                     `GR/IR open item missing for GR line ${allocation.goodsReceiptLineId}; run sync or backfill.`,
                 )
+                missingGoodsReceiptLineIds.push(allocation.goodsReceiptLineId)
                 continue
             }
             const invoicedQuantity = money(item.invoicedQuantity).plus(
@@ -193,6 +195,7 @@ export class FicoGrIrOpenItemService {
                 },
             })
         }
+        return missingGoodsReceiptLineIds
     }
 
     /**

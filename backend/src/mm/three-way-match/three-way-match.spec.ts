@@ -101,6 +101,7 @@ describe('MM-13 Three-Way Match', () => {
             findFirst: jest.fn(),
             create: jest.fn(),
             update: jest.fn(),
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         },
         mmSupplierInvoiceLine: {
             update: jest.fn(),
@@ -109,6 +110,9 @@ describe('MM-13 Three-Way Match', () => {
         },
         mmSupplierInvoiceLineReceipt: {
             deleteMany: jest.fn(),
+            aggregate: jest.fn().mockResolvedValue({
+                _sum: { allocatedQuantity: null },
+            }),
         },
         mmMatchException: {
             deleteMany: jest.fn(),
@@ -125,6 +129,21 @@ describe('MM-13 Three-Way Match', () => {
         },
         mmGoodsReceiptLine: {
             findUnique: jest.fn(),
+        },
+        mmSupplier: {
+            findFirst: jest.fn().mockResolvedValue({
+                id: 'sup-1',
+                status: 'ACTIVE',
+            }),
+        },
+        ficoSupplierCompanyAccount: {
+            findUnique: jest.fn().mockResolvedValue({
+                status: 'ACTIVE',
+                postingBlocked: false,
+                invoiceTolerancePercent: null,
+                invoiceToleranceAmount: null,
+                invoiceToleranceGroup: null,
+            }),
         },
     }
 
@@ -200,8 +219,16 @@ describe('MM-13 Three-Way Match', () => {
         jest.spyOn(invoices, 'findOne').mockResolvedValue(
             makeInvoice({
                 status: 'MATCHED',
+                matchingStatus: 'MATCHED',
                 paymentEligible: true,
                 currency: { code: 'PHP' },
+                attachments: [
+                    {
+                        id: 'att-1',
+                        documentType: 'SUPPLIER_INVOICE',
+                        fileName: 'invoice.pdf',
+                    },
+                ],
             }) as any,
         )
 
@@ -394,13 +421,15 @@ describe('MM-13 Three-Way Match', () => {
         )
     })
 
-    it('rejects create without GR allocations', async () => {
+    it('rejects THREE_WAY create without GR allocations', async () => {
         mockPrisma.mmPurchaseOrder.findUnique.mockResolvedValue(po)
         await expect(
             invoices.create({
                 companyId: 'co-1',
                 supplierId: 'sup-1',
                 purchaseOrderId: 'po-1',
+                supplierInvoiceReference: 'SI-100',
+                matchingMode: 'THREE_WAY',
                 invoiceDate: '2026-09-04',
                 lines: [
                     {
@@ -414,5 +443,89 @@ describe('MM-13 Three-Way Match', () => {
                 ],
             } as any),
         ).rejects.toThrow(BadRequestException)
+    })
+
+    it('allows TWO_WAY create without GR allocations', async () => {
+        mockPrisma.mmPurchaseOrder.findUnique.mockResolvedValue(po)
+        mockPrisma.mmSupplierInvoice.findFirst
+            .mockResolvedValueOnce(null) // duplicate primary
+            .mockResolvedValueOnce(null) // invoice number sequence
+        mockPrisma.mmSupplierInvoice.create.mockResolvedValue({
+            ...makeInvoice({ matchingMode: 'TWO_WAY', receipts: [] }),
+            ficoApDocuments: [],
+        })
+
+        const created = await invoices.create({
+            companyId: 'co-1',
+            supplierId: 'sup-1',
+            purchaseOrderId: 'po-1',
+            supplierInvoiceReference: 'SI-200-SERVICE',
+            matchingMode: 'TWO_WAY',
+            invoiceType: 'SERVICE',
+            invoiceDate: '2026-09-04',
+            lines: [
+                {
+                    materialId: 'mat-1',
+                    purchaseOrderLineId: 'pol-1',
+                    uomId: 'uom-1',
+                    invoicedQuantity: 10,
+                    unitPrice: 10,
+                    receipts: [],
+                },
+            ],
+        } as any)
+
+        expect(created).toBeDefined()
+        expect(mockPrisma.mmSupplierInvoice.create).toHaveBeenCalled()
+    })
+
+    it('TWO_WAY match compares invoice to PO remaining quantity without GR', async () => {
+        jest.spyOn(invoices, 'findOne').mockResolvedValue(
+            makeInvoice({
+                matchingMode: 'TWO_WAY',
+                lifecycleStatus: 'SUBMITTED',
+                lines: [
+                    {
+                        id: 'il-1',
+                        lineNumber: 1,
+                        materialId: 'mat-1',
+                        purchaseOrderLineId: 'pol-1',
+                        invoicedQuantity: new Decimal(50),
+                        unitPrice: new Decimal(10),
+                        taxAmount: new Decimal(25),
+                        lineTotal: new Decimal(525),
+                        matchStatus: 'PENDING',
+                        receipts: [],
+                    },
+                ],
+            }) as any,
+        )
+
+        await match.runMatch('inv-1')
+
+        expect(mockPrisma.mmSupplierInvoice.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    status: 'PARTIALLY_MATCHED',
+                    matchingStatus: 'PARTIALLY_MATCHED',
+                    paymentEligible: true,
+                }),
+            }),
+        )
+    })
+
+    it('blocks approval when SUPPLIER_INVOICE attachment is missing', async () => {
+        jest.spyOn(invoices, 'findOne').mockResolvedValue(
+            makeInvoice({
+                status: 'MATCHED',
+                matchingStatus: 'MATCHED',
+                paymentEligible: true,
+                attachments: [],
+            }) as any,
+        )
+
+        await expect(match.approve('inv-1', { approvedBy: 'a1' })).rejects.toThrow(
+            BadRequestException,
+        )
     })
 })

@@ -141,7 +141,16 @@ describe('PosCheckoutService', () => {
             },
             mmMaterial: {
                 findMany: jest.fn().mockResolvedValue([makeMaterial('VAT_INCLUSIVE')]),
-                findUnique: jest.fn().mockResolvedValue({ baseUomId: 'uom-1' }),
+                findUnique: jest.fn().mockResolvedValue({
+                    baseUomId: 'uom-1',
+                    standardCost: 100,
+                }),
+            },
+            mmMaterialValuation: {
+                findFirst: jest.fn().mockResolvedValue({
+                    movingAverageCost: 100,
+                    standardCost: 100,
+                }),
             },
             mmInventoryReservationHeader: {
                 findFirst: jest.fn().mockResolvedValue({
@@ -203,6 +212,7 @@ describe('PosCheckoutService', () => {
                 companyId: COMPANY_ID,
                 branchId: 'branch-1',
                 status: 'OPEN',
+                businessDate: null,
             }),
             ensureOpen: jest.fn().mockResolvedValue({
                 id: 'session-1',

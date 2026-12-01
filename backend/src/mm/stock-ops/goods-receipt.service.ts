@@ -413,6 +413,31 @@ export class GoodsReceiptService {
             throw new BadRequestException(`Cannot reverse: document is ${doc.status}`)
         }
 
+        // A receipt that already has an invoice/match or a supplier return must be
+        // corrected through the documented workflow, not blindly reversed.
+        const grirItems = await this.prisma.ficoGrIrOpenItem.findMany({
+            where: { goodsReceiptLineId: { in: doc.lines.map((line) => line.id) } },
+            select: {
+                status: true,
+                invoiceValuation: true,
+                invoicedQuantity: true,
+                returnedQuantity: true,
+            },
+        })
+        const blocked = grirItems.find(
+            (item) =>
+                item.status === 'CLEARED' ||
+                item.status === 'PARTIALLY_CLEARED' ||
+                Number(item.invoiceValuation ?? 0) > 0 ||
+                Number(item.invoicedQuantity ?? 0) > 0 ||
+                Number(item.returnedQuantity ?? 0) > 0,
+        )
+        if (blocked) {
+            throw new BadRequestException(
+                'This goods receipt is already invoiced, matched or returned. Use the corrective invoice/match workflow instead of reversing the receipt.',
+            )
+        }
+
         const ledgerTxns = await this.prisma.mmInventoryTransaction.findMany({
             where: { sourceDocumentId: id, sourceDocumentType: 'GOODS_RECEIPT' },
         })

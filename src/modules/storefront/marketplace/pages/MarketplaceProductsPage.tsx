@@ -101,6 +101,7 @@ const FilterChip = ({
 type CompanyFilterOption = FilterOption & {
     name: string
     code: string
+    logoUrl: string | null
 }
 
 const GridSkeleton = () => (
@@ -213,6 +214,7 @@ const MarketplaceProductsPage = () => {
                 label: product.company.code || product.company.name,
                 name: product.company.name,
                 code: product.company.code,
+                logoUrl: product.company.logoUrl,
                 count: 1,
             })
         }

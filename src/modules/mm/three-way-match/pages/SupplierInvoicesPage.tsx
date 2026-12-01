@@ -84,6 +84,8 @@ const SupplierInvoicesPage = () => {
     const [poLoading, setPoLoading] = useState(false)
     const [postedGrCount, setPostedGrCount] = useState(0)
     const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10))
+    const [supplierInvoiceReference, setSupplierInvoiceReference] = useState('')
+    const [matchingMode, setMatchingMode] = useState<'THREE_WAY' | 'TWO_WAY'>('THREE_WAY')
     const [supplierId, setSupplierId] = useState('')
     const [remarks, setRemarks] = useState('')
     const [invLines, setInvLines] = useState<Record<string, string>>({})
@@ -494,6 +496,10 @@ const SupplierInvoicesPage = () => {
             pushToast('danger', 'Validation', 'Load PO and complete all lines.')
             return
         }
+        if (!supplierInvoiceReference.trim()) {
+            pushToast('danger', 'Validation', 'Supplier invoice reference is required.')
+            return
+        }
         const selected = invOpenLines.filter((l) => Number(invLines[l.id]) > 0)
         if (!selected.length) {
             pushToast('danger', 'Validation', 'Enter at least one quantity.')
@@ -506,12 +512,24 @@ const SupplierInvoicesPage = () => {
                 companyId: po.companyId,
                 supplierId: sid,
                 purchaseOrderId: po.id,
+                supplierInvoiceReference: supplierInvoiceReference.trim(),
+                matchingMode,
+                invoiceType: matchingMode === 'TWO_WAY' ? 'SERVICE' : 'PO_BASED',
                 currencyId: po.currencyId || undefined,
                 invoiceDate,
                 remarks: remarks.trim() || undefined,
                 lines: selected.map((l) => {
                     const qty = Number(invLines[l.id])
                     const ordered = Number(l.quantity) || 1
+                    const receipts =
+                        matchingMode === 'THREE_WAY' && grLineId[l.id]
+                            ? [
+                                  {
+                                      goodsReceiptLineId: grLineId[l.id],
+                                      allocatedQuantity: qty,
+                                  },
+                              ]
+                            : []
                     return {
                         materialId: l.materialId,
                         purchaseOrderLineId: l.id,
@@ -519,12 +537,7 @@ const SupplierInvoicesPage = () => {
                         invoicedQuantity: qty,
                         unitPrice: Number(l.unitPrice),
                         taxAmount: (Number(l.tax || 0) / ordered) * qty,
-                        receipts: [
-                            {
-                                goodsReceiptLineId: grLineId[l.id],
-                                allocatedQuantity: qty,
-                            },
-                        ],
+                        receipts,
                     }
                 }),
             })
@@ -548,7 +561,7 @@ const SupplierInvoicesPage = () => {
             <PageHeader
                 breadcrumbs={parentBreadcrumbs}
                 title="Supplier Invoices"
-                description="Select a partially or fully received PO, allocate posted goods receipt lines, then create and submit for three-way match."
+                description="Create PO-based three-way or two-way (service) supplier invoices, then submit for verification and matching."
                 actions={
                     <Button variant="solid" icon={<HiOutlinePlus />} onClick={() => void openCreate()}>
                         New Invoice
@@ -714,6 +727,29 @@ const SupplierInvoicesPage = () => {
                     <>
                     <FormItem label="Invoice date">
                         <Input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} />
+                        <Input
+                            placeholder="Supplier invoice reference *"
+                            value={supplierInvoiceReference}
+                            onChange={(e) => setSupplierInvoiceReference(e.target.value)}
+                        />
+                        <Select
+                            options={[
+                                { value: 'THREE_WAY', label: 'Three-way (PO + GR + Invoice)' },
+                                { value: 'TWO_WAY', label: 'Two-way (PO + Invoice)' },
+                            ]}
+                            value={{
+                                value: matchingMode,
+                                label:
+                                    matchingMode === 'TWO_WAY'
+                                        ? 'Two-way (PO + Invoice)'
+                                        : 'Three-way (PO + GR + Invoice)',
+                            }}
+                            onChange={(opt) =>
+                                setMatchingMode(
+                                    (opt?.value as 'THREE_WAY' | 'TWO_WAY') || 'THREE_WAY',
+                                )
+                            }
+                        />
                     </FormItem>
                     {po && !po.supplierId ? (
                         <FormItem

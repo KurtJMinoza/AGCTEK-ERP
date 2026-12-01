@@ -23,9 +23,10 @@ import type {
 import { apAmount, isCreditOpenItem, isPayableOpenItem } from './apUtils'
 import ApPaymentDialog, { openItemsToPaymentAllocations } from './ApPaymentDialog'
 import ApClearingDialog from './ApClearingDialog'
+import ApClearingHistoryDialog from './ApClearingHistoryDialog'
 import ApFinancialInsights, { type ApInsightTab } from './ApFinancialInsights'
 import ApAdjustmentDialog from './ApAdjustmentDialog'
-import type { ApDashboard, ApPaymentProposal } from '../../types/accountsPayable'
+import type { ApDashboard } from '../../types/accountsPayable'
 import StatCard from '@/components/shared/StatCard'
 import StatusBadge from '@/components/shared/StatusBadge'
 import {
@@ -69,12 +70,12 @@ const WORKBENCH_TABS = new Set<TabKey>([
     'overview',
     'register',
     'open-items',
+    'proposals',
     'payments',
     'clearings',
     'documents',
 ])
 const ANALYSIS_TABS = new Set<TabKey>([
-    'proposals',
     'aging',
     'reconciliation',
     'statements',
@@ -134,6 +135,9 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
     const [clearings, setClearings] = useState<ApClearingRow[]>([])
 
     const [overdueOnly, setOverdueOnly] = useState(false)
+    const [paymentBlockedOnly, setPaymentBlockedOnly] = useState(false)
+    const [openItemStatus, setOpenItemStatus] = useState('OPEN,PARTIALLY_CLEARED')
+    const [openItemCurrency, setOpenItemCurrency] = useState('')
     const [docSearch, setDocSearch] = useState('')
 
     const [paymentOpen, setPaymentOpen] = useState(false)
@@ -141,16 +145,31 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
 
     const [clearingOpen, setClearingOpen] = useState(false)
     const [clearingSeed, setClearingSeed] = useState<ClearingSeed | null>(null)
+    const [historyOpenItemId, setHistoryOpenItemId] = useState<string | null>(null)
+    const [historyOpen, setHistoryOpen] = useState(false)
+    const [clearingActionBusy, setClearingActionBusy] = useState<string | null>(null)
 
     const reloadOpenItems = useCallback(() => {
         setLoading(true)
         setError('')
         return accountsPayableService
-            .fetchOpenItems({ companyId, overdueOnly: overdueOnly || undefined })
+            .fetchOpenItems({
+                companyId,
+                overdueOnly: overdueOnly || undefined,
+                paymentBlocked: paymentBlockedOnly ? true : undefined,
+                status: openItemStatus || undefined,
+                currencyCode: openItemCurrency.trim() || undefined,
+            })
             .then(setOpenItems)
             .catch((e) => setError(e instanceof Error ? e.message : 'Load failed'))
             .finally(() => setLoading(false))
-    }, [companyId, overdueOnly])
+    }, [
+        companyId,
+        overdueOnly,
+        paymentBlockedOnly,
+        openItemStatus,
+        openItemCurrency,
+    ])
 
     const reloadDocuments = useCallback(() => {
         setLoading(true)
@@ -215,36 +234,6 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
         setPaymentOpen(true)
     }
 
-    const openPaymentForProposal = (proposal: ApPaymentProposal) => {
-        const pseudoItems: ApOpenItemRow[] = proposal.items.map((item) => ({
-            id: item.id,
-            companyId,
-            supplierId: proposal.supplierId,
-            documentId: item.document?.id ?? '',
-            itemType: item.itemType,
-            direction: 'CREDIT',
-            originalAmount: item.openAmount,
-            openAmount: item.openAmount,
-            currencyCode: proposal.currencyCode,
-            baselineDate: '',
-            dueDate: item.dueDate,
-            paymentBlocked: false,
-            status: 'OPEN',
-            supplier: proposal.supplier,
-            document: item.document
-                ? {
-                      id: item.document.id,
-                      documentType: item.document.documentType,
-                      status: 'POSTED',
-                      referenceNumber: item.document.referenceNumber,
-                      postingDate: '',
-                      journalEntryId: item.document.journalEntryId,
-                  }
-                : null,
-        }))
-        openPaymentFor(pseudoItems)
-    }
-
     const openClearingFor = (row: ApOpenItemRow) => {
         const supplierRows = openItems.filter((r) => r.supplierId === row.supplierId)
         setClearingSeed({
@@ -272,36 +261,107 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                 ),
             },
             {
-                header: 'Type',
-                accessorKey: 'itemType',
+                header: 'Document',
+                id: 'doc',
                 cell: ({ row }) => (
-                    <span className="text-xs font-mono">{row.original.itemType}</span>
+                    <div className="min-w-0">
+                        <Link
+                            className="font-mono text-xs text-primary hover:underline"
+                            href={`/modules/fico/accounts-payable/documents/${row.original.documentId}?companyId=${companyId}`}
+                        >
+                            {row.original.documentNumber ??
+                                row.original.document?.referenceNumber ??
+                                row.original.documentId.slice(-8)}
+                        </Link>
+                        <div className="truncate text-[11px] text-gray-500">
+                            {row.original.supplierInvoiceReference
+                                ? `SI ${row.original.supplierInvoiceReference}`
+                                : row.original.itemType}
+                        </div>
+                    </div>
                 ),
             },
             {
-                header: 'Reference',
-                id: 'ref',
-                cell: ({ row }) => (
-                    <Link
-                        className="font-mono text-xs text-primary hover:underline"
-                        href={`/modules/fico/accounts-payable/documents/${row.original.documentId}?companyId=${companyId}`}
-                    >
-                        {row.original.document?.referenceNumber ?? row.original.documentId.slice(-8)}
-                    </Link>
-                ),
+                header: 'Doc date',
+                id: 'docDate',
+                cell: ({ row }) =>
+                    formatFicoDate(
+                        row.original.document?.documentDate ??
+                            row.original.document?.postingDate,
+                    ),
             },
             {
                 header: 'Due',
                 accessorKey: 'dueDate',
-                cell: ({ row }) => formatFicoDate(row.original.dueDate),
+                cell: ({ row }) => (
+                    <div>
+                        <div>{formatFicoDate(row.original.dueDate)}</div>
+                        {row.original.isOverdue ? (
+                            <div className="text-[11px] font-medium text-amber-700">
+                                {row.original.overdueDays}d overdue
+                            </div>
+                        ) : null}
+                    </div>
+                ),
             },
             {
-                header: 'Open',
+                header: 'Original',
+                id: 'original',
+                cell: ({ row }) => (
+                    <span className="tabular-nums text-sm">
+                        {formatMoney(
+                            row.original.currencyCode,
+                            String(apAmount(row.original.originalAmount)),
+                        )}
+                    </span>
+                ),
+            },
+            {
+                header: 'Payments',
+                id: 'payments',
+                cell: ({ row }) => (
+                    <span className="tabular-nums text-sm text-gray-600">
+                        {formatMoney(
+                            row.original.currencyCode,
+                            String(apAmount(row.original.allocatedPayments ?? 0)),
+                        )}
+                    </span>
+                ),
+            },
+            {
+                header: 'Credits',
+                id: 'credits',
+                cell: ({ row }) => (
+                    <span className="tabular-nums text-sm text-gray-600">
+                        {formatMoney(
+                            row.original.currencyCode,
+                            String(apAmount(row.original.allocatedCredits ?? 0)),
+                        )}
+                    </span>
+                ),
+            },
+            {
+                header: 'Outstanding',
                 id: 'open',
                 cell: ({ row }) => (
                     <span className="tabular-nums text-sm font-medium">
-                        {formatMoney(row.original.currencyCode, String(apAmount(row.original.openAmount)))}
+                        {formatMoney(
+                            row.original.currencyCode,
+                            String(
+                                apAmount(
+                                    row.original.signedOpenAmount ??
+                                        row.original.openAmount,
+                                ),
+                            ),
+                        )}
                     </span>
+                ),
+            },
+            {
+                header: 'CCY',
+                accessorKey: 'currencyCode',
+                cell: ({ row }) => (
+                    <span className="font-mono text-xs">{row.original.currencyCode}</span>
                 ),
             },
             {
@@ -309,11 +369,21 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                 accessorKey: 'status',
                 cell: ({ row }) => (
                     <div className="flex flex-wrap gap-1">
-                        <Tag className="text-[10px]">{row.original.status}</Tag>
+                        <Tag className="text-[10px]">
+                            {row.original.clearingStatus ?? row.original.status}
+                        </Tag>
                         {row.original.paymentBlocked ? (
                             <Tag className="border-amber-200 bg-amber-50 text-[10px] text-amber-800">
                                 Pay block
                             </Tag>
+                        ) : null}
+                        {row.original.journalEntryId ? (
+                            <Link
+                                className="text-[10px] text-primary hover:underline"
+                                href={`/modules/fico/journal-entries/${row.original.journalEntryId}`}
+                            >
+                                JE
+                            </Link>
                         ) : null}
                     </div>
                 ),
@@ -321,27 +391,41 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
             {
                 header: '',
                 id: 'actions',
-                cell: ({ row }) =>
-                    canCreate ? (
-                        <div className="flex justify-end gap-1">
-                            {isPayableOpenItem(row.original) ? (
+                cell: ({ row }) => (
+                    <div className="flex justify-end gap-1">
+                        <Button
+                            size="xs"
+                            variant="plain"
+                            onClick={() => {
+                                setHistoryOpenItemId(row.original.id)
+                                setHistoryOpen(true)
+                            }}
+                        >
+                            History
+                        </Button>
+                        {canCreate &&
+                        ['OPEN', 'PARTIALLY_CLEARED'].includes(row.original.status) ? (
+                            <>
+                                {isPayableOpenItem(row.original) ? (
+                                    <Button
+                                        size="xs"
+                                        variant="plain"
+                                        onClick={() => openPaymentFor([row.original])}
+                                    >
+                                        Pay
+                                    </Button>
+                                ) : null}
                                 <Button
                                     size="xs"
                                     variant="plain"
-                                    onClick={() => openPaymentFor([row.original])}
+                                    onClick={() => openClearingFor(row.original)}
                                 >
-                                    Pay
+                                    Clear
                                 </Button>
-                            ) : null}
-                            <Button
-                                size="xs"
-                                variant="plain"
-                                onClick={() => openClearingFor(row.original)}
-                            >
-                                Clear
-                            </Button>
-                        </div>
-                    ) : null,
+                            </>
+                        ) : null}
+                    </div>
+                ),
             },
         ],
         [companyId, canCreate],
@@ -537,12 +621,29 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                 cell: ({ row }) =>
                     formatMoney(
                         row.original.currencyCode,
-                        String(apAmount(row.original.totalAmount)),
+                        String(
+                            apAmount(
+                                row.original.netDisbursementAmount ??
+                                    row.original.totalAmount,
+                            ),
+                        ),
                     ),
             },
             {
-                header: 'Status',
-                accessorKey: 'status',
+                header: 'Execution',
+                cell: ({ row }) => (
+                    <StatusBadge status={row.original.executionStatus ?? row.original.status} />
+                ),
+            },
+            {
+                header: 'Posting',
+                cell: ({ row }) => (
+                    <StatusBadge status={row.original.postingStatus ?? row.original.status} />
+                ),
+            },
+            {
+                header: 'Bank recon',
+                cell: ({ row }) => row.original.bankReconStatus ?? '—',
             },
             {
                 header: 'Journal',
@@ -558,8 +659,25 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                         '—'
                     ),
             },
+            {
+                header: '',
+                id: 'voucher',
+                cell: ({ row }) => (
+                    <Button
+                        size="xs"
+                        onClick={() =>
+                            void accountsPayableService.downloadPaymentVoucher(
+                                row.original.id,
+                                companyId,
+                            )
+                        }
+                    >
+                        Voucher
+                    </Button>
+                ),
+            },
         ],
-        [],
+        [companyId],
     )
 
     const clearingColumns = useMemo<ColumnDef<ApClearingRow>[]>(
@@ -598,6 +716,23 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                 accessorKey: 'status',
             },
             {
+                header: 'Mode',
+                cell: ({ row }) => {
+                    const modes = [
+                        ...new Set(
+                            (row.original.allocations ?? [])
+                                .map((a) => a.allocationMode)
+                                .filter(Boolean),
+                        ),
+                    ]
+                    return modes.length ? (
+                        <span className="text-xs text-gray-600">{modes.join(', ')}</span>
+                    ) : (
+                        '—'
+                    )
+                },
+            },
+            {
                 header: 'Journal',
                 cell: ({ row }) =>
                     row.original.journalEntry ? (
@@ -611,8 +746,48 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                         '—'
                     ),
             },
+            {
+                header: '',
+                id: 'clearingActions',
+                cell: ({ row }) =>
+                    canCreate && row.original.status === 'POSTED' ? (
+                        <Button
+                            size="xs"
+                            variant="plain"
+                            loading={clearingActionBusy === row.original.id}
+                            onClick={() => {
+                                const reason = window.prompt(
+                                    'Reason for clearing reset (restores open items; journals stay immutable via reversal):',
+                                    'Clearing reset',
+                                )
+                                if (!reason?.trim()) return
+                                setClearingActionBusy(row.original.id)
+                                void accountsPayableService
+                                    .resetClearing({
+                                        clearingId: row.original.id,
+                                        companyId,
+                                        reason: reason.trim(),
+                                    })
+                                    .then(() => {
+                                        void reloadClearings()
+                                        void reloadOpenItems()
+                                    })
+                                    .catch((e) =>
+                                        setError(
+                                            e instanceof Error
+                                                ? e.message
+                                                : 'Clearing reset failed',
+                                        ),
+                                    )
+                                    .finally(() => setClearingActionBusy(null))
+                            }}
+                        >
+                            Reset
+                        </Button>
+                    ) : null,
+            },
         ],
-        [],
+        [canCreate, clearingActionBusy, companyId, reloadClearings, reloadOpenItems],
     )
 
     const supplierOpenItemsForClearing = useMemo(() => {
@@ -656,6 +831,7 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                     label="Posting exceptions"
                     value={dashboard ? String(dashboard.postingExceptions) : '—'}
                     loading={!dashboard && loading}
+                    href={`/modules/fico/accounting-events?companyId=${encodeURIComponent(companyId)}&status=FAILED`}
                 />
             </div>
             <FicoWorkbenchPanel>
@@ -664,11 +840,23 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                 onChange={(v) => setTab(v as TabKey)}
                 groups={AP_TAB_GROUPS}
                 actions={
-                    canCreate ? (
-                        <Button size="sm" variant="solid" onClick={() => setAdjustmentOpen(true)}>
-                            New adjustment / invoice
-                        </Button>
-                    ) : null
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                            href={`/modules/fico/accounting-events?companyId=${encodeURIComponent(companyId)}`}
+                            className="text-sm text-primary hover:underline"
+                        >
+                            Posting monitor
+                        </Link>
+                        {canCreate ? (
+                            <Button
+                                size="sm"
+                                variant="solid"
+                                onClick={() => setAdjustmentOpen(true)}
+                            >
+                                New adjustment / invoice
+                            </Button>
+                        ) : null}
+                    </div>
                 }
             />
 
@@ -708,15 +896,43 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
             {tab === 'open-items' ? (
                 <FicoLedgerTable
                     title="Open items"
-                    description="Supplier payables and credits awaiting payment or clearing."
+                    description="Supplier payables and credits — outstanding is derived from original payable minus active payment and clearing allocations."
                     toolbar={
                         <>
+                            <select
+                                className="h-8 rounded-md border border-gray-200 bg-white px-2 text-sm dark:border-gray-600 dark:bg-gray-800"
+                                value={openItemStatus}
+                                onChange={(e) => setOpenItemStatus(e.target.value)}
+                            >
+                                <option value="OPEN,PARTIALLY_CLEARED">Open / partial</option>
+                                <option value="OPEN">Open</option>
+                                <option value="PARTIALLY_CLEARED">Partially cleared</option>
+                                <option value="CLEARED">Fully cleared</option>
+                                <option value="REVERSED">Reversed</option>
+                                <option value="ALL">All statuses</option>
+                            </select>
+                            <Input
+                                size="sm"
+                                className="w-24"
+                                placeholder="CCY"
+                                value={openItemCurrency}
+                                onChange={(e) => setOpenItemCurrency(e.target.value)}
+                            />
                             <label className="flex items-center gap-2 text-sm text-gray-600">
                                 <Checkbox
                                     checked={overdueOnly}
                                     onChange={(checked) => setOverdueOnly(checked)}
                                 />
-                                Overdue only
+                                Overdue
+                            </label>
+                            <label className="flex items-center gap-2 text-sm text-gray-600">
+                                <Checkbox
+                                    checked={paymentBlockedOnly}
+                                    onChange={(checked) =>
+                                        setPaymentBlockedOnly(checked)
+                                    }
+                                />
+                                Pay block
                             </label>
                             <Button
                                 size="sm"
@@ -732,7 +948,7 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                     data={openItems}
                     loading={loading}
                     noData={!loading && !openItems.length}
-                    tableMinWidthClass="min-w-[1080px]"
+                    tableMinWidthClass="min-w-[1280px]"
                 />
             ) : null}
             {tab === 'documents' ? (
@@ -801,7 +1017,6 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                     companyId={companyId}
                     tab={tab as ApInsightTab}
                     onDashboardLoaded={setDashboard}
-                    onPayProposal={canCreate ? openPaymentForProposal : undefined}
                 />
             ) : null}
 
@@ -852,6 +1067,16 @@ const ApAccountsPayableWorkbench = ({ companyId }: { companyId: string }) => {
                 onSuccess={() => {
                     void reloadOpenItems()
                     void reloadDocuments()
+                }}
+            />
+
+            <ApClearingHistoryDialog
+                companyId={companyId}
+                openItemId={historyOpenItemId}
+                open={historyOpen}
+                onClose={() => {
+                    setHistoryOpen(false)
+                    setHistoryOpenItemId(null)
                 }}
             />
         </FicoWorkbenchPanel>

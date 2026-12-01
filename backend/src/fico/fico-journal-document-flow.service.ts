@@ -35,7 +35,7 @@ export class FicoJournalDocumentFlowService {
                 reversalOf: {
                     select: { id: true, documentNumber: true, status: true, documentType: true },
                 },
-                apDocument: {
+                apDocuments: {
                     select: {
                         id: true,
                         referenceNumber: true,
@@ -111,8 +111,7 @@ export class FicoJournalDocumentFlowService {
             })
         }
 
-        if (journal.apDocument) {
-            const doc = journal.apDocument
+        for (const doc of journal.apDocuments ?? []) {
             push({
                 key: `ap-doc:${doc.id}`,
                 documentType: 'AP_DOCUMENT',

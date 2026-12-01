@@ -147,6 +147,14 @@ const POSReceipt = ({
     className,
 }: POSReceiptProps) => {
     const completedAt = new Date(receipt.completedAt)
+    /** Commercial date on the form; falls back to completedAt when unset. */
+    const transactionDay = (() => {
+        const raw = receipt.transactionDate?.slice(0, 10)
+        if (!raw) return completedAt
+        const [y, m, d] = raw.split('-').map(Number)
+        if (!y || !m || !d) return completedAt
+        return new Date(y, m - 1, d, completedAt.getHours(), completedAt.getMinutes())
+    })()
     const voided = receipt.status === 'CANCELLED'
     // Sales recorded before the VAT snapshot existed carry no classification.
     // The VAT details block (and the V/E/Z markers) only appear when the sale
@@ -284,7 +292,7 @@ const POSReceipt = ({
                 )}
             >
                 <Field label="Date:">
-                    {completedAt.toLocaleDateString('en-PH', {
+                    {transactionDay.toLocaleDateString('en-PH', {
                         year: 'numeric',
                         month: 'long',
                         day: '2-digit',

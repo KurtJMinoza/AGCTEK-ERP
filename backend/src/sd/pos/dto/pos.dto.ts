@@ -332,10 +332,53 @@ export class OpenPosSessionDto {
     @Min(0)
     openingCash?: number
 
+    /** Optional business date for new sales in this shift (YYYY-MM-DD). */
+    @IsOptional()
+    @IsString()
+    businessDate?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    businessDateReason?: string
+
     @IsOptional()
     @IsString()
     @MaxLength(500)
     notes?: string
+}
+
+export class SetPosSessionBusinessDateDto {
+    /** Business date applied to new POS checkouts (YYYY-MM-DD). Null clears override. */
+    @IsOptional()
+    @IsString()
+    businessDate?: string | null
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    reason!: string
+
+    @IsOptional()
+    @IsString()
+    setBy?: string
+}
+
+export class CorrectPosTransactionDateDto {
+    /** Corrected commercial / business date (YYYY-MM-DD). */
+    @IsString()
+    @IsNotEmpty()
+    transactionDate!: string
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    reason!: string
+
+    /** Supervisor / manager performing the correction. */
+    @IsString()
+    @IsNotEmpty()
+    supervisorUserId!: string
 }
 
 export class ClosePosSessionDto {

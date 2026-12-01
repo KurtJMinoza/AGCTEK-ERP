@@ -359,7 +359,9 @@ model Company {
   ficoApDocuments                  FicoApDocument[]
   ficoApOpenItems                  FicoApOpenItem[]
   ficoApPayments                   FicoApPayment[]
+  ficoApPaymentProposals           FicoApPaymentProposal[]
   ficoApClearings                  FicoApClearing[]
+  ficoApResidualTransfers          FicoApResidualTransfer[]
   ficoCustomerCompanyAccounts      FicoCustomerCompanyAccount[]
   ficoArCreditProfiles             FicoArCreditProfile[]
   ficoArDocuments                  FicoArDocument[]
@@ -417,6 +419,9 @@ model Branch {
   extPlatformTransactions SdExtPlatformTransaction[] @relation("ExtPlatformTxBranch")
   ficoAccountDeterminationRules FicoAccountDeterminationRule[] @relation("FicoRuleBranch")
   ficoTreasuryAccounts          FicoTreasuryAccount[]
+  ficoApOpenItems               FicoApOpenItem[]
+  ficoApPaymentProposals        FicoApPaymentProposal[]
+  ficoApPayments                FicoApPayment[]
 
   @@unique([companyId, code])
   @@index([companyId])
@@ -2337,9 +2342,19 @@ model MmPaymentTerms {
   code            String    @unique
   name            String
   description     String?
+  /// IMMEDIATE | COD | NET | CUSTOM | INSTALLMENT
+  kind            String    @default("CUSTOM")
+  /// INVOICE_DATE | GOODS_RECEIPT_DATE | POSTING_DATE | CONTRACTUAL
+  baselineMethod  String    @default("INVOICE_DATE")
+  /// NET_DAYS | END_OF_MONTH
+  calendarRule    String    @default("NET_DAYS")
   dueDays         Int       @default(30)
   discountDays    Int?
   discountPercent Decimal?
+  effectiveFrom   DateTime?
+  effectiveTo     DateTime?
+  /// Array of { sequence, percent, dueOffsetDays } — percentages must total 100.
+  installmentRules Json?
   isActive        Boolean   @default(true)
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -2446,7 +2461,10 @@ model MmSupplier {
   ficoApDocuments        FicoApDocument[]
   ficoApOpenItems        FicoApOpenItem[]
   ficoApPayments         FicoApPayment[]
+  ficoApPaymentProposals FicoApPaymentProposal[]
+  ficoApPaymentProposalLines FicoApPaymentProposalLine[]
   ficoApClearings        FicoApClearing[]
+  ficoApResidualTransfers FicoApResidualTransfer[]
   ficoGrIrOpenItems      FicoGrIrOpenItem[]
 
   @@index([status])
@@ -3059,6 +3077,13 @@ model MmPoToleranceConfig {
   priceTolerancePct       Decimal  @default(0)
   quantityTolerancePct    Decimal  @default(0)
   absoluteToleranceAmount Decimal  @default(0)
+  taxTolerancePct         Decimal  @default(0)
+  freightToleranceAmount  Decimal  @default(0)
+  roundingToleranceAmount Decimal  @default(0)
+  /// Optional named group mirrored onto supplier company accounts.
+  toleranceGroup          String?  @db.VarChar(40)
+  requireApprovalOutsideTolerance Boolean @default(true)
+  effectiveFrom           DateTime?
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
@@ -4151,10 +4176,11 @@ model FicoJournalEntry {
   createdAt           DateTime               @default(now())
   updatedAt           DateTime               @updatedAt
   lines               FicoJournalEntryLine[]
-  apDocument          FicoApDocument?        @relation("FicoApDocumentJournal")
+  apDocuments         FicoApDocument[]       @relation("FicoApDocumentJournal")
   apDocumentReversal  FicoApDocument?        @relation("FicoApDocumentReversalJournal")
   apPayment           FicoApPayment?         @relation("FicoApPaymentJournal")
   apPaymentReversal   FicoApPayment?         @relation("FicoApPaymentReversalJournal")
+  apPaymentBankClearing FicoApPayment?       @relation("FicoApPaymentBankClearingJournal")
   apClearing          FicoApClearing?        @relation("FicoApClearingJournal")
   apClearingReversal  FicoApClearing?        @relation("FicoApClearingReversalJournal")
   arDocument          FicoArDocument?        @relation("FicoArDocumentJournal")
@@ -4207,6 +4233,11 @@ model FicoSupplierCompanyAccount {
   taxClassification                    String?
   invoiceToleranceAmount               Decimal?              @db.Decimal(18, 4)
   invoiceTolerancePercent              Decimal?              @db.Decimal(9, 4)
+  /// Named tolerance group; amount/percent above remain the effective limits.
+  invoiceToleranceGroup                String?               @db.VarChar(40)
+  vatApplicable                        Boolean               @default(false)
+  /// Supplier financial classification for AP reporting and rule dimensions.
+  financialClassification              String?               @db.VarChar(80)
   postingBlocked                       Boolean               @default(false)
   paymentBlocked                       Boolean               @default(false)
   alternativePayeeSupplierId           String?
@@ -4244,6 +4275,11 @@ model FicoSupplierBankApproval {
   approvedBy               String?
   approvedAt               DateTime?
   remarks                  String?
+  /// UNVERIFIED | VERIFIED | REJECTED — VERIFIED required for e-disbursement when the company mandates it.
+  verificationStatus       String                     @default("UNVERIFIED")
+  verifiedBy               String?
+  verifiedAt               DateTime?
+  effectiveFrom            DateTime?
   createdAt                DateTime                   @default(now())
   updatedAt                DateTime                   @updatedAt
   payments                 FicoApPayment[]
@@ -4251,6 +4287,7 @@ model FicoSupplierBankApproval {
   @@unique([supplierCompanyAccountId, supplierBankAccountId])
   @@index([companyId, status])
   @@index([supplierBankAccountId])
+  @@index([verificationStatus])
   @@map("fico_supplier_bank_approvals")
 }
 
@@ -4265,22 +4302,48 @@ model FicoApDocument {
   supplierCompanyAccount     FicoSupplierCompanyAccount?  @relation(fields: [supplierCompanyAccountId], references: [id], onDelete: Restrict)
   sourceSupplierInvoiceId    String?                      @unique
   sourceSupplierInvoice      MmSupplierInvoice?           @relation(fields: [sourceSupplierInvoiceId], references: [id], onDelete: Restrict)
-  journalEntryId             String                       @unique
+  /// Shared journals allowed for compound posts (e.g. payment + on-account advance).
+  journalEntryId             String
   journalEntry               FicoJournalEntry             @relation("FicoApDocumentJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
   reversalJournalEntryId     String?                      @unique
   reversalJournalEntry       FicoJournalEntry?            @relation("FicoApDocumentReversalJournal", fields: [reversalJournalEntryId], references: [id], onDelete: Restrict)
   originalDocumentId         String?
   originalDocument           FicoApDocument?              @relation("FicoApDocumentReversal", fields: [originalDocumentId], references: [id], onDelete: Restrict)
   reversalDocuments          FicoApDocument[]             @relation("FicoApDocumentReversal")
+  /// Phase 14 — original invoice / liability document this credit memo or debit adjustment references (not a reversal link).
+  referencedDocumentId       String?
+  referencedDocument         FicoApDocument?              @relation("FicoApDocumentReference", fields: [referencedDocumentId], references: [id], onDelete: Restrict)
+  referencingAdjustments     FicoApDocument[]             @relation("FicoApDocumentReference")
+  supplierReturnId           String?
+  supplierReturn             MmSupplierReturn?            @relation(fields: [supplierReturnId], references: [id], onDelete: Restrict)
   historicalBackpostingRunId String?
   historicalBackpostingRun   FicoHistoricalBackpostingRun? @relation(fields: [historicalBackpostingRunId], references: [id], onDelete: Restrict)
   documentType               String                       // INVOICE | CREDIT_MEMO | DEBIT_ADJUSTMENT | ADVANCE | OPENING_BALANCE
   status                     String                       @default("POSTED") // POSTED | REVERSED
+  /// Phase 14 catalog: RETURNED_GOODS | OVERBILLING | PRICE_CORRECTION | …
+  reasonCode                 String?                      @db.VarChar(40)
+  /// SUPPLIER_CREDIT_MEMO | BUYER_DEBIT_MEMO | SUPPLIER_ADDITIONAL_CHARGE
+  memoOrigin                 String?                      @db.VarChar(40)
+  /// EXPENSE | GRIR | DISCOUNT | TAX | OTHER
+  offsetRoute                String?                      @db.VarChar(20)
+  offsetAccountId            String?
+  offsetAccountCode          String?
+  overrideEligibleApprovedBy String?
+  overrideEligibleApprovedAt DateTime?
+  overrideEligibleReason     String?                      @db.VarChar(500)
   referenceNumber            String?
   documentDate               DateTime                     @db.Date
   postingDate                DateTime                     @db.Date
   baselineDate               DateTime                     @db.Date
   dueDate                    DateTime?                    @db.Date
+  /// Historical snapshot — never re-resolved when payment terms master changes.
+  paymentTermsId             String?                      @db.VarChar(64)
+  paymentTermsCode           String?                      @db.VarChar(40)
+  paymentTermsSnapshot       Json?
+  baselineMethod             String?                      @db.VarChar(32)
+  dueDateChangedReason       String?                      @db.VarChar(500)
+  dueDateChangedBy           String?
+  dueDateChangedAt           DateTime?
   currencyCode               String                       @db.VarChar(3)
   netAmount                  Decimal                      @db.Decimal(18, 4)
   taxAmount                  Decimal                      @default(0) @db.Decimal(18, 4)
@@ -4303,26 +4366,55 @@ model FicoApDocument {
   updatedAt                  DateTime                     @updatedAt
   openItem                   FicoApOpenItem?
   grirAllocations            FicoApGrIrAllocation[]
+  attachments                FicoApDocumentAttachment[]
 
   @@index([companyId, supplierId, status])
   @@index([companyId, dueDate])
   @@index([reconciliationAccountId])
   @@index([historicalBackpostingRunId])
+  @@index([journalEntryId])
+  @@index([referencedDocumentId])
+  @@index([supplierReturnId])
+  @@index([reasonCode])
   @@map("fico_ap_documents")
 }
 
+/// Phase 14 — supporting documentation for AP credit memos / debit adjustments.
+model FicoApDocumentAttachment {
+  id           String         @id @default(cuid())
+  documentId   String
+  document     FicoApDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  /// CREDIT_MEMO_SUPPORT | DEBIT_NOTE | RETURN_NOTE | APPROVAL | TAX | OTHER
+  documentType String         @default("OTHER") @db.VarChar(40)
+  fileName     String
+  version      Int            @default(1)
+  storageKey   String
+  mimeType     String?
+  fileSize     Int?
+  uploadedBy   String?
+  uploadedAt   DateTime       @default(now())
+  deletedAt    DateTime?
+
+  @@index([documentId, deletedAt])
+  @@map("fico_ap_document_attachments")
+}
+
 /// Supplier subledger open-item balance. This is the authoritative AP aging and clearing source.
+/// `openAmount` is a transactional cache that must equal originalAmount minus active allocations.
 model FicoApOpenItem {
   id                      String                @id @default(cuid())
   companyId               String
   company                 Company               @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  /// Originating financial dimension snapshot (from MM supplier invoice / PO branch when known).
+  branchId                String?
+  branch                  Branch?               @relation(fields: [branchId], references: [id], onDelete: SetNull)
   supplierId              String
   supplier                MmSupplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   documentId              String                @unique
   document                FicoApDocument        @relation(fields: [documentId], references: [id], onDelete: Restrict)
   reconciliationAccountId String?
   reconciliationAccount   FicoGlAccount?        @relation("FicoApOpenItemRecon", fields: [reconciliationAccountId], references: [id], onDelete: Restrict)
-  itemType                String                @default("INVOICE") // INVOICE | CREDIT_MEMO | DEBIT_ADJUSTMENT | ADVANCE | OPENING_BALANCE
+  itemType                String                @default("INVOICE") // INVOICE | CREDIT_MEMO | DEBIT_ADJUSTMENT | ADVANCE | OPENING_BALANCE | RESIDUAL
   direction               String                @default("CREDIT") // CREDIT = supplier liability; DEBIT = supplier credit / advance
   originalAmount          Decimal               @db.Decimal(18, 4)
   openAmount              Decimal               @db.Decimal(18, 4)
@@ -4332,19 +4424,28 @@ model FicoApOpenItem {
   paymentBlocked          Boolean               @default(false)
   status                  String                @default("OPEN") // OPEN | PARTIALLY_CLEARED | CLEARED | REVERSED
   clearedAt               DateTime?
+  /// Phase 13 — residual open item created from a partially settled parent.
+  parentOpenItemId        String?
+  parentOpenItem          FicoApOpenItem?       @relation("FicoApOpenItemResidual", fields: [parentOpenItemId], references: [id], onDelete: Restrict)
+  residualChildren        FicoApOpenItem[]      @relation("FicoApOpenItemResidual")
   createdAt               DateTime              @default(now())
   updatedAt               DateTime              @updatedAt
   paymentAllocations      FicoApPaymentAllocation[]
   debitClearingAllocations  FicoApClearingAllocation[] @relation("FicoApClearingDebitItem")
   creditClearingAllocations FicoApClearingAllocation[] @relation("FicoApClearingCreditItem")
+  paymentProposalLines      FicoApPaymentProposalLine[]
+  residualTransfersFrom     FicoApResidualTransfer[] @relation("FicoApResidualFrom")
+  residualTransfersTo       FicoApResidualTransfer[] @relation("FicoApResidualTo")
 
   @@index([companyId, supplierId, status])
   @@index([companyId, dueDate, status])
+  @@index([companyId, branchId, status])
   @@index([reconciliationAccountId, status])
+  @@index([parentOpenItemId])
   @@map("fico_ap_open_items")
 }
 
-/// Outgoing supplier payment. The financial entry is immutable; clearing allocations are posted atomically with it.
+/// Outgoing supplier payment. Journals are immutable; draft rows may exist before posting.
 model FicoApPayment {
   id                       String                      @id @default(cuid())
   companyId                String
@@ -4353,24 +4454,68 @@ model FicoApPayment {
   supplier                 MmSupplier                  @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   supplierCompanyAccountId String?
   supplierCompanyAccount   FicoSupplierCompanyAccount? @relation(fields: [supplierCompanyAccountId], references: [id], onDelete: Restrict)
-  journalEntryId           String                      @unique
-  journalEntry             FicoJournalEntry            @relation("FicoApPaymentJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  branchId                 String?
+  branch                   Branch?                     @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  /// Nullable until accounting post (Phase 12 draft lifecycle).
+  journalEntryId           String?                     @unique
+  journalEntry             FicoJournalEntry?           @relation("FicoApPaymentJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
   reversalJournalEntryId   String?                     @unique
   reversalJournalEntry     FicoJournalEntry?           @relation("FicoApPaymentReversalJournal", fields: [reversalJournalEntryId], references: [id], onDelete: Restrict)
+  bankClearingJournalEntryId String?                   @unique
+  bankClearingJournalEntry FicoJournalEntry?           @relation("FicoApPaymentBankClearingJournal", fields: [bankClearingJournalEntryId], references: [id], onDelete: Restrict)
   supplierBankApprovalId   String?
   supplierBankApproval     FicoSupplierBankApproval?   @relation(fields: [supplierBankApprovalId], references: [id], onDelete: Restrict)
   paymentNumber            String                      @unique
   idempotencyKey           String                      @unique
   paymentDate              DateTime                    @db.Date
+  postingDate              DateTime?                   @db.Date
   currencyCode             String                      @db.VarChar(3)
+  exchangeRate             Decimal                     @default(1) @db.Decimal(18, 8)
+  /// Gross cash/bank disbursement (allocations + on-account + may exceed invoice settles).
   totalAmount              Decimal                     @db.Decimal(18, 4)
+  allocatedAmount          Decimal                     @default(0) @db.Decimal(18, 4)
+  onAccountAmount          Decimal                     @default(0) @db.Decimal(18, 4)
+  withholdingAmount        Decimal                     @default(0) @db.Decimal(18, 4)
+  discountAmount           Decimal                     @default(0) @db.Decimal(18, 4)
+  netDisbursementAmount    Decimal                     @default(0) @db.Decimal(18, 4)
   paymentMethodCode        String?
+  /// IMMEDIATE_CASH | CLEARING_THEN_BANK | PETTY_CASH (snapshot at post)
+  settlementPattern        String?
   bankAccountId            String?
+  treasuryAccountId        String?
+  treasuryAccount          FicoTreasuryAccount?        @relation(fields: [treasuryAccountId], references: [id], onDelete: SetNull)
+  clearingGlAccountId      String?
   paymentReference         String?
-  status                   String                      @default("POSTED") // POSTED | REVERSED
+  bankTransactionReference String?
+  checkNumber              String?
+  externalPaymentReference String?
+  /// Legacy aggregate: POSTED | REVERSED | DRAFT | CANCELLED
+  status                   String                      @default("POSTED")
+  /// DRAFT | PENDING_APPROVAL | APPROVED | SUBMITTED | EXECUTED | FAILED | CANCELLED
+  executionStatus          String                      @default("EXECUTED")
+  /// NOT_POSTED | PENDING | POSTED | FAILED | REVERSED
+  postingStatus            String                      @default("POSTED")
+  /// NOT_APPLICABLE | PENDING_RECONCILIATION | RECONCILED
+  bankReconStatus          String                      @default("NOT_APPLICABLE")
+  paymentProposalId        String?
+  paymentProposal          FicoApPaymentProposal?      @relation(fields: [paymentProposalId], references: [id], onDelete: SetNull)
+  approvalReference        String?
+  bankStatementLineId      String?                     @unique
+  bankStatementLine        FicoTreasuryBankStatementLine? @relation(fields: [bankStatementLineId], references: [id], onDelete: SetNull)
+  onAccountOpenItemId      String?
   reversalReason           String?
   reversedAt               DateTime?
   reversedBy               String?
+  submittedAt              DateTime?
+  submittedBy              String?
+  approvedAt               DateTime?
+  approvedBy               String?
+  executedAt               DateTime?
+  executedBy               String?
+  postedAt                 DateTime?
+  postedBy                 String?
+  reconciledAt             DateTime?
+  reconciledBy             String?
   createdBy                String?
   createdAt                DateTime                    @default(now())
   updatedAt                DateTime                    @updatedAt
@@ -4378,25 +4523,162 @@ model FicoApPayment {
 
   @@index([companyId, supplierId, status])
   @@index([companyId, paymentDate])
+  @@index([companyId, executionStatus])
+  @@index([companyId, postingStatus])
+  @@index([companyId, bankReconStatus])
+  @@index([paymentProposalId])
+  @@index([branchId])
   @@map("fico_ap_payments")
+}
+
+/// Phase 10 — controlled payment proposal / payment run (no journal until convert).
+model FicoApPaymentProposal {
+  id                     String                     @id @default(cuid())
+  companyId              String
+  company                Company                    @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  proposalNumber         String
+  /// DRAFT | GENERATED | UNDER_REVIEW | APPROVED | REJECTED | CANCELLED | EXPIRED | CONVERTED
+  status                 String                     @default("DRAFT")
+  supplierId             String?
+  supplier               MmSupplier?                @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  branchId               String?
+  branch                 Branch?                    @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  currencyCode           String                     @db.VarChar(3)
+  paymentMethodCode      String?
+  bankAccountId          String?
+  supplierBankApprovalId String?
+  paymentDate            DateTime                   @db.Date
+  dueDateFrom            DateTime?                  @db.Date
+  dueDateTo              DateTime?                  @db.Date
+  minAmount              Decimal?                   @db.Decimal(18, 4)
+  maxAmount              Decimal?                   @db.Decimal(18, 4)
+  includeCredits         Boolean                    @default(true)
+  includeAdvances        Boolean                    @default(true)
+  applyCashDiscount      Boolean                    @default(false)
+  asOfDate               DateTime?                  @db.Date
+  grossLiability         Decimal                    @default(0) @db.Decimal(18, 4)
+  creditApplied          Decimal                    @default(0) @db.Decimal(18, 4)
+  advanceApplied         Decimal                    @default(0) @db.Decimal(18, 4)
+  discountAmount         Decimal                    @default(0) @db.Decimal(18, 4)
+  withholdingAmount      Decimal                    @default(0) @db.Decimal(18, 4)
+  netDisbursement        Decimal                    @default(0) @db.Decimal(18, 4)
+  lineCount              Int                        @default(0)
+  generatedAt            DateTime?
+  generatedBy            String?
+  submittedAt            DateTime?
+  submittedBy            String?
+  approvedAt             DateTime?
+  approvedBy             String?
+  rejectedAt             DateTime?
+  rejectedBy             String?
+  cancelledAt            DateTime?
+  cancelledBy            String?
+  expiredAt              DateTime?
+  convertedAt            DateTime?
+  convertedBy            String?
+  rejectionReason        String?                    @db.VarChar(500)
+  cancelReason           String?                    @db.VarChar(500)
+  createdBy              String?
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+  lines                  FicoApPaymentProposalLine[]
+  payments               FicoApPayment[]
+
+  @@unique([companyId, proposalNumber])
+  @@index([companyId, status])
+  @@index([companyId, paymentDate])
+  @@map("fico_ap_payment_proposals")
+}
+
+model FicoApPaymentProposalLine {
+  id                 String                @id @default(cuid())
+  proposalId         String
+  proposal           FicoApPaymentProposal @relation(fields: [proposalId], references: [id], onDelete: Cascade)
+  supplierId         String
+  supplier           MmSupplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  openItemId         String
+  openItem           FicoApOpenItem        @relation(fields: [openItemId], references: [id], onDelete: Restrict)
+  /// LIABILITY | CREDIT_APPLY | ADVANCE_APPLY
+  lineRole           String                @default("LIABILITY")
+  proposedAmount     Decimal               @db.Decimal(18, 4)
+  discountAmount     Decimal               @default(0) @db.Decimal(18, 4)
+  withholdingAmount  Decimal               @default(0) @db.Decimal(18, 4)
+  netPayAmount       Decimal               @db.Decimal(18, 4)
+  included           Boolean               @default(true)
+  overrideReason     String?               @db.VarChar(500)
+  /// RESERVED | RELEASED | CONSUMED
+  reservationStatus  String                @default("RESERVED")
+  paymentId          String?
+  clearingId         String?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  @@unique([proposalId, openItemId])
+  @@index([openItemId, reservationStatus])
+  @@index([proposalId, included])
+  @@map("fico_ap_payment_proposal_lines")
 }
 
 /// Full or partial payment allocation to one AP open item.
 model FicoApPaymentAllocation {
-  id          String          @id @default(cuid())
-  paymentId   String
-  payment     FicoApPayment   @relation(fields: [paymentId], references: [id], onDelete: Restrict)
-  openItemId  String
-  openItem    FicoApOpenItem  @relation(fields: [openItemId], references: [id], onDelete: Restrict)
-  amount      Decimal         @db.Decimal(18, 4)
-  status      String          @default("CLEARED") // CLEARED | REVERSED
-  reversedAt  DateTime?
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
+  id                     String          @id @default(cuid())
+  paymentId              String
+  payment                FicoApPayment   @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  openItemId             String
+  openItem               FicoApOpenItem  @relation(fields: [openItemId], references: [id], onDelete: Restrict)
+  /// Phase 13 snapshot dimensions (denormalized for history / inquiry).
+  companyId              String?
+  supplierId             String?
+  currencyCode           String?         @db.VarChar(3)
+  companyCurrencyAmount  Decimal?        @db.Decimal(18, 4)
+  allocationDate         DateTime?       @db.Date
+  /// FULL | PARTIAL | RESIDUAL_ITEM
+  allocationMode         String          @default("PARTIAL")
+  amount                 Decimal         @db.Decimal(18, 4)
+  /// PLANNED (draft — does not affect openAmount) | CLEARED | REVERSED
+  status                 String          @default("CLEARED")
+  residualOpenItemId     String?
+  createdBy              String?
+  reversedAt             DateTime?
+  reversedBy             String?
+  reversalJournalEntryId String?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
 
   @@unique([paymentId, openItemId])
   @@index([openItemId, status])
+  @@index([companyId, supplierId, allocationDate])
   @@map("fico_ap_payment_allocations")
+}
+
+/// Phase 13 — moves unsettled remainder from a closed parent OI onto a residual OI (subledger).
+model FicoApResidualTransfer {
+  id               String         @id @default(cuid())
+  companyId        String
+  company          Company        @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  supplierId       String
+  supplier         MmSupplier     @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  fromOpenItemId   String
+  fromOpenItem     FicoApOpenItem @relation("FicoApResidualFrom", fields: [fromOpenItemId], references: [id], onDelete: Restrict)
+  toOpenItemId     String
+  toOpenItem       FicoApOpenItem @relation("FicoApResidualTo", fields: [toOpenItemId], references: [id], onDelete: Restrict)
+  amount           Decimal        @db.Decimal(18, 4)
+  currencyCode     String         @db.VarChar(3)
+  transferDate     DateTime       @db.Date
+  /// CLEARED | REVERSED
+  status           String         @default("CLEARED")
+  sourcePaymentId  String?
+  sourceClearingId String?
+  createdBy        String?
+  reversedAt       DateTime?
+  reversedBy       String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([fromOpenItemId, status])
+  @@index([toOpenItemId, status])
+  @@index([companyId, supplierId, transferDate])
+  @@map("fico_ap_residual_transfers")
 }
 
 /// Netting / settlement of a supplier credit or advance against a supplier liability.
@@ -4434,18 +4716,29 @@ model FicoApClearing {
 
 /// A single settlement allocation always consumes one debit and one credit AP item.
 model FicoApClearingAllocation {
-  id                String          @id @default(cuid())
-  clearingId        String
-  clearing          FicoApClearing  @relation(fields: [clearingId], references: [id], onDelete: Restrict)
-  debitOpenItemId   String
-  debitOpenItem     FicoApOpenItem  @relation("FicoApClearingDebitItem", fields: [debitOpenItemId], references: [id], onDelete: Restrict)
-  creditOpenItemId  String
-  creditOpenItem    FicoApOpenItem  @relation("FicoApClearingCreditItem", fields: [creditOpenItemId], references: [id], onDelete: Restrict)
-  amount            Decimal         @db.Decimal(18, 4)
-  status            String          @default("CLEARED") // CLEARED | REVERSED
-  reversedAt        DateTime?
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
+  id                     String          @id @default(cuid())
+  clearingId             String
+  clearing               FicoApClearing  @relation(fields: [clearingId], references: [id], onDelete: Restrict)
+  debitOpenItemId        String
+  debitOpenItem          FicoApOpenItem  @relation("FicoApClearingDebitItem", fields: [debitOpenItemId], references: [id], onDelete: Restrict)
+  creditOpenItemId       String
+  creditOpenItem         FicoApOpenItem  @relation("FicoApClearingCreditItem", fields: [creditOpenItemId], references: [id], onDelete: Restrict)
+  companyId              String?
+  supplierId             String?
+  currencyCode           String?         @db.VarChar(3)
+  companyCurrencyAmount  Decimal?        @db.Decimal(18, 4)
+  allocationDate         DateTime?       @db.Date
+  /// FULL | PARTIAL | RESIDUAL_ITEM
+  allocationMode         String          @default("PARTIAL")
+  amount                 Decimal         @db.Decimal(18, 4)
+  status                 String          @default("CLEARED") // CLEARED | REVERSED
+  residualOpenItemId     String?
+  createdBy              String?
+  reversedAt             DateTime?
+  reversedBy             String?
+  reversalJournalEntryId String?
+  createdAt              DateTime        @default(now())
+  updatedAt              DateTime        @updatedAt
 
   @@unique([clearingId, debitOpenItemId, creditOpenItemId])
   @@index([debitOpenItemId, status])
@@ -4837,6 +5130,8 @@ model FicoCompanyAccountingSettings {
   reconciliationPolicy             String                           @default("BLOCK_MANUAL") // BLOCK_MANUAL | ALLOW_MANUAL
   /// POS checkout tax: FOLLOW_MATERIAL | NON_VAT_OUTPUT (store non-VAT while material may be VATable online).
   posSaleTaxPolicy                 String                           @default("FOLLOW_MATERIAL")
+  /// When true, AP electronic payment requires a VERIFIED supplier bank approval.
+  bankVerificationRequired         Boolean                          @default(false)
   allowNegativePostings            Boolean                          @default(false)
   /// Phase 04.27 — maker-checker: submitter/creator may not approve or activate determination rules.
   determinationSeparationOfDuties  Boolean                          @default(true)
@@ -5590,6 +5885,7 @@ model FicoTreasuryAccount {
   settlementsFrom    FicoTreasurySettlement[] @relation("FicoSettlementFromAccount")
   settlementsTo      FicoTreasurySettlement[] @relation("FicoSettlementToAccount")
   bankStatementLines FicoTreasuryBankStatementLine[]
+  apPayments         FicoApPayment[]
 
   @@unique([companyId, accountCode])
   @@index([companyId, accountKind, status])
@@ -5648,6 +5944,7 @@ model FicoTreasuryBankStatementLine {
   status            String            @default("UNMATCHED")
   journalEntryId    String?           @unique
   journalEntry      FicoJournalEntry? @relation("FicoBankStatementJournal", fields: [journalEntryId], references: [id], onDelete: SetNull)
+  apPayment         FicoApPayment?
   createdAt         DateTime          @default(now())
 
   @@unique([treasuryAccountId, externalId])
@@ -6204,6 +6501,13 @@ model SdSalesOrder {
   downPaymentPct     Decimal?              @db.Decimal(5, 2)
   /// Absolute down-payment amount; null for full-payment sales.
   downPaymentAmount  Decimal?              @db.Decimal(18, 2)
+  /// Commercial / business date of the POS sale (may differ from createdAt when backdated).
+  transactionDate    DateTime?
+  /// Prior transactionDate before a supervised correction (audit).
+  originalTransactionDate DateTime?
+  transactionDateCorrectedAt DateTime?
+  transactionDateCorrectedBy String?
+  transactionDateCorrectionReason String? @db.VarChar(500)
 
   lines              SdSalesOrderLine[]
   shipments          SdShipment[]
@@ -6233,6 +6537,7 @@ model SdSalesOrder {
   @@index([source, createdAt])
   @@index([branchId, createdAt])
   @@index([createdAt])
+  @@index([transactionDate])
   @@unique([companyId, receiptNumber])
   @@map("sd_sales_orders")
 }
@@ -6992,6 +7297,12 @@ model SdPosSession {
   countedCash    Decimal?
   /// countedCash - expectedCash (negative = short).
   varianceCash   Decimal?
+  /// Business / transaction date for new POS sales in this shift (backdating).
+  /// When null, checkout uses the wall-clock date.
+  businessDate   DateTime?
+  businessDateReason String?  @db.VarChar(500)
+  businessDateSetBy  String?
+  businessDateSetAt  DateTime?
   notes          String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -7002,6 +7313,7 @@ model SdPosSession {
 
   @@index([companyId, status])
   @@index([branchId, status])
+  @@index([businessDate])
   @@map("sd_pos_sessions")
 }
 
@@ -7961,34 +8273,73 @@ model MmPriceVariance {
 
 model MmSupplierInvoice {
   id              String          @id @default(cuid())
+  /// Internal system document number (SINV-…)
   invoiceNumber   String          @unique
+  /// Supplier-facing invoice / billing reference (normalized for uniqueness)
+  supplierInvoiceReference String?
+  supplierInvoiceReferenceNormalized String?
   companyId       String
   company         Company         @relation(fields: [companyId], references: [id])
+  branchId        String?
   supplierId      String
   supplier        MmSupplier      @relation(fields: [supplierId], references: [id])
   purchaseOrderId String
   purchaseOrder   MmPurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  /// PO_BASED | GR_BASED | SERVICE | FREIGHT | PARTIAL | SUBSEQUENT_DEBIT | CREDIT_MEMO
+  invoiceType     String          @default("PO_BASED") @db.VarChar(40)
+  /// THREE_WAY | TWO_WAY
+  matchingMode    String          @default("THREE_WAY") @db.VarChar(20)
   currencyId      String?
   currency        MmCurrency?     @relation("InvoiceCurrency", fields: [currencyId], references: [id])
+  exchangeRate    Decimal?        @db.Decimal(18, 8)
   invoiceDate     DateTime
+  documentDate    DateTime?
   postingDate     DateTime?
   baselineDate    DateTime?
   dueDate         DateTime?
+  paymentTermsId  String?
   taxCodeId       String?
   taxCode         FicoTaxCode?   @relation("FicoSupplierInvoiceTax", fields: [taxCodeId], references: [id], onDelete: Restrict)
   withholdingTaxCodeId String?
   withholdingTaxCode   FicoTaxCode? @relation("FicoSupplierInvoiceWithholdingTax", fields: [withholdingTaxCodeId], references: [id], onDelete: Restrict)
-  taxAmount       Decimal         @default(0)
-  totalAmount     Decimal         @default(0)
-  /// DRAFT | SUBMITTED | MATCHED | PARTIALLY_MATCHED | VARIANCE | BLOCKED | CANCELLED
+  subtotalAmount  Decimal         @default(0) @db.Decimal(18, 4)
+  discountAmount  Decimal         @default(0) @db.Decimal(18, 4)
+  taxableAmount   Decimal         @default(0) @db.Decimal(18, 4)
+  taxAmount       Decimal         @default(0) @db.Decimal(18, 4)
+  withholdingTaxAmount Decimal    @default(0) @db.Decimal(18, 4)
+  totalAmount     Decimal         @default(0) @db.Decimal(18, 4)
+  description     String?
+  externalReference String?       @db.VarChar(160)
+  /// Legacy blended rollup kept in sync for existing UI filters.
+  /// DRAFT | SUBMITTED | MATCHED | PARTIALLY_MATCHED | VARIANCE | BLOCKED | CANCELLED | APPROVED | POSTED
   status          String          @default("DRAFT")
+  /// DRAFT | SUBMITTED | UNDER_REVIEW | APPROVED | POSTED | REJECTED | CANCELLED | REVERSED
+  lifecycleStatus String          @default("DRAFT") @db.VarChar(32)
+  /// NOT_REQUIRED | PENDING | MATCHED | PARTIALLY_MATCHED | VARIANCE_DETECTED | EXCEPTION_APPROVED
+  matchingStatus  String          @default("PENDING") @db.VarChar(32)
+  /// NOT_POSTED | PENDING | POSTED | FAILED | REVERSED
+  postingStatus   String          @default("NOT_POSTED") @db.VarChar(32)
+  /// NOT_APPLICABLE | OPEN | PARTIALLY_PAID | CLEARED
+  settlementStatus String         @default("NOT_APPLICABLE") @db.VarChar(32)
+  /// UNBLOCKED | PAYMENT_BLOCKED
+  paymentControlStatus String     @default("UNBLOCKED") @db.VarChar(32)
   /// Last engine result (same vocabulary as status match outcomes)
   matchStatus     String?
   paymentEligible Boolean         @default(false)
   paymentBlocked  Boolean         @default(false)
   invoicedApplied Boolean         @default(false)
+  /// 0 = primary unique reference; >0 authorized duplicate exception rows
+  duplicateSequence Int           @default(0)
+  duplicateOverrideReason String? @db.VarChar(500)
+  duplicateOverrideBy String?
+  duplicateOverrideAt DateTime?
   approvedBy      String?
   approvedAt      DateTime?
+  postedBy        String?
+  postedAt        DateTime?
+  submittedAt     DateTime?
+  rejectedAt      DateTime?
+  rejectedReason  String?         @db.VarChar(500)
   matchedAt       DateTime?
   createdBy       String?
   remarks         String?
@@ -7997,14 +8348,20 @@ model MmSupplierInvoice {
 
   lines      MmSupplierInvoiceLine[]
   exceptions MmMatchException[]
+  attachments MmSupplierInvoiceAttachment[]
   ficoApDocuments FicoApDocument[]
 
   @@index([status])
+  @@index([lifecycleStatus])
+  @@index([matchingStatus])
+  @@index([postingStatus])
   @@index([companyId])
   @@index([supplierId])
   @@index([purchaseOrderId])
   @@index([taxCodeId])
   @@index([withholdingTaxCodeId])
+  @@index([supplierInvoiceReferenceNormalized])
+  @@index([companyId, supplierId, supplierInvoiceReferenceNormalized, duplicateSequence])
   @@map("mm_supplier_invoices")
 }
 
@@ -8019,16 +8376,26 @@ model MmSupplierInvoiceLine {
   purchaseOrderLine   MmPurchaseOrderLine @relation(fields: [purchaseOrderLineId], references: [id])
   uomId               String
   uom                 MmUom               @relation("InvoiceLineUom", fields: [uomId], references: [id])
-  invoicedQuantity    Decimal
-  unitPrice           Decimal             @default(0)
-  taxAmount           Decimal             @default(0)
-  lineTotal           Decimal             @default(0)
-  matchedQuantity     Decimal             @default(0)
+  description         String?
+  invoicedQuantity    Decimal             @db.Decimal(18, 4)
+  unitPrice           Decimal             @default(0) @db.Decimal(18, 4)
+  discountAmount      Decimal             @default(0) @db.Decimal(18, 4)
+  netAmount           Decimal             @default(0) @db.Decimal(18, 4)
+  taxCodeId           String?
+  taxAmount           Decimal             @default(0) @db.Decimal(18, 4)
+  grossAmount         Decimal             @default(0) @db.Decimal(18, 4)
+  lineTotal           Decimal             @default(0) @db.Decimal(18, 4)
+  /// EXPENSE | ASSET | INVENTORY | SERVICE | FREIGHT | OTHER
+  expenseClassification String?           @db.VarChar(40)
+  costCenterCode      String?             @db.VarChar(64)
+  profitCenterCode    String?             @db.VarChar(64)
+  projectCode         String?             @db.VarChar(64)
+  matchedQuantity     Decimal             @default(0) @db.Decimal(18, 4)
   /// PENDING | MATCHED | PARTIALLY_MATCHED | VARIANCE | BLOCKED
   matchStatus         String              @default("PENDING")
-  quantityVariance    Decimal             @default(0)
-  priceVariance       Decimal             @default(0)
-  taxVariance         Decimal             @default(0)
+  quantityVariance    Decimal             @default(0) @db.Decimal(18, 4)
+  priceVariance       Decimal             @default(0) @db.Decimal(18, 4)
+  taxVariance         Decimal             @default(0) @db.Decimal(18, 4)
   remarks             String?
 
   receipts   MmSupplierInvoiceLineReceipt[]
@@ -8038,6 +8405,25 @@ model MmSupplierInvoiceLine {
   @@index([purchaseOrderLineId])
   @@index([materialId])
   @@map("mm_supplier_invoice_lines")
+}
+
+model MmSupplierInvoiceAttachment {
+  id              String            @id @default(cuid())
+  invoiceId       String
+  invoice         MmSupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  /// SUPPLIER_INVOICE | DELIVERY_RECEIPT | PURCHASE_ORDER | GOODS_RECEIPT | SERVICE_ACCEPTANCE | BILLING_STATEMENT | OTHER
+  documentType    String            @default("OTHER") @db.VarChar(40)
+  fileName        String
+  version         Int               @default(1)
+  storageKey      String
+  mimeType        String?
+  fileSize        Int?
+  uploadedBy      String?
+  uploadedAt      DateTime          @default(now())
+  deletedAt       DateTime?
+
+  @@index([invoiceId, deletedAt])
+  @@map("mm_supplier_invoice_attachments")
 }
 
 model MmSupplierInvoiceLineReceipt {
@@ -8648,6 +9034,7 @@ model MmSupplierReturn {
   lines            MmSupplierReturnLine[]
   audits           MmSupplierReturnAudit[]
   qualityDecisions MmQualityDecision[]
+  ficoApDocuments  FicoApDocument[]
 
   @@index([companyId])
   @@index([supplierId])

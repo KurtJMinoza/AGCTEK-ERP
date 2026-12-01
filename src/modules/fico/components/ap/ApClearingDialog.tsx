@@ -42,6 +42,7 @@ const ApClearingDialog = ({
     const [debitItemId, setDebitItemId] = useState(initialDebitId ?? '')
     const [creditItemId, setCreditItemId] = useState(initialCreditId ?? '')
     const [amount, setAmount] = useState('')
+    const [residualItem, setResidualItem] = useState(false)
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
     const [openItems, setOpenItems] = useState<ApOpenItemRow[]>(openItemsProp ?? [])
@@ -68,6 +69,7 @@ const ApClearingDialog = ({
         setDebitItemId(initialDebitId ?? '')
         setCreditItemId(initialCreditId ?? '')
         setAmount('')
+        setResidualItem(false)
         setError('')
     }, [open, initialDebitId, initialCreditId])
 
@@ -95,7 +97,12 @@ const ApClearingDialog = ({
             return
         }
         const allocations: ApClearingAllocationInput[] = [
-            { debitOpenItemId: debitItemId, creditOpenItemId: creditItemId, amount: amt },
+            {
+                debitOpenItemId: debitItemId,
+                creditOpenItemId: creditItemId,
+                amount: amt,
+                allocationMode: residualItem ? 'RESIDUAL_ITEM' : undefined,
+            },
         ]
         setLoading(true)
         setError('')
@@ -176,6 +183,14 @@ const ApClearingDialog = ({
                         onChange={(e) => setAmount(e.target.value)}
                     />
                 </FormItem>
+                <label className="flex items-center gap-2 text-sm text-gray-600">
+                    <input
+                        type="checkbox"
+                        checked={residualItem}
+                        onChange={(e) => setResidualItem(e.target.checked)}
+                    />
+                    Residual item on liability (close original; create remainder OI)
+                </label>
             </div>
             <div className="mt-6 flex justify-end gap-2">
                 <Button size="sm" variant="plain" disabled={loading} onClick={onClose}>

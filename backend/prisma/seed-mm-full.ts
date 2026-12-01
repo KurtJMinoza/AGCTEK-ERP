@@ -122,17 +122,58 @@ export async function seedMmFull(prisma: PrismaClient, ctx: SeedCtx) {
         return
     }
 
-    // ── Payment terms ───────────────────────────────────────────────
-    const net30 = await prisma.mmPaymentTerms.upsert({
-        where: { code: 'NET30' },
-        update: {},
-        create: { code: 'NET30', name: 'Net 30 days', dueDays: 30 },
-    })
-    await prisma.mmPaymentTerms.upsert({
-        where: { code: 'NET15' },
-        update: {},
-        create: { code: 'NET15', name: 'Net 15 days', dueDays: 15 },
-    })
+    // ── Payment terms (Phase 02 catalog) ────────────────────────────
+    const paymentTermCatalog: Array<{
+        code: string
+        name: string
+        dueDays: number
+        kind: string
+        baselineMethod?: string
+        discountDays?: number
+        discountPercent?: number
+    }> = [
+        { code: 'IMMEDIATE', name: 'Immediate payment', dueDays: 0, kind: 'IMMEDIATE' },
+        { code: 'COD', name: 'Cash on delivery', dueDays: 0, kind: 'COD' },
+        { code: 'NET7', name: 'Net 7 days', dueDays: 7, kind: 'NET' },
+        { code: 'NET15', name: 'Net 15 days', dueDays: 15, kind: 'NET' },
+        { code: 'NET30', name: 'Net 30 days', dueDays: 30, kind: 'NET' },
+        { code: 'NET45', name: 'Net 45 days', dueDays: 45, kind: 'NET' },
+        { code: 'NET60', name: 'Net 60 days', dueDays: 60, kind: 'NET' },
+        { code: 'NET90', name: 'Net 90 days', dueDays: 90, kind: 'NET' },
+        {
+            code: '2_10_N30',
+            name: '2/10 Net 30',
+            dueDays: 30,
+            kind: 'NET',
+            discountDays: 10,
+            discountPercent: 2,
+        },
+    ]
+    let net30 = null as Awaited<ReturnType<typeof prisma.mmPaymentTerms.upsert>> | null
+    for (const term of paymentTermCatalog) {
+        const row = await prisma.mmPaymentTerms.upsert({
+            where: { code: term.code },
+            update: {
+                name: term.name,
+                dueDays: term.dueDays,
+                kind: term.kind,
+                baselineMethod: term.baselineMethod ?? 'INVOICE_DATE',
+                discountDays: term.discountDays ?? null,
+                discountPercent: term.discountPercent ?? null,
+            },
+            create: {
+                code: term.code,
+                name: term.name,
+                dueDays: term.dueDays,
+                kind: term.kind,
+                baselineMethod: term.baselineMethod ?? 'INVOICE_DATE',
+                discountDays: term.discountDays ?? null,
+                discountPercent: term.discountPercent ?? null,
+            },
+        })
+        if (term.code === 'NET30') net30 = row
+    }
+    if (!net30) throw new Error('NET30 payment terms missing after catalog seed')
 
     // ── Supplier categories ─────────────────────────────────────────
     const indCat = await prisma.mmSupplierCategory.upsert({

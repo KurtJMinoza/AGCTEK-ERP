@@ -36,6 +36,9 @@ const ApPaymentDialog = ({
     const [paymentDate, setPaymentDate] = useState<Date | null>(new Date())
     const [paymentMethodCode, setPaymentMethodCode] = useState('BANK_TRANSFER')
     const [paymentReference, setPaymentReference] = useState('')
+    const [checkNumber, setCheckNumber] = useState('')
+    const [onAccountAmount, setOnAccountAmount] = useState('')
+    const [draftOnly, setDraftOnly] = useState(false)
     const [bankAccountId, setBankAccountId] = useState('')
     const [bankApprovalId, setBankApprovalId] = useState('')
     const [allocations, setAllocations] = useState(initialAllocations)
@@ -108,6 +111,9 @@ const ApPaymentDialog = ({
                 bankAccountId: bankAccountId || undefined,
                 supplierBankApprovalId: bankApprovalId || undefined,
                 paymentReference: paymentReference.trim() || undefined,
+                checkNumber: checkNumber.trim() || undefined,
+                onAccountAmount: onAccountAmount ? Number(onAccountAmount) : undefined,
+                draftOnly: draftOnly || undefined,
                 allocations,
             })
             onSuccess()
@@ -140,7 +146,7 @@ const ApPaymentDialog = ({
                     <Input
                         size="sm"
                         value={paymentMethodCode}
-                        placeholder="BANK_TRANSFER"
+                        placeholder="CASH | BANK_TRANSFER | CHECK | ELECTRONIC"
                         onChange={(e) => setPaymentMethodCode(e.target.value)}
                     />
                 </FormItem>
@@ -151,6 +157,29 @@ const ApPaymentDialog = ({
                         onChange={(e) => setPaymentReference(e.target.value)}
                     />
                 </FormItem>
+                <FormItem label="Check number">
+                    <Input
+                        size="sm"
+                        value={checkNumber}
+                        onChange={(e) => setCheckNumber(e.target.value)}
+                    />
+                </FormItem>
+                <FormItem label="Authorized on-account excess">
+                    <Input
+                        size="sm"
+                        value={onAccountAmount}
+                        placeholder="0 — creates supplier advance, never negative invoice"
+                        onChange={(e) => setOnAccountAmount(e.target.value)}
+                    />
+                </FormItem>
+                <label className="flex items-center gap-2 text-sm text-gray-600">
+                    <input
+                        type="checkbox"
+                        checked={draftOnly}
+                        onChange={(e) => setDraftOnly(e.target.checked)}
+                    />
+                    Save as draft only (approval does not post; post separately)
+                </label>
                 {bankOptions.length ? (
                     <FormItem label="Paying bank G/L (optional)">
                         <select
@@ -188,30 +217,58 @@ const ApPaymentDialog = ({
                     <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">
                         Allocations ({currencyCode})
                     </p>
-                    <div className="max-h-40 space-y-2 overflow-y-auto">
+                    <div className="max-h-48 space-y-2 overflow-y-auto">
                         {allocations.map((row, index) => (
-                            <div key={row.openItemId} className="flex items-center gap-2">
-                                <span className="min-w-0 flex-1 truncate text-xs text-gray-500">
-                                    {row.openItemId.slice(-8)}
-                                </span>
-                                <Input
-                                    size="sm"
-                                    type="number"
-                                    min={0}
-                                    step="0.01"
-                                    className="w-28"
-                                    value={String(row.amount)}
-                                    onChange={(e) => {
-                                        const amount = Number(e.target.value)
-                                        setAllocations((prev) =>
-                                            prev.map((p, i) =>
-                                                i === index
-                                                    ? { ...p, amount: Number.isFinite(amount) ? amount : 0 }
-                                                    : p,
-                                            ),
-                                        )
-                                    }}
-                                />
+                            <div key={row.openItemId} className="space-y-1 rounded-md border border-gray-100 p-2 dark:border-gray-700">
+                                <div className="flex items-center gap-2">
+                                    <span className="min-w-0 flex-1 truncate text-xs text-gray-500">
+                                        {row.openItemId.slice(-8)}
+                                    </span>
+                                    <Input
+                                        size="sm"
+                                        type="number"
+                                        min={0}
+                                        step="0.01"
+                                        className="w-28"
+                                        value={String(row.amount)}
+                                        onChange={(e) => {
+                                            const amount = Number(e.target.value)
+                                            setAllocations((prev) =>
+                                                prev.map((p, i) =>
+                                                    i === index
+                                                        ? {
+                                                              ...p,
+                                                              amount: Number.isFinite(amount)
+                                                                  ? amount
+                                                                  : 0,
+                                                          }
+                                                        : p,
+                                                ),
+                                            )
+                                        }}
+                                    />
+                                </div>
+                                <label className="flex items-center gap-2 text-xs text-gray-600">
+                                    <input
+                                        type="checkbox"
+                                        checked={row.allocationMode === 'RESIDUAL_ITEM'}
+                                        onChange={(e) => {
+                                            setAllocations((prev) =>
+                                                prev.map((p, i) =>
+                                                    i === index
+                                                        ? {
+                                                              ...p,
+                                                              allocationMode: e.target.checked
+                                                                  ? 'RESIDUAL_ITEM'
+                                                                  : 'PARTIAL',
+                                                          }
+                                                        : p,
+                                                ),
+                                            )
+                                        }}
+                                    />
+                                    Residual item (close original; remainder becomes new OI)
+                                </label>
                             </div>
                         ))}
                     </div>

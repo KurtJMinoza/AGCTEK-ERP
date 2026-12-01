@@ -11,14 +11,39 @@ export interface SupplierCategory {
     updatedAt: string
 }
 
+export type PaymentTermsKind =
+    | 'IMMEDIATE'
+    | 'COD'
+    | 'NET'
+    | 'CUSTOM'
+    | 'INSTALLMENT'
+
+export type PaymentTermsBaselineMethod =
+    | 'INVOICE_DATE'
+    | 'GOODS_RECEIPT_DATE'
+    | 'POSTING_DATE'
+    | 'CONTRACTUAL'
+
+export interface PaymentTermsInstallmentRule {
+    sequence: number
+    percent: number
+    dueOffsetDays: number
+}
+
 export interface PaymentTerms {
     id: string
     code: string
     name: string
     description?: string | null
+    kind?: PaymentTermsKind | string
+    baselineMethod?: PaymentTermsBaselineMethod | string
+    calendarRule?: 'NET_DAYS' | 'END_OF_MONTH' | string
     dueDays: number
     discountDays?: number | null
     discountPercent?: number | string | null
+    effectiveFrom?: string | null
+    effectiveTo?: string | null
+    installmentRules?: PaymentTermsInstallmentRule[] | null
     isActive: boolean
     createdAt: string
     updatedAt: string

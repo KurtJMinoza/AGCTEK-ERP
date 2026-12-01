@@ -30,6 +30,11 @@ export type PosSession = {
     expectedCash?: number | null
     countedCash?: number | null
     varianceCash?: number | null
+    /** Override business date for new sales in this shift (YYYY-MM-DD). */
+    businessDate?: string | null
+    businessDateReason?: string | null
+    businessDateSetBy?: string | null
+    businessDateSetAt?: string | null
 }
 
 /** Money collected during a shift, per tender method. */
@@ -110,6 +115,8 @@ export type PosReceipt = {
     orderNumber: string
     status: string
     completedAt: string
+    /** Commercial / business date of the sale (YYYY-MM-DD); may differ from completedAt. */
+    transactionDate?: string | null
     branchId: string
     posSessionId: string | null
     cashierUserId: string | null
@@ -194,6 +201,13 @@ type DecimalString = string | number | null
 
 const num = (value: DecimalString | undefined) => Number(value ?? 0)
 
+const toYmd = (value?: string | null): string | null => {
+    if (!value) return null
+    const raw = String(value).trim()
+    if (!raw) return null
+    return raw.slice(0, 10)
+}
+
 const toSession = (row: {
     id: string
     companyId: string
@@ -207,12 +221,20 @@ const toSession = (row: {
     expectedCash?: DecimalString
     countedCash?: DecimalString
     varianceCash?: DecimalString
+    businessDate?: string | null
+    businessDateReason?: string | null
+    businessDateSetBy?: string | null
+    businessDateSetAt?: string | null
 }): PosSession => ({
     ...row,
     openingCash: num(row.openingCash),
     expectedCash: row.expectedCash === null ? null : num(row.expectedCash),
     countedCash: row.countedCash === null ? null : num(row.countedCash),
     varianceCash: row.varianceCash === null ? null : num(row.varianceCash),
+    businessDate: toYmd(row.businessDate),
+    businessDateReason: row.businessDateReason ?? null,
+    businessDateSetBy: row.businessDateSetBy ?? null,
+    businessDateSetAt: row.businessDateSetAt ?? null,
 })
 
 const toHold = (row: {
@@ -339,6 +361,77 @@ export async function closePosSession(
         return toSession(data)
     } catch (error) {
         throw toApiError(error, 'Unable to close the shift')
+    }
+}
+
+/**
+ * Cashier transaction settings: set or clear the business date used by new
+ * sales in an open shift (PATCH .../business-date).
+ */
+export async function setPosSessionBusinessDate(
+    sessionId: string,
+    input: {
+        businessDate?: string | null
+        reason: string
+        setBy?: string | null
+    },
+): Promise<PosSession> {
+    try {
+        const { data } = await ErpAxiosBase.patch<PosSession>(
+            `/sd/pos/sessions/${encodeURIComponent(sessionId)}/business-date`,
+            {
+                businessDate:
+                    input.businessDate === undefined
+                        ? null
+                        : input.businessDate,
+                reason: input.reason.trim(),
+                setBy: input.setBy ?? undefined,
+            },
+        )
+        return toSession(data)
+    } catch (error) {
+        throw toApiError(error, 'Unable to update the POS business date')
+    }
+}
+
+export type PosTransactionDateCorrection = {
+    salesOrderId: string
+    receiptNumber: string | null
+    previousTransactionDate: string
+    transactionDate: string
+    linkedUpdates: Array<{
+        documentType: string
+        documentId: string
+        field: string
+        status: 'UPDATED' | 'SKIPPED'
+        detail: string
+    }>
+}
+
+/**
+ * Supervisor correction of a completed receipt's commercial date
+ * (POST .../correct-transaction-date). Requires sd.pos delete.
+ */
+export async function correctPosTransactionDate(
+    orderId: string,
+    input: {
+        transactionDate: string
+        reason: string
+        supervisorUserId: string
+    },
+): Promise<PosTransactionDateCorrection> {
+    try {
+        const { data } = await ErpAxiosBase.post<PosTransactionDateCorrection>(
+            `/sd/pos/receipts/${encodeURIComponent(orderId)}/correct-transaction-date`,
+            {
+                transactionDate: input.transactionDate.trim(),
+                reason: input.reason.trim(),
+                supervisorUserId: input.supervisorUserId,
+            },
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to correct the transaction date')
     }
 }
 

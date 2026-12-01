@@ -9,6 +9,7 @@ import {
     Query,
 } from '@nestjs/common'
 import { RequirePermission } from '../../permissions/permission.guard'
+import { CurrentUser, type AuthRequestUser } from '../../auth/auth.decorator'
 import { PosCheckoutService } from './pos-checkout.service'
 import { PosCustomerService } from './pos-customer.service'
 import { PosVoidService } from './pos-void.service'
@@ -26,6 +27,8 @@ import {
     ListPosHoldsQueryDto,
     ListPosSessionsQueryDto,
     OpenPosSessionDto,
+    SetPosSessionBusinessDateDto,
+    CorrectPosTransactionDateDto,
     PosCheckoutDto,
     PosCustomerDto,
     PosCompleteDto,
@@ -301,6 +304,40 @@ export class PosController {
         @Body() dto: ClosePosSessionDto,
     ) {
         return this.sessions.close(id, dto)
+    }
+
+    /**
+     * Cashier transaction settings: set/clear the business date for new sales
+     * in an open shift (backdating forgotten encodings).
+     */
+    @Patch('sessions/:id/business-date')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'update')
+    setSessionBusinessDate(
+        @Param('id') id: string,
+        @Body() dto: SetPosSessionBusinessDateDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.sessions.setBusinessDate(id, {
+            ...dto,
+            setBy: dto.setBy ?? user?.id,
+        })
+    }
+
+    /**
+     * Supervisor correction of a completed POS receipt's commercial date,
+     * cascading linked MM/FICO document dates where safe.
+     */
+    @Post('receipts/:id/correct-transaction-date')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'delete')
+    correctTransactionDate(
+        @Param('id') id: string,
+        @Body() dto: CorrectPosTransactionDateDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.checkout.correctTransactionDate(id, {
+            ...dto,
+            supervisorUserId: dto.supervisorUserId || user?.id || '',
+        })
     }
 
     /** Park the current cart while another customer is served. */

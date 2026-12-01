@@ -53,6 +53,9 @@ import { FicoTaxCalculationService } from './fico-tax-calculation.service'
 import { FicoTaxCodeService } from './fico-tax-code.service'
 import { FicoAccountsPayableController } from './fico-accounts-payable.controller'
 import { FicoAccountsPayableService } from './fico-accounts-payable.service'
+import { FicoApPaymentProposalService } from './fico-ap-payment-proposal.service'
+import { FicoApPaymentVoucherService } from './fico-ap-payment-voucher.service'
+import { FicoApDocumentAttachmentService } from './fico-ap-document-attachment.service'
 import { FicoAccountsReceivableController } from './fico-accounts-receivable.controller'
 import { FicoAccountsReceivableService } from './fico-accounts-receivable.service'
 import { FicoGrIrController } from './fico-grir.controller'
@@ -96,6 +99,9 @@ import { FicoTaxReconciliationService } from './fico-tax-reconciliation.service'
         FicoJournalDocumentFlowService,
         FicoApReconciliationGuardService,
         FicoAccountsPayableService,
+        FicoApPaymentProposalService,
+        FicoApPaymentVoucherService,
+        FicoApDocumentAttachmentService,
         FicoAccountsReceivableService,
         FicoGrIrOpenItemService,
         FicoGrIrWorkbenchService,
@@ -179,6 +185,9 @@ import { FicoTaxReconciliationService } from './fico-tax-reconciliation.service'
         FicoTaxCodeService,
         FicoDocumentTypeService,
         FicoAccountsPayableService,
+        FicoApPaymentProposalService,
+        FicoApPaymentVoucherService,
+        FicoApDocumentAttachmentService,
         FicoAccountsReceivableService,
         FicoSdAccountingBridgeService,
         FicoSdRevenueGuardService,

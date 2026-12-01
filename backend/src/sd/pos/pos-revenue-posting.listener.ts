@@ -16,6 +16,9 @@ type PosSaleEvent = {
     branchId?: string
     posSessionId?: string
     currency?: string
+    /** Business / posting date for the sale (ISO); falls back to now. */
+    postingDate?: string
+    transactionDate?: string
     totalAmount: string
     taxAmount?: string
     outstandingBalance?: string
@@ -105,19 +108,25 @@ export class PosRevenuePostingListener {
             return
         }
         const idempotencyKey = `pos-revenue:${event.salesOrderId}`
+        const postingDate = event.postingDate
+            ? new Date(event.postingDate)
+            : event.transactionDate
+              ? new Date(event.transactionDate)
+              : new Date()
         try {
             await this.accounting.recordAndDispatch({
                 eventType: 'PosSaleCompleted',
                 documentType: 'SALES_ORDER',
                 documentId: event.salesOrderId,
                 companyId: event.companyId,
-                postingDate: new Date(),
+                postingDate,
                 currencyCode: event.currency ?? 'PHP',
                 idempotencyKey,
                 totalValue: new Decimal(event.totalAmount),
                 payload: {
                     salesOrderId: event.salesOrderId,
                     orderNumber: event.orderNumber,
+                    transactionDate: event.transactionDate ?? postingDate.toISOString(),
                     receiptNumber: event.receiptNumber,
                     customerId: event.customerId,
                     branchId: event.branchId,

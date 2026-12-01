@@ -21,6 +21,7 @@ import {
     HiOutlinePlus,
     HiOutlinePrinter,
     HiOutlineClipboardList,
+    HiOutlineCog,
     HiOutlineQrcode,
     HiOutlineSearch,
     HiOutlineShoppingCart,
@@ -66,6 +67,7 @@ import {
     closePosSession,
     completePendingPosSale,
     completePosCheckout,
+    correctPosTransactionDate,
     createPosCustomer,
     discardPosHold,
     getPosReceipt,
@@ -79,6 +81,7 @@ import {
     pricePOSCart,
     quotePosCart,
     resumePosHold,
+    setPosSessionBusinessDate,
     voidPosSale,
     type PosHold,
     type PosQuote,
@@ -102,6 +105,8 @@ import POSTransactionsDialog, {
     posReceiptKey,
 } from '../components/POSTransactionsDialog'
 import POSVoidDialog from '../components/POSVoidDialog'
+import POSTransactionSettingsDialog from '../components/POSTransactionSettingsDialog'
+import POSCorrectTransactionDateDialog from '../components/POSCorrectTransactionDateDialog'
 import { PcProductThumbnail } from '../components/ProductCatalogTableCells'
 import {
     POS_GATEWAY_PATH,
@@ -142,7 +147,7 @@ const POSDashboard = () => {
     const router = useRouter()
     const { hydrated, branch } = useActivePOSBranch()
     const branchId = branch?.id ?? null
-    const { canCreate, canUpdate } = useResourceAccess('sd.pos')
+    const { canCreate, canUpdate, canDelete } = useResourceAccess('sd.pos')
     const { session } = useCurrentSession()
     const cashierUserId = session?.user?.id ?? null
     const { branches } = useSalesBranches()
@@ -249,6 +254,13 @@ const POSDashboard = () => {
     /** The sale that is voided (the void dialog). */
     const [voidTarget, setVoidTarget] = useState<PosReceipt | null>(null)
     const [voiding, setVoiding] = useState(false)
+    /** Cashier business-date override for new sales in the open shift. */
+    const [txSettingsOpen, setTxSettingsOpen] = useState(false)
+    const [txSettingsSaving, setTxSettingsSaving] = useState(false)
+    /** Supervisor correction of a posted receipt's commercial date. */
+    const [correctDateTarget, setCorrectDateTarget] =
+        useState<PosReceipt | null>(null)
+    const [correctDateSaving, setCorrectDateSaving] = useState(false)
     /** Sale whose checkout stopped and is being finished. */
     const [completingId, setCompletingId] = useState<string | null>(null)
     const [markingPaidId, setMarkingPaidId] = useState<string | null>(null)
@@ -358,6 +370,84 @@ const POSDashboard = () => {
                     ? error.message
                     : 'Unable to close the shift',
             )
+        }
+    }
+
+    const handleSaveTransactionSettings = async (input: {
+        businessDate: string | null
+        reason: string
+    }) => {
+        if (!shift) return
+        setTxSettingsSaving(true)
+        try {
+            const updated = await setPosSessionBusinessDate(shift.id, {
+                businessDate: input.businessDate,
+                reason: input.reason,
+                setBy: cashierUserId,
+            })
+            setShift(updated)
+            setTxSettingsOpen(false)
+            notify(
+                'success',
+                'Transaction settings saved',
+                updated.businessDate
+                    ? `New sales will use ${updated.businessDate}.`
+                    : 'New sales will use today.',
+            )
+        } catch (error) {
+            notify(
+                'danger',
+                'Could not update settings',
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to update the POS business date',
+            )
+            throw error
+        } finally {
+            setTxSettingsSaving(false)
+        }
+    }
+
+    const handleCorrectTransactionDate = async (input: {
+        transactionDate: string
+        reason: string
+    }) => {
+        if (!correctDateTarget || !cashierUserId) {
+            throw new Error('Supervisor session is required.')
+        }
+        setCorrectDateSaving(true)
+        try {
+            const result = await correctPosTransactionDate(
+                correctDateTarget.salesOrderId,
+                {
+                    transactionDate: input.transactionDate,
+                    reason: input.reason,
+                    supervisorUserId: cashierUserId,
+                },
+            )
+            const skipped = result.linkedUpdates.filter(
+                (row) => row.status === 'SKIPPED',
+            ).length
+            setCorrectDateTarget(null)
+            await loadTransactions(true)
+            notify(
+                'success',
+                'Transaction date corrected',
+                skipped > 0
+                    ? `Updated to ${input.transactionDate}. ${skipped} linked posting date(s) kept immutable.`
+                    : `Updated to ${input.transactionDate}.`,
+            )
+        } catch (error) {
+            notify(
+                'danger',
+                'Could not correct date',
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to correct the transaction date',
+            )
+            throw error
+        } finally {
+            setCorrectDateSaving(false)
         }
     }
 
@@ -1633,6 +1723,29 @@ const POSDashboard = () => {
                                             Tenders{' '}
                                             {collections?.tenderCount ?? 0}
                                         </span>
+                                        {shift.businessDate ? (
+                                            <span
+                                                className="rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-500/10 dark:text-amber-200"
+                                                title={
+                                                    shift.businessDateReason ??
+                                                    undefined
+                                                }
+                                            >
+                                                Biz date {shift.businessDate}
+                                            </span>
+                                        ) : null}
+                                        {canUpdate ? (
+                                            <Button
+                                                size="sm"
+                                                variant="plain"
+                                                icon={<HiOutlineCog />}
+                                                onClick={() =>
+                                                    setTxSettingsOpen(true)
+                                                }
+                                            >
+                                                Tx settings
+                                            </Button>
+                                        ) : null}
                                         <Button
                                             size="sm"
                                             variant="plain"
@@ -2128,6 +2241,11 @@ const POSDashboard = () => {
                 onAccounting={(row) => {
                     setAccountingTarget(row)
                 }}
+                onCorrectDate={
+                    canDelete
+                        ? (row) => setCorrectDateTarget(row)
+                        : undefined
+                }
                 onClose={closeTransactions}
                 completingId={completingId}
                 markingPaidId={markingPaidId}
@@ -2170,6 +2288,22 @@ const POSDashboard = () => {
                     formatPrice={formatPrice}
                 />
             ) : null}
+
+            <POSTransactionSettingsDialog
+                isOpen={txSettingsOpen}
+                shift={shift}
+                saving={txSettingsSaving}
+                onSave={handleSaveTransactionSettings}
+                onClose={() => setTxSettingsOpen(false)}
+            />
+
+            <POSCorrectTransactionDateDialog
+                isOpen={Boolean(correctDateTarget)}
+                receipt={correctDateTarget}
+                saving={correctDateSaving}
+                onCorrect={handleCorrectTransactionDate}
+                onClose={() => setCorrectDateTarget(null)}
+            />
 
             {/* Customer form — a customer who is not in the master yet. */}
             {customerDialogOpen ? (

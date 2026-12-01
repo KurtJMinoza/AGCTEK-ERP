@@ -38,6 +38,11 @@ import {
     SdSaleTaxResolutionService,
     applyNonVatOutputToPosLine,
 } from '../sd-sale-tax-resolution.service'
+import {
+    assertPosBusinessDateNotFuture,
+    parsePosBusinessDate,
+    resolvePosTransactionDate,
+} from './pos-business-date'
 
 const round2 = (value: number) =>
     Math.round((value + Number.EPSILON) * 100) / 100
@@ -76,6 +81,8 @@ export type PosReceipt = {
     orderNumber: string
     status: string
     completedAt: string
+    /** Commercial / business date of the sale (may differ from completedAt when backdated). */
+    transactionDate?: string | null
     branchId: string
     posSessionId: string | null
     cashierUserId: string | null
@@ -729,9 +736,11 @@ export class PosCheckoutService {
             idempotencyKey: dto.idempotencyKey,
         })
 
+        const transactionDate = resolvePosTransactionDate(session.businessDate)
+
         // The money is captured; now deduct the stock through the MM engine.
         // Products are released immediately, even on partial payment.
-        await this.postGoodsIssue(order, session)
+        await this.postGoodsIssue(order, session, transactionDate)
 
         // Paid only when the sale is fully covered and every tender has settled.
         // Partially Paid = balance still due; Unpaid / Pending Verification otherwise.
@@ -767,6 +776,7 @@ export class PosCheckoutService {
                 receiptNumber,
                 outstandingBalance,
                 dueDate,
+                transactionDate,
                 downPaymentType: isDownPayment
                     ? (dto.downPaymentType ?? null)
                     : null,
@@ -823,6 +833,8 @@ export class PosCheckoutService {
             cashierUserId: dto.cashierUserId ?? null,
             customerId,
             currency: 'PHP',
+            postingDate: transactionDate.toISOString(),
+            transactionDate: transactionDate.toISOString(),
             subtotal: subtotal.toFixed(2),
             discountAmount: discountAmount.toFixed(2),
             taxAmount: taxAmount.toFixed(2),
@@ -844,6 +856,225 @@ export class PosCheckoutService {
         return this.withBusiness(
             this.receipt(completed, completed.payments ?? [], warnings),
         )
+    }
+
+    /**
+     * Supervisor-only correction of a completed POS sale's commercial date.
+     * Cascades documentDate (and draft GI postingDate) to linked MM/FICO docs.
+     * Posted journal postingDate stays immutable — returned in linkedUpdates.
+     */
+    async correctTransactionDate(
+        salesOrderId: string,
+        dto: {
+            transactionDate: string
+            reason: string
+            supervisorUserId: string
+        },
+    ) {
+        const order = await this.prisma.sdSalesOrder.findUnique({
+            where: { id: salesOrderId },
+            select: {
+                id: true,
+                channel: true,
+                status: true,
+                voidedAt: true,
+                transactionDate: true,
+                originalTransactionDate: true,
+                createdAt: true,
+                orderNumber: true,
+                receiptNumber: true,
+                companyId: true,
+            },
+        })
+        if (!order || order.channel !== 'POS') {
+            throw new NotFoundException('POS sale not found.')
+        }
+        if (order.status !== 'COMPLETED' || order.voidedAt) {
+            throw new BadRequestException(
+                'Only completed, non-voided POS sales can have their transaction date corrected.',
+            )
+        }
+        const reason = dto.reason?.trim()
+        if (!reason) {
+            throw new BadRequestException(
+                'A supervisor reason is required to correct the transaction date.',
+            )
+        }
+        if (!dto.supervisorUserId?.trim()) {
+            throw new BadRequestException('Supervisor user id is required.')
+        }
+        const nextDate = parsePosBusinessDate(dto.transactionDate)
+        if (!nextDate) throw new BadRequestException('Invalid transaction date.')
+        assertPosBusinessDateNotFuture(nextDate)
+
+        const previous =
+            order.transactionDate ??
+            resolvePosTransactionDate(order.createdAt)
+
+        const linkedUpdates: Array<{
+            documentType: string
+            documentId: string
+            field: string
+            status: 'UPDATED' | 'SKIPPED'
+            detail: string
+        }> = []
+
+        await this.prisma.$transaction(async (tx) => {
+            await tx.sdSalesOrder.update({
+                where: { id: order.id },
+                data: {
+                    originalTransactionDate:
+                        order.originalTransactionDate ?? previous,
+                    transactionDate: nextDate,
+                    transactionDateCorrectedAt: new Date(),
+                    transactionDateCorrectedBy: dto.supervisorUserId.trim(),
+                    transactionDateCorrectionReason: reason,
+                },
+            })
+            linkedUpdates.push({
+                documentType: 'SALES_ORDER',
+                documentId: order.id,
+                field: 'transactionDate',
+                status: 'UPDATED',
+                detail: `POS sale ${order.receiptNumber ?? order.orderNumber}`,
+            })
+
+            await tx.sdSalesOrderPayment.updateMany({
+                where: {
+                    salesOrderId: order.id,
+                    transactionDate: { not: null },
+                },
+                data: { transactionDate: nextDate },
+            })
+
+            const issues = await tx.mmGoodsIssue.findMany({
+                where: {
+                    sourceDocumentType: 'SALES_ORDER',
+                    sourceDocumentId: order.id,
+                },
+                select: { id: true, status: true, documentNumber: true },
+            })
+            for (const issue of issues) {
+                if (issue.status === 'DRAFT') {
+                    await tx.mmGoodsIssue.update({
+                        where: { id: issue.id },
+                        data: {
+                            documentDate: nextDate,
+                            postingDate: nextDate,
+                        },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'GOODS_ISSUE',
+                        documentId: issue.id,
+                        field: 'postingDate+documentDate',
+                        status: 'UPDATED',
+                        detail: issue.documentNumber ?? issue.id,
+                    })
+                } else if (issue.status === 'POSTED') {
+                    await tx.mmGoodsIssue.update({
+                        where: { id: issue.id },
+                        data: { documentDate: nextDate },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'GOODS_ISSUE',
+                        documentId: issue.id,
+                        field: 'documentDate',
+                        status: 'UPDATED',
+                        detail: `${issue.documentNumber ?? issue.id} (postingDate kept; already posted)`,
+                    })
+                } else {
+                    linkedUpdates.push({
+                        documentType: 'GOODS_ISSUE',
+                        documentId: issue.id,
+                        field: 'postingDate',
+                        status: 'SKIPPED',
+                        detail: `Status ${issue.status}`,
+                    })
+                }
+            }
+
+            const journals = await tx.ficoJournalEntry.findMany({
+                where: {
+                    sourceDocumentId: order.id,
+                    OR: [
+                        { sourceDocumentType: 'SALES_ORDER' },
+                        { sourceModule: { in: ['SD', 'POS'] } },
+                    ],
+                },
+                select: {
+                    id: true,
+                    status: true,
+                    documentNumber: true,
+                    postingDate: true,
+                },
+            })
+            for (const journal of journals) {
+                if (journal.status === 'DRAFT') {
+                    await tx.ficoJournalEntry.update({
+                        where: { id: journal.id },
+                        data: {
+                            documentDate: nextDate,
+                            postingDate: nextDate,
+                        },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'JOURNAL',
+                        documentId: journal.id,
+                        field: 'postingDate+documentDate',
+                        status: 'UPDATED',
+                        detail: journal.documentNumber ?? journal.id,
+                    })
+                } else if (journal.status === 'POSTED') {
+                    // Posted GL postingDate is immutable for fiscal integrity.
+                    await tx.ficoJournalEntry.update({
+                        where: { id: journal.id },
+                        data: { documentDate: nextDate },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'JOURNAL',
+                        documentId: journal.id,
+                        field: 'documentDate',
+                        status: 'UPDATED',
+                        detail: `${journal.documentNumber ?? journal.id} (postingDate ${journal.postingDate.toISOString().slice(0, 10)} kept)`,
+                    })
+                    linkedUpdates.push({
+                        documentType: 'JOURNAL',
+                        documentId: journal.id,
+                        field: 'postingDate',
+                        status: 'SKIPPED',
+                        detail: 'Posted journal postingDate is immutable; reverse/repost if fiscal date must move.',
+                    })
+                }
+            }
+
+            if (order.companyId) {
+                await tx.ficoAccountingAuditLog.create({
+                    data: {
+                        companyId: order.companyId,
+                        actorId: dto.supervisorUserId.trim(),
+                        action: 'POS_TRANSACTION_DATE_CORRECT',
+                        entityType: 'SdSalesOrder',
+                        entityId: order.id,
+                        reason,
+                        previousValues: {
+                            transactionDate: previous.toISOString(),
+                        },
+                        newValues: {
+                            transactionDate: nextDate.toISOString(),
+                            linkedUpdates,
+                        },
+                    },
+                })
+            }
+        })
+
+        return {
+            salesOrderId: order.id,
+            receiptNumber: order.receiptNumber,
+            previousTransactionDate: previous.toISOString(),
+            transactionDate: nextDate.toISOString(),
+            linkedUpdates,
+        }
     }
 
     /**
@@ -900,8 +1131,12 @@ export class PosCheckoutService {
                       actor ?? order.cashierUserId ?? 'POS',
               })
 
+        const transactionDate =
+            order.transactionDate ??
+            resolvePosTransactionDate(session.businessDate)
+
         // The stock still has to leave the shelf: reuse the draft goods issue.
-        await this.postGoodsIssue(order, session)
+        await this.postGoodsIssue(order, session, transactionDate)
 
         const payments = order.payments
         const receiptNumber =
@@ -935,6 +1170,7 @@ export class PosCheckoutService {
                 posSessionId: session.id,
                 cashierUserId: actor ?? order.cashierUserId,
                 receiptNumber,
+                transactionDate,
             },
             include: {
                 lines: { include: { material: MATERIAL_BARCODE_INCLUDE } },
@@ -969,6 +1205,8 @@ export class PosCheckoutService {
             cashierUserId: actor ?? order.cashierUserId,
             customerId: order.customerId,
             currency: order.currency ?? 'PHP',
+            postingDate: transactionDate.toISOString(),
+            transactionDate: transactionDate.toISOString(),
             totalAmount: (order.totalAmount ?? 0).toString(),
             ...(isCharge
                 ? {
@@ -1201,6 +1439,7 @@ export class PosCheckoutService {
             createdBy?: string | null
         },
         session: { companyId: string },
+        transactionDate?: Date,
     ) {
         const existingIssue = await this.prisma.mmGoodsIssue.findFirst({
             where: {
@@ -1332,12 +1571,14 @@ export class PosCheckoutService {
             }
         }
 
-        const now = new Date().toISOString()
+        const businessInstant = (
+            transactionDate ?? resolvePosTransactionDate(null)
+        ).toISOString()
         const gi = await this.goodsIssue.create({
             companyId,
             warehouseId: header.warehouseId,
-            postingDate: now,
-            documentDate: now,
+            postingDate: businessInstant,
+            documentDate: businessInstant,
             issuePurpose: 'SALES',
             sourceDocumentType: 'SALES_ORDER',
             sourceDocumentId: order.id,
@@ -1610,6 +1851,7 @@ export class PosCheckoutService {
             notes?: string | null
             outstandingBalance?: Prisma.Decimal | null
             dueDate?: Date | null
+            transactionDate?: Date | null
             downPaymentType?: string | null
             downPaymentPct?: Prisma.Decimal | null
             downPaymentAmount?: Prisma.Decimal | null
@@ -1673,6 +1915,9 @@ export class PosCheckoutService {
             orderNumber: order.orderNumber,
             status: order.status,
             completedAt: order.updatedAt.toISOString(),
+            transactionDate: order.transactionDate
+                ? order.transactionDate.toISOString().slice(0, 10)
+                : null,
             branchId: order.branchId ?? '',
             posSessionId: order.posSessionId,
             cashierUserId: order.cashierUserId,

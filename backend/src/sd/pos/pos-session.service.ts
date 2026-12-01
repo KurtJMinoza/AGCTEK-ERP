@@ -5,6 +5,10 @@ import {
     NotFoundException,
 } from '@nestjs/common'
 import { PrismaService } from '../../prisma/prisma.service'
+import {
+    assertPosBusinessDateNotFuture,
+    parsePosBusinessDate,
+} from './pos-business-date'
 
 const round2 = (value: number) =>
     Math.round((value + Number.EPSILON) * 100) / 100
@@ -54,6 +58,8 @@ export class PosSessionService {
         terminalCode: string
         cashierUserId: string
         openingCash?: number
+        businessDate?: string
+        businessDateReason?: string
         notes?: string
     }) {
         const terminalCode = dto.terminalCode.trim()
@@ -70,6 +76,15 @@ export class PosSessionService {
                 `Register ${terminalCode} already has an open shift (${existing.openedAt.toISOString()}).`,
             )
         }
+        const businessDate = parsePosBusinessDate(dto.businessDate)
+        if (businessDate) {
+            assertPosBusinessDateNotFuture(businessDate)
+            if (!dto.businessDateReason?.trim()) {
+                throw new BadRequestException(
+                    'A reason is required when opening a shift with a business date override.',
+                )
+            }
+        }
         return this.prisma.sdPosSession.create({
             data: {
                 companyId: dto.companyId,
@@ -79,6 +94,62 @@ export class PosSessionService {
                 openingCash: round2(dto.openingCash ?? 0),
                 status: 'OPEN',
                 notes: dto.notes?.trim() || null,
+                businessDate,
+                businessDateReason: businessDate
+                    ? dto.businessDateReason!.trim()
+                    : null,
+                businessDateSetBy: businessDate ? dto.cashierUserId : null,
+                businessDateSetAt: businessDate ? new Date() : null,
+            },
+        })
+    }
+
+    /**
+     * Cashier may set/clear the business date used by new checkouts in this
+     * open shift (backdating forgotten sales). Does not rewrite posted receipts.
+     */
+    async setBusinessDate(
+        sessionId: string,
+        dto: {
+            businessDate?: string | null
+            reason: string
+            setBy?: string
+        },
+    ) {
+        const session = await this.requireOpen(sessionId)
+        const reason = dto.reason?.trim()
+        if (!reason) {
+            throw new BadRequestException(
+                'A reason is required to change the POS business date.',
+            )
+        }
+        const clear =
+            dto.businessDate === null ||
+            dto.businessDate === undefined ||
+            String(dto.businessDate).trim() === ''
+        if (clear) {
+            return this.prisma.sdPosSession.update({
+                where: { id: session.id },
+                data: {
+                    businessDate: null,
+                    businessDateReason: reason,
+                    businessDateSetBy: dto.setBy?.trim() || session.cashierUserId,
+                    businessDateSetAt: new Date(),
+                },
+            })
+        }
+        const businessDate = parsePosBusinessDate(dto.businessDate)
+        if (!businessDate) {
+            throw new BadRequestException('Invalid business date.')
+        }
+        assertPosBusinessDateNotFuture(businessDate)
+        return this.prisma.sdPosSession.update({
+            where: { id: session.id },
+            data: {
+                businessDate,
+                businessDateReason: reason,
+                businessDateSetBy: dto.setBy?.trim() || session.cashierUserId,
+                businessDateSetAt: new Date(),
             },
         })
     }

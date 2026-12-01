@@ -17,10 +17,11 @@ import { accountsPayableService } from '../../services/accountsPayableService'
 import type {
     ApAgingReport,
     ApDashboard,
-    ApPaymentProposal,
     ApReconciliationReport,
     ApSupplierStatement,
 } from '../../types/accountsPayable'
+import ApPaymentRunPanel from './ApPaymentRunPanel'
+import usePermissions from '@/utils/hooks/usePermissions'
 
 export type ApInsightTab =
     | 'overview'
@@ -33,20 +34,19 @@ export type ApInsightTab =
 type Props = {
     companyId: string
     tab: ApInsightTab
-    onPayProposal?: (proposal: ApPaymentProposal) => void
     onDashboardLoaded?: (dashboard: ApDashboard) => void
 }
 
 const num = (value: string | number | undefined) => Number(value ?? 0)
 
-const ApFinancialInsights = ({ companyId, tab, onPayProposal, onDashboardLoaded }: Props) => {
+const ApFinancialInsights = ({ companyId, tab, onDashboardLoaded }: Props) => {
+    const { can } = usePermissions()
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
 
     const [dashboard, setDashboard] = useState<ApDashboard | null>(null)
     const [aging, setAging] = useState<ApAgingReport | null>(null)
     const [recon, setRecon] = useState<ApReconciliationReport | null>(null)
-    const [proposals, setProposals] = useState<ApPaymentProposal[]>([])
     const [statementSupplierId, setStatementSupplierId] = useState('')
     const [statement, setStatement] = useState<ApSupplierStatement | null>(null)
     const [asOfDate, setAsOfDate] = useState<Date | null>(new Date())
@@ -54,10 +54,7 @@ const ApFinancialInsights = ({ companyId, tab, onPayProposal, onDashboardLoaded 
     const [periodTo, setPeriodTo] = useState<Date | null>(null)
 
     const currency =
-        dashboard?.baseCurrency ??
-        proposals[0]?.currencyCode ??
-        aging?.items[0]?.currencyCode ??
-        ''
+        dashboard?.baseCurrency ?? aging?.items[0]?.currencyCode ?? ''
 
     useEffect(() => {
         if (dashboard) return
@@ -113,18 +110,6 @@ const ApFinancialInsights = ({ companyId, tab, onPayProposal, onDashboardLoaded 
             .finally(() => setLoading(false))
     }, [tab, companyId])
 
-    useEffect(() => {
-        if (tab !== 'proposals') return
-        setLoading(true)
-        setError('')
-        const asOf = asOfDate ? dayjs(asOfDate).format('YYYY-MM-DD') : undefined
-        accountsPayableService
-            .fetchPaymentProposals(companyId, asOf)
-            .then(setProposals)
-            .catch((e) => setError(e instanceof Error ? e.message : 'Load failed'))
-            .finally(() => setLoading(false))
-    }, [tab, companyId, asOfDate])
-
     const loadStatement = () => {
         if (!statementSupplierId.trim()) {
             setError('Enter a supplier id for the statement.')
@@ -143,69 +128,6 @@ const ApFinancialInsights = ({ companyId, tab, onPayProposal, onDashboardLoaded 
             .catch((e) => setError(e instanceof Error ? e.message : 'Load failed'))
             .finally(() => setLoading(false))
     }
-
-    const proposalColumns = useMemo<ColumnDef<ApPaymentProposal>[]>(
-        () => [
-            {
-                header: 'Supplier',
-                cell: ({ row }) => (
-                    <FicoCodeCell
-                        icon="posting"
-                        code={row.original.supplier.supplierCode}
-                        name={row.original.supplier.supplierName}
-                    />
-                ),
-            },
-            {
-                header: 'Open payables',
-                cell: ({ row }) =>
-                    formatMoney(
-                        row.original.currencyCode,
-                        String(num(row.original.totalOpenAmount)),
-                    ),
-            },
-            {
-                header: 'Overdue',
-                cell: ({ row }) => (
-                    <span
-                        className={
-                            num(row.original.overdueAmount) > 0
-                                ? 'tabular-nums font-medium text-amber-700'
-                                : 'tabular-nums text-gray-600'
-                        }
-                    >
-                        {formatMoney(
-                            row.original.currencyCode,
-                            String(num(row.original.overdueAmount)),
-                        )}
-                    </span>
-                ),
-            },
-            {
-                header: 'Items',
-                accessorKey: 'itemCount',
-            },
-            {
-                header: 'Next due',
-                cell: ({ row }) => formatFicoDate(row.original.earliestDueDate),
-            },
-            {
-                header: '',
-                id: 'actions',
-                cell: ({ row }) =>
-                    onPayProposal ? (
-                        <Button
-                            size="xs"
-                            variant="solid"
-                            onClick={() => onPayProposal(row.original)}
-                        >
-                            Pay…
-                        </Button>
-                    ) : null,
-            },
-        ],
-        [onPayProposal],
-    )
 
     const reconColumns = useMemo<ColumnDef<ApReconciliationReport['accounts'][number]>>(
         () => [
@@ -458,7 +380,7 @@ const ApFinancialInsights = ({ companyId, tab, onPayProposal, onDashboardLoaded 
         <div className="mt-4 space-y-4">
             <FicoWorkbenchAlert message={error} onDismiss={() => setError('')} />
 
-            {tab === 'overview' || tab === 'aging' || tab === 'proposals' ? (
+            {tab === 'overview' || tab === 'aging' ? (
                 <div className="flex flex-wrap items-end gap-3 rounded-xl border border-gray-200/90 bg-gray-50/50 p-3 dark:border-gray-800 dark:bg-gray-900/30">
                     <FormItem label="As-of" className="mb-0">
                         <DatePicker value={asOfDate} onChange={(d) => setAsOfDate(d)} size="sm" />
@@ -559,14 +481,10 @@ const ApFinancialInsights = ({ companyId, tab, onPayProposal, onDashboardLoaded 
             ) : null}
 
             {tab === 'proposals' ? (
-                <FicoLedgerTable
-                    title="Payment proposals"
-                    description="Suppliers with open payables suggested for settlement."
-                    columns={proposalColumns}
-                    data={proposals}
-                    loading={loading}
-                    noData={!loading && !proposals.length}
-                    tableMinWidthClass="min-w-[920px]"
+                <ApPaymentRunPanel
+                    companyId={companyId}
+                    canCreate={can('fico.accounts-payable', 'create')}
+                    canUpdate={can('fico.accounts-payable', 'update')}
                 />
             ) : null}
 
@@ -638,12 +556,7 @@ const ApFinancialInsights = ({ companyId, tab, onPayProposal, onDashboardLoaded 
                 </div>
             ) : null}
 
-            {loading &&
-            tab === 'overview' &&
-            !dashboard &&
-            !aging &&
-            !recon &&
-            !proposals.length ? (
+            {loading && tab === 'overview' && !dashboard && !aging && !recon ? (
                 <p className="text-sm text-gray-500">Loading…</p>
             ) : null}
         </div>

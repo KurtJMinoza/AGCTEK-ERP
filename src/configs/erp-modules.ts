@@ -292,6 +292,15 @@ export const ERP_MODULES: ErpModule[] = [
                         icon: 'fileText',
                     },
                     {
+                        code: 'supplier-accounts',
+                        permissionCode: 'fico.accounts-payable',
+                        title: 'Supplier Accounts',
+                        description:
+                            'Company-specific supplier financial profile, balances, bank approvals, statements and audit history.',
+                        path: '/modules/fico/accounts-payable/supplier-accounts',
+                        icon: 'users',
+                    },
+                    {
                         code: 'grir-clearing',
                         permissionCode: 'fico.accounts-payable',
                         title: 'GR/IR clearing',

@@ -75,6 +75,20 @@ export class UpsertSupplierCompanyAccountDto {
     invoiceTolerancePercent?: number | null
 
     @IsOptional()
+    @IsString()
+    @MaxLength(40)
+    invoiceToleranceGroup?: string | null
+
+    @IsOptional()
+    @IsBoolean()
+    vatApplicable?: boolean
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    financialClassification?: string | null
+
+    @IsOptional()
     @IsBoolean()
     postingBlocked?: boolean
 
@@ -107,6 +121,32 @@ export class UpsertSupplierBankApprovalDto extends FicoApCompanyQueryDto {
     @IsOptional()
     @IsString()
     remarks?: string
+
+    @IsOptional()
+    @IsIn(['UNVERIFIED', 'VERIFIED', 'REJECTED'])
+    verificationStatus?: 'UNVERIFIED' | 'VERIFIED' | 'REJECTED'
+
+    @IsOptional()
+    @IsString()
+    verifiedBy?: string | null
+
+    @IsOptional()
+    @IsDateString()
+    verifiedAt?: string | null
+
+    @IsOptional()
+    @IsDateString()
+    effectiveFrom?: string | null
+}
+
+export class ChangeFicoApDueDateDto extends FicoApCompanyQueryDto {
+    @IsDateString()
+    dueDate!: string
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    reason!: string
 }
 
 export class FicoApOpenItemQueryDto extends FicoApCompanyQueryDto {
@@ -114,6 +154,18 @@ export class FicoApOpenItemQueryDto extends FicoApCompanyQueryDto {
     @IsString()
     supplierId?: string
 
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
+    @IsOptional()
+    @IsString()
+    currencyCode?: string
+
+    /**
+     * OPEN | PARTIALLY_CLEARED | CLEARED | REVERSED | ALL
+     * Comma-separated lists are accepted (e.g. OPEN,PARTIALLY_CLEARED).
+     */
     @IsOptional()
     @IsString()
     status?: string
@@ -124,8 +176,29 @@ export class FicoApOpenItemQueryDto extends FicoApCompanyQueryDto {
     overdueOnly?: boolean
 
     @IsOptional()
+    @IsBoolean()
+    @Transform(({ value }) => value === true || value === 'true')
+    paymentBlocked?: boolean
+
+    @IsOptional()
     @IsDateString()
     asOfDate?: string
+
+    @IsOptional()
+    @IsDateString()
+    dueDateFrom?: string
+
+    @IsOptional()
+    @IsDateString()
+    dueDateTo?: string
+
+    @IsOptional()
+    @IsDateString()
+    postingDateFrom?: string
+
+    @IsOptional()
+    @IsDateString()
+    postingDateTo?: string
 }
 
 export class FicoApStatementQueryDto extends FicoApCompanyQueryDto {
@@ -229,6 +302,15 @@ export class FicoApPaymentAllocationDto {
     @IsNumber()
     @Min(0.0001)
     amount!: number
+
+    /**
+     * PARTIAL — leave remainder on the same open item.
+     * RESIDUAL_ITEM — close original and create a residual open item for the remainder.
+     * FULL — allocate the entire remaining open amount (inferred when amount equals open).
+     */
+    @IsOptional()
+    @IsIn(['FULL', 'PARTIAL', 'RESIDUAL_ITEM'])
+    allocationMode?: 'FULL' | 'PARTIAL' | 'RESIDUAL_ITEM'
 }
 
 export class CreateFicoApPaymentDto extends FicoApCompanyQueryDto {
@@ -239,10 +321,19 @@ export class CreateFicoApPaymentDto extends FicoApCompanyQueryDto {
     @IsDateString()
     paymentDate!: string
 
+    @IsOptional()
+    @IsDateString()
+    postingDate?: string
+
     @IsString()
     @IsNotEmpty()
     @MaxLength(3)
     currencyCode!: string
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0.00000001)
+    exchangeRate?: number
 
     @IsOptional()
     @IsString()
@@ -254,6 +345,14 @@ export class CreateFicoApPaymentDto extends FicoApCompanyQueryDto {
 
     @IsOptional()
     @IsString()
+    treasuryAccountId?: string
+
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
+    @IsOptional()
+    @IsString()
     supplierBankApprovalId?: string
 
     @IsOptional()
@@ -261,17 +360,76 @@ export class CreateFicoApPaymentDto extends FicoApCompanyQueryDto {
     @MaxLength(160)
     paymentReference?: string
 
+    @IsOptional()
+    @IsString()
+    @MaxLength(160)
+    bankTransactionReference?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    checkNumber?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(160)
+    externalPaymentReference?: string
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    withholdingAmount?: number
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    discountAmount?: number
+
+    /**
+     * Explicit authorized excess over invoice allocations.
+     * Posted as supplier advance / on-account — never as negative open item.
+     */
+    @IsOptional()
+    @IsNumber()
+    @Min(0.0001)
+    onAccountAmount?: number
+
+    /** When true, create DRAFT payment + PLANNED allocations with no journal. */
+    @IsOptional()
+    @IsBoolean()
+    draftOnly?: boolean
+
+    /** Post an existing approved draft in place (Phase 12). */
+    @IsOptional()
+    @IsString()
+    draftPaymentId?: string
+
     /** Client retry key. When omitted, the exact allocation payload is used. */
     @IsOptional()
     @IsString()
     @MaxLength(240)
     idempotencyKey?: string
 
+    /** Optional Phase 10 payment proposal provenance (no posting effect by itself). */
+    @IsOptional()
+    @IsString()
+    paymentProposalId?: string
+
     @IsArray()
     @ArrayMinSize(1)
     @ValidateNested({ each: true })
     @Type(() => FicoApPaymentAllocationDto)
     allocations!: FicoApPaymentAllocationDto[]
+}
+
+export class MatchApPaymentBankStatementDto extends FicoApCompanyQueryDto {
+    @IsString()
+    @IsNotEmpty()
+    bankStatementLineId!: string
+
+    @IsOptional()
+    @IsString()
+    treasuryAccountId?: string
 }
 
 /** AP-originated document types that must create an immutable supplier open item. */
@@ -302,19 +460,79 @@ export class CreateFicoApAdjustmentDto extends FicoApCompanyQueryDto {
     @MaxLength(3)
     currencyCode!: string
 
+    /**
+     * Net amount before purchase tax (Phase 14).
+     * Liability / open-item amount = amount + taxAmount (when tax applied).
+     */
     @IsNumber()
     @Min(0.0001)
     amount!: number
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    taxAmount?: number
+
+    @IsOptional()
+    @IsString()
+    taxCodeId?: string
 
     @IsOptional()
     @IsString()
     @MaxLength(160)
     referenceNumber?: string
 
+    /**
+     * Phase 14 reason catalog (required for CREDIT_MEMO / DEBIT_ADJUSTMENT):
+     * RETURNED_GOODS | OVERBILLING | PRICE_CORRECTION | SUPPLIER_DISCOUNT |
+     * TAX_CORRECTION | SERVICE_CANCELLATION | OTHER | ADDITIONAL_CHARGE
+     */
+    @IsOptional()
+    @IsString()
+    @MaxLength(40)
+    reasonCode?: string
+
+    /**
+     * SUPPLIER_CREDIT_MEMO | BUYER_DEBIT_MEMO | SUPPLIER_ADDITIONAL_CHARGE
+     * Buyer debit memos must use CREDIT_MEMO documentType (liability reduction).
+     */
+    @IsOptional()
+    @IsIn(['SUPPLIER_CREDIT_MEMO', 'BUYER_DEBIT_MEMO', 'SUPPLIER_ADDITIONAL_CHARGE'])
+    memoOrigin?: 'SUPPLIER_CREDIT_MEMO' | 'BUYER_DEBIT_MEMO' | 'SUPPLIER_ADDITIONAL_CHARGE'
+
+    /** Free-text detail (required for OTHER / TAX_CORRECTION / ADDITIONAL_CHARGE). */
     @IsOptional()
     @IsString()
     @MaxLength(500)
     reason?: string
+
+    /** Original AP invoice / liability document when applicable. */
+    @IsOptional()
+    @IsString()
+    referencedDocumentId?: string
+
+    /** Posted MM supplier return — required for RETURNED_GOODS (inventory already reduced). */
+    @IsOptional()
+    @IsString()
+    supplierReturnId?: string
+
+    /**
+     * When amount exceeds eligible residual on the referenced invoice, require a
+     * separately approved override (approver must differ from poster).
+     */
+    @IsOptional()
+    @IsBoolean()
+    overrideEligible?: boolean
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    overrideEligibleApprovedBy?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    overrideEligibleReason?: string
 
     @IsOptional()
     @IsBoolean()
@@ -336,6 +554,27 @@ export class CreateFicoApAdjustmentDto extends FicoApCompanyQueryDto {
     idempotencyKey?: string
 }
 
+export class UploadFicoApDocumentAttachmentDto {
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(240)
+    fileName!: string
+
+    @IsString()
+    @IsNotEmpty()
+    contentBase64!: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(40)
+    documentType?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    mimeType?: string
+}
+
 export class FicoApClearingAllocationDto {
     @IsString()
     @IsNotEmpty()
@@ -348,6 +587,10 @@ export class FicoApClearingAllocationDto {
     @IsNumber()
     @Min(0.0001)
     amount!: number
+
+    @IsOptional()
+    @IsIn(['FULL', 'PARTIAL', 'RESIDUAL_ITEM'])
+    allocationMode?: 'FULL' | 'PARTIAL' | 'RESIDUAL_ITEM'
 }
 
 /** Clears a supplier credit memo or advance against one or more supplier liabilities. */

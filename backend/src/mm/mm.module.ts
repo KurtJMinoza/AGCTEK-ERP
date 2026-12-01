@@ -127,6 +127,7 @@ import { StandardCostValuationStrategy } from './valuation/strategies/standard-c
 import { ValuationMethodRegistry } from './valuation/strategies/valuation-method.registry'
 import { ThreeWayMatchController } from './three-way-match/three-way-match.controller'
 import { SupplierInvoiceService } from './three-way-match/supplier-invoice.service'
+import { SupplierInvoiceAttachmentService } from './three-way-match/supplier-invoice-attachment.service'
 import { ThreeWayMatchService } from './three-way-match/three-way-match.service'
 import { MatchExceptionService } from './three-way-match/match-exception.service'
 import { MatchToleranceService } from './three-way-match/match-tolerance.service'
@@ -463,6 +464,7 @@ import { CapacityBasedPutawayStrategy } from './warehouse/tasks/strategies/capac
         StandardCostValuationStrategy,
         ValuationMethodRegistry,
         SupplierInvoiceService,
+        SupplierInvoiceAttachmentService,
         ThreeWayMatchService,
         MatchExceptionService,
         MatchToleranceService,
