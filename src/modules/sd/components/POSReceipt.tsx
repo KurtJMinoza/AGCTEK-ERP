@@ -43,13 +43,6 @@ const TENDER_LABEL: Record<string, string> = {
     SALARY_LOAN: 'Salary deduction',
 }
 
-/** BIR-style item markers after the line amount. */
-const VAT_CODE: Record<string, string> = {
-    VATABLE: 'V',
-    VAT_EXEMPT: 'E',
-    ZERO_RATED: 'Z',
-}
-
 /** Settlement the server recorded for a tender. */
 const TENDER_STATUS: Record<string, string> = {
     Paid: 'Paid',
@@ -133,9 +126,9 @@ const CheckBox = ({ checked, label }: { checked: boolean; label: string }) => (
 )
 
 /**
- * A4 sales receipt (paper form layout): company header, date / customer,
- * item table (barcode, category, brand, description, qty, unit price,
- * discount, total), totals, payment mode and the Prepared / Checked /
+ * A4 sales acknowledgement (paper form layout): company header, date /
+ * customer, item table (barcode, category, brand, description, qty, unit
+ * price, total), payment mode and the Prepared / Checked /
  * Received signature row. Always black on white so it prints the same in
  * dark mode.
  */
@@ -153,39 +146,26 @@ const POSReceipt = ({
         if (!raw) return completedAt
         const [y, m, d] = raw.split('-').map(Number)
         if (!y || !m || !d) return completedAt
-        return new Date(y, m - 1, d, completedAt.getHours(), completedAt.getMinutes())
+        return new Date(
+            y,
+            m - 1,
+            d,
+            completedAt.getHours(),
+            completedAt.getMinutes(),
+        )
     })()
     const voided = receipt.status === 'CANCELLED'
-    // Sales recorded before the VAT snapshot existed carry no classification.
-    // The VAT details block (and the V/E/Z markers) only appear when the sale
-    // actually includes VATable products.
-    const hasVat =
-        (receipt.vatAmount ?? 0) > 0 ||
-        receipt.lines.some((line) => line.taxClassification === 'VATABLE')
-    const vatRates = [
-        ...new Set(
-            receipt.lines
-                .filter(
-                    (line) =>
-                        line.taxClassification === 'VATABLE' && line.taxRate,
-                )
-                .map((line) => line.taxRate),
-        ),
-    ]
-    const vatRateLabel = vatRates.length === 1 ? ` (${vatRates[0]}%)` : ''
-
     const business = receipt.business ?? null
     const companyName = business?.name || AWIC_BRAND.fullName
     const logoUrl = business ? business.logoUrl?.trim() || null : FALLBACK_LOGO
     const monogram = initialsOf(business?.name ?? '') || AWIC_BRAND.initials
-
     const balance = Number(receipt.outstandingBalance ?? 0)
     const hasBalance = balance > 0.005
-    // Subtotal / total / tendered / change are not printed; the box only holds
-    // the adjustments and the balance due when there are any.
+    // Subtotal / total / tendered / change, tax, and product-level discounts
+    // are not printed; the box only holds remaining customer-facing
+    // adjustments and the balance due when there are any.
     const hasTotalsBox =
         Boolean(receipt.discountAmount) ||
-        Boolean(receipt.taxAmount) ||
         hasBalance
     const paymentStatus = String(
         receipt.paymentStatus || (hasBalance ? 'Partially Paid' : 'Paid'),
@@ -264,24 +244,11 @@ const POSReceipt = ({
                 </div>
             </header>
 
-            {/* Title + document numbers */}
-            <div className="flex items-end justify-between gap-4 border-b-2 border-black pb-1">
+            {/* Title */}
+            <div className="border-b-2 border-black pb-1">
                 <h1 className="text-[16px] font-extrabold uppercase tracking-[0.12em]">
-                    Sales Receipt
+                    Sales acknowledgement
                 </h1>
-                <div className="text-right text-[10.5px] leading-tight">
-                    <div>
-                        <span className="font-bold uppercase tracking-wide">
-                            Receipt No.
-                        </span>{' '}
-                        <span className="font-mono text-[12px] font-bold">
-                            {receipt.receiptNumber}
-                        </span>
-                    </div>
-                    <div className="text-gray-700">
-                        Order {receipt.orderNumber}
-                    </div>
-                </div>
             </div>
 
             {/* Date / customer */}
@@ -311,13 +278,12 @@ const POSReceipt = ({
             {/* Items */}
             <table className="w-full table-fixed border-collapse border border-black">
                 <colgroup>
-                    <col style={{ width: '13%' }} />
                     <col style={{ width: '14%' }} />
+                    <col style={{ width: '13%' }} />
                     <col style={{ width: '11%' }} />
-                    <col style={{ width: '23%' }} />
-                    <col style={{ width: '5%' }} />
-                    <col style={{ width: '11%' }} />
-                    <col style={{ width: '10%' }} />
+                    <col style={{ width: '30%' }} />
+                    <col style={{ width: '7%' }} />
+                    <col style={{ width: '12%' }} />
                     <col style={{ width: '13%' }} />
                 </colgroup>
                 <thead>
@@ -328,7 +294,6 @@ const POSReceipt = ({
                         <th className={HEAD}>Description</th>
                         <th className={HEAD}>Qty</th>
                         <th className={HEAD}>Unit price</th>
-                        <th className={HEAD}>Cost</th>
                         <th className={HEAD}>Total</th>
                     </tr>
                 </thead>
@@ -394,33 +359,16 @@ const POSReceipt = ({
                             <td
                                 className={classNames(
                                     CELL,
-                                    'text-right tabular-nums text-gray-700',
-                                )}
-                            >
-                                {Number(line.unitCost ?? 0) > 0
-                                    ? money(Number(line.unitCost))
-                                    : '—'}
-                            </td>
-                            <td
-                                className={classNames(
-                                    CELL,
                                     'text-right font-bold tabular-nums',
                                 )}
                             >
                                 {money(line.lineTotal)}
-                                <span className="ml-0.5 inline-block w-2 text-center text-[10px] font-bold">
-                                    {hasVat
-                                        ? (VAT_CODE[
-                                              line.taxClassification ?? ''
-                                          ] ?? '')
-                                        : ''}
-                                </span>
                             </td>
                         </tr>
                     ))}
                     {Array.from({ length: blankRows }, (_, index) => (
                         <tr key={`blank-${index}`} aria-hidden>
-                            {Array.from({ length: 8 }, (_, cell) => (
+                            {Array.from({ length: 7 }, (_, cell) => (
                                 <td
                                     key={cell}
                                     className={classNames(
@@ -485,14 +433,8 @@ const POSReceipt = ({
                     <div className="border border-black">
                         {receipt.discountAmount ? (
                             <TotalRow
-                                label="Less: Discount"
+                                label="Less: Transaction discount"
                                 value={`-${money(receipt.discountAmount)}`}
-                            />
-                        ) : null}
-                        {receipt.taxAmount ? (
-                            <TotalRow
-                                label="VAT (added)"
-                                value={money(receipt.taxAmount)}
                             />
                         ) : null}
                         {hasBalance ? (
@@ -604,57 +546,6 @@ const POSReceipt = ({
                     </div>
                 </div>
             </div>
-
-            {/* VAT breakdown - only for sales that include VATable products */}
-            {hasVat ? (
-                <div
-                    className={classNames(
-                        'break-inside-avoid border-t border-black pt-2',
-                        compact ? 'mt-3' : 'mt-6',
-                    )}
-                >
-                    <div className="mb-1 text-[10px] font-bold uppercase tracking-wide">
-                        VAT details
-                    </div>
-                    <div className="grid grid-cols-4 gap-x-6 gap-y-0.5 text-[10px]">
-                        <div className="flex justify-between gap-2">
-                            <span>VATable Sales</span>
-                            <span className="tabular-nums">
-                                {money(receipt.vatableSales ?? 0)}
-                            </span>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                            <span>{`VAT${vatRateLabel}`}</span>
-                            <span className="tabular-nums">
-                                {money(receipt.vatAmount ?? 0)}
-                            </span>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                            <span>VAT-Exempt Sales</span>
-                            <span className="tabular-nums">
-                                {money(receipt.vatExemptSales ?? 0)}
-                            </span>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                            <span>Zero-Rated Sales</span>
-                            <span className="tabular-nums">
-                                {money(receipt.zeroRatedSales ?? 0)}
-                            </span>
-                        </div>
-                        {receipt.nonVatSales ? (
-                            <div className="flex justify-between gap-2">
-                                <span>Non-VAT Sales</span>
-                                <span className="tabular-nums">
-                                    {money(receipt.nonVatSales)}
-                                </span>
-                            </div>
-                        ) : null}
-                    </div>
-                    <div className="mt-1 text-[9px] text-gray-700">
-                        V = VATable · E = VAT-exempt · Z = Zero-rated
-                    </div>
-                </div>
-            ) : null}
 
             {receipt.warnings.length ? (
                 <div className="mt-2 space-y-0.5 text-[10px]">
