@@ -31,10 +31,41 @@ export class DiscountResolutionService {
                 category: true,
                 isActive: true,
                 materialAssignments: {
+                    where: {
+                        status: 'ACTIVE',
+                        companyId: input.companyId,
+                    },
+                    orderBy: { effectiveFrom: 'desc' },
                     take: 1,
                     select: {
                         material: {
-                            select: { standardCost: true },
+                            select: {
+                                standardCost: true,
+                                materialCategory: {
+                                    select: { name: true },
+                                },
+                            },
+                        },
+                    },
+                },
+                variants: {
+                    where: {
+                        isActive: true,
+                        OR: [
+                            { companyId: input.companyId },
+                            { material: { companyId: input.companyId } },
+                        ],
+                    },
+                    orderBy: { sortOrder: 'asc' },
+                    take: 1,
+                    select: {
+                        material: {
+                            select: {
+                                standardCost: true,
+                                materialCategory: {
+                                    select: { name: true },
+                                },
+                            },
                         },
                     },
                 },
@@ -47,10 +78,16 @@ export class DiscountResolutionService {
         const listUnitPrice = new Decimal(
             input.listUnitPrice ?? product.price ?? 0,
         ).toDecimalPlaces(4)
-        const unitCost =
-            input.unitCost ??
-            product.materialAssignments[0]?.material?.standardCost ??
+        const material =
+            product.materialAssignments[0]?.material ??
+            product.variants[0]?.material ??
             null
+        const unitCost = input.unitCost ?? material?.standardCost ?? null
+        // Material Master owns stock-item category.  The SD column remains
+        // the fallback for service/commercial-only products.
+        const categoryCode = normalizeCategoryCode(
+            material?.materialCategory?.name ?? product.category,
+        )
 
         const settings =
             await this.prisma.ficoCompanyAccountingSettings.findUnique({
@@ -67,7 +104,7 @@ export class DiscountResolutionService {
             companyId: input.companyId,
             branchId: input.branchId,
             productId: product.id,
-            categoryCode: product.category,
+            categoryCode,
             at,
         })
 
@@ -87,7 +124,7 @@ export class DiscountResolutionService {
 
         return {
             ...resolved,
-            categoryCode: normalizeCategoryCode(product.category) || null,
+            categoryCode: categoryCode || null,
         }
     }
 
@@ -116,7 +153,11 @@ export class DiscountResolutionService {
                     { OR: [{ validTo: null }, { validTo: { gte: day } }] },
                 ],
                 OR: [
-                    { productAssignments: { some: { productId: input.productId } } },
+                    {
+                        productAssignments: {
+                            some: { productId: input.productId },
+                        },
+                    },
                     ...(categoryCode
                         ? [
                               {
@@ -125,7 +166,9 @@ export class DiscountResolutionService {
                                           companyId: input.companyId,
                                           categoryCode,
                                           exclusions: {
-                                              none: { productId: input.productId },
+                                              none: {
+                                                  productId: input.productId,
+                                              },
                                           },
                                       },
                                   },

@@ -22,6 +22,24 @@ import type {
 
 type Actor = { id?: string; name?: string | null }
 
+/**
+ * The minimal product shape used to apply the same category ownership rule as
+ * the resolver: an active MM material category wins; the commercial product
+ * category is only the fallback for non-stock / unmapped products.
+ */
+type ProductAssignmentTarget = {
+    id: string
+    sku: string
+    name: string
+    category: string | null
+    materialAssignments: Array<{
+        material: { materialCategory: { name: string } | null } | null
+    }>
+    variants: Array<{
+        material: { materialCategory: { name: string } | null } | null
+    }>
+}
+
 @Injectable()
 export class DiscountService {
     constructor(
@@ -62,6 +80,9 @@ export class DiscountService {
                         include: {
                             branch: { select: { id: true, code: true, name: true } },
                         },
+                    },
+                    categoryAssignments: {
+                        select: { categoryCode: true },
                     },
                     _count: {
                         select: {
@@ -274,15 +295,109 @@ export class DiscountService {
         user: Actor,
     ) {
         const template = await this.requireTemplate(templateId, dto.companyId)
+        const productIds = [...new Set(dto.productIds)]
         const products = await this.prisma.sdProduct.findMany({
-            where: { id: { in: dto.productIds }, isActive: true },
-            select: { id: true },
+            where: { id: { in: productIds }, isActive: true },
+            select: {
+                id: true,
+                sku: true,
+                name: true,
+                category: true,
+                // This mirrors DiscountResolutionService exactly. A category
+                // assignment must be checked against the category which will
+                // actually drive POS / sales-order pricing, not a stale SD
+                // display fallback.
+                materialAssignments: {
+                    where: {
+                        status: 'ACTIVE',
+                        companyId: dto.companyId,
+                    },
+                    orderBy: { effectiveFrom: 'desc' },
+                    take: 1,
+                    select: {
+                        material: {
+                            select: {
+                                materialCategory: { select: { name: true } },
+                            },
+                        },
+                    },
+                },
+                variants: {
+                    where: {
+                        isActive: true,
+                        OR: [
+                            { companyId: dto.companyId },
+                            { material: { companyId: dto.companyId } },
+                        ],
+                    },
+                    orderBy: { sortOrder: 'asc' },
+                    take: 1,
+                    select: {
+                        material: {
+                            select: {
+                                materialCategory: { select: { name: true } },
+                            },
+                        },
+                    },
+                },
+            },
         })
-        if (products.length !== dto.productIds.length) {
+        if (products.length !== productIds.length) {
             throw new BadRequestException('One or more products were not found.')
         }
+
+        const categoryAssignments =
+            await this.prisma.sdDiscountCategoryAssignment.findMany({
+                where: { templateId, companyId: dto.companyId },
+                select: {
+                    categoryCode: true,
+                    exclusions: {
+                        where: { productId: { in: productIds } },
+                        select: { productId: true },
+                    },
+                },
+            })
+        const redundant = (products as ProductAssignmentTarget[])
+            .map((product) => {
+                const categoryCode = this.productCategoryCode(product)
+                const categoryAssignment = categoryAssignments.find(
+                    (assignment) =>
+                        assignment.categoryCode === categoryCode &&
+                        !assignment.exclusions.some(
+                            (exclusion) => exclusion.productId === product.id,
+                        ),
+                )
+                return categoryAssignment
+                    ? { product, categoryCode: categoryAssignment.categoryCode }
+                    : null
+            })
+            .filter(
+                (
+                    value,
+                ): value is {
+                    product: ProductAssignmentTarget
+                    categoryCode: string
+                } => value !== null,
+            )
+
+        if (redundant.length) {
+            const productsLabel = redundant
+                .map(
+                    ({ product, categoryCode }) =>
+                        `${product.sku} (${categoryCode})`,
+                )
+                .join(', ')
+            throw new BadRequestException(
+                `${productsLabel} already inherit${
+                    redundant.length === 1 ? 's' : ''
+                } ${template.code} through ${
+                    redundant.length === 1 ? 'its category rule' : 'category rules'
+                }. New products in those categories are included automatically; use a different template only when a product-level override is intended.`,
+            )
+        }
+
         await this.prisma.$transaction(async (tx) => {
-            for (const productId of dto.productIds) {
+            for (const productId of productIds) {
                 await tx.sdDiscountProductAssignment.upsert({
                     where: {
                         templateId_productId: { templateId, productId },
@@ -302,7 +417,7 @@ export class DiscountService {
                 entityType: 'SdDiscountProductAssignment',
                 entityId: templateId,
                 previousValues: null,
-                newValues: { productIds: dto.productIds },
+                newValues: { productIds },
                 performedBy: user.id ?? null,
             })
         })
@@ -505,6 +620,16 @@ export class DiscountService {
             select: { id: true },
         })
         if (!company) throw new BadRequestException('Company not found.')
+    }
+
+    private productCategoryCode(product: ProductAssignmentTarget) {
+        const material =
+            product.materialAssignments[0]?.material ??
+            product.variants[0]?.material ??
+            null
+        return normalizeCategoryCode(
+            material?.materialCategory?.name ?? product.category,
+        )
     }
 
     private async assertBranches(companyId: string, branchIds: string[]) {

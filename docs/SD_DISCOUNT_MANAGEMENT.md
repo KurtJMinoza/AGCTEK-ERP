@@ -20,6 +20,7 @@ Centralized commercial discounts for POS and sales orders.
 - Validity: `validFrom` / `validTo` (inclusive UTC day) + `ACTIVE` status.
 - Category exclusions remove individual products from a category assignment.
 - New products inherit active category discounts automatically (no product row required).
+- A direct assignment already covered by the same template's category rule is rejected as redundant; use another template only when a true product-level override is intended.
 - Below-cost: company setting `discountBelowCostPolicy` = `WARN` (default) or `REQUIRE_APPROVAL`.
 
 ## Snapshots

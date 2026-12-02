@@ -22,6 +22,8 @@ export type DiscountTemplateListRow = {
     branches?: {
         branch: { id: string; code: string; name: string }
     }[]
+    /** Present on list rows so category-covered catalog products can be shown. */
+    categoryAssignments?: Array<{ categoryCode: string }>
     _count?: {
         productAssignments: number
         categoryAssignments: number
@@ -51,7 +53,10 @@ export type DiscountCategoryAssignment = {
     }[]
 }
 
-export type DiscountTemplateDetail = DiscountTemplateListRow & {
+export type DiscountTemplateDetail = Omit<
+    DiscountTemplateListRow,
+    'categoryAssignments'
+> & {
     productAssignments: DiscountProductAssignment[]
     categoryAssignments: DiscountCategoryAssignment[]
 }
