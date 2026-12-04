@@ -35,12 +35,16 @@ import ArClearingHistoryDialog from './ArClearingHistoryDialog'
 import ArCollectionDetailDialog from './ArCollectionDetailDialog'
 import ArCollectionDialog from './ArCollectionDialog'
 import ArCollectionProposalsPanel from './ArCollectionProposalsPanel'
+import ArJournalDetailDialog from './ArJournalDetailDialog'
 import { isCustomerCreditOpenItem, isReceivableOpenItem } from './arUtils'
 import {
     HiOutlineCash,
+    HiOutlineCheckCircle,
     HiOutlineClipboardList,
     HiOutlineCurrencyDollar,
+    HiOutlineDocumentText,
     HiOutlineExclamation,
+    HiOutlineClock,
     HiOutlineRefresh,
 } from 'react-icons/hi'
 
@@ -104,6 +108,7 @@ function buildOpenItemColumns(options?: {
     onClear?: (row: ArOpenItemRow) => void
     onCollect?: (row: ArOpenItemRow) => void
     onHistory?: (row: ArOpenItemRow) => void
+    onJournal?: (row: ArOpenItemRow) => void
 }): ColumnDef<ArOpenItemRow>[] {
     const columns: ColumnDef<ArOpenItemRow>[] = [
         {
@@ -121,8 +126,8 @@ function buildOpenItemColumns(options?: {
             header: 'Type',
             size: 120,
             cell: ({ row }) => (
-                <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
-                    {row.original.itemType}
+                <span className="inline-flex min-w-[9rem] flex-col gap-1 text-xs font-semibold uppercase tracking-wide text-gray-700 dark:text-gray-200">
+                    {row.original.itemType.replace(/_/g, ' ')}
                     <span className="ml-1 text-gray-400">· {row.original.direction}</span>
                 </span>
             ),
@@ -130,15 +135,31 @@ function buildOpenItemColumns(options?: {
         {
             header: 'Invoice / reference',
             cell: ({ row }) => (
-                <span className="font-mono text-xs font-medium text-primary">
+                <span className="inline-flex min-w-[10rem] flex-col gap-1 font-mono text-xs font-semibold text-primary">
                     {referenceLabel(row.original)}
+                    <span className="font-sans text-[11px] font-normal text-gray-400">
+                        {row.original.document?.documentType?.replace(/_/g, ' ') ?? 'AR document'}
+                    </span>
                 </span>
             ),
         },
         {
             header: 'Due date',
             size: 110,
-            cell: ({ row }) => formatFicoDate(row.original.dueDate),
+            cell: ({ row }) => (
+                <div className="flex flex-col gap-1 whitespace-nowrap">
+                    <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        {formatFicoDate(row.original.dueDate)}
+                    </span>
+                    <span className="text-[11px] text-gray-400">
+                        {Number(row.original.daysUntilDue ?? 0) > 0
+                            ? `Due in ${row.original.daysUntilDue}d`
+                            : Number(row.original.overdueDays ?? 0) > 0
+                              ? `${row.original.overdueDays}d overdue`
+                              : 'Due today'}
+                    </span>
+                </div>
+            ),
         },
         {
             header: 'Status',
@@ -166,7 +187,7 @@ function buildOpenItemColumns(options?: {
                     <span
                         className={
                             days > 0
-                                ? 'tabular-nums font-semibold text-amber-700 dark:text-amber-400'
+                                ? 'inline-flex rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold tabular-nums text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'
                                 : 'tabular-nums text-gray-400'
                         }
                     >
@@ -184,7 +205,7 @@ function buildOpenItemColumns(options?: {
                     <span
                         className={
                             days > 0
-                                ? 'tabular-nums font-medium text-emerald-700 dark:text-emerald-400'
+                                ? 'inline-flex rounded-md bg-emerald-50 px-2 py-1 text-xs font-semibold tabular-nums text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
                                 : 'tabular-nums text-gray-400'
                         }
                     >
@@ -197,7 +218,7 @@ function buildOpenItemColumns(options?: {
             header: 'Open amount',
             size: 130,
             cell: ({ row }) => (
-                <span className="tabular-nums font-semibold text-gray-900 dark:text-gray-100">
+                <span className="block whitespace-nowrap text-right text-sm font-semibold tabular-nums text-gray-900 dark:text-gray-100">
                     {formatMoney(
                         row.original.currencyCode,
                         String(row.original.openAmount),
@@ -207,15 +228,18 @@ function buildOpenItemColumns(options?: {
         },
         {
             header: 'Journal',
-            size: 88,
+            size: 126,
             cell: ({ row }) =>
                 row.original.document?.journalEntryId ? (
-                    <Link
-                        className="text-xs font-medium text-primary hover:underline"
-                        href={`/modules/fico/journal-entries/${row.original.document.journalEntryId}`}
+                    <Button
+                        size="xs"
+                        variant="plain"
+                        icon={<HiOutlineDocumentText />}
+                        className="!px-0 text-xs font-semibold text-primary"
+                        onClick={() => options?.onJournal?.(row.original)}
                     >
-                        View JE
-                    </Link>
+                        View journal
+                    </Button>
                 ) : (
                     '—'
                 ),
@@ -224,13 +248,21 @@ function buildOpenItemColumns(options?: {
     if (options?.onClear || options?.onCollect || options?.onHistory) {
         columns.push({
             header: 'Actions',
-            size: 220,
+            size: 246,
             cell: ({ row }) => (
-                <div className="flex flex-wrap gap-1">
+                <div
+                    className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-gray-50/80 p-1 shadow-sm dark:border-gray-700 dark:bg-gray-800/70"
+                    role="group"
+                    aria-label={`Actions for ${customerDisplayName(row.original)}`}
+                >
                     {options.onCollect && isReceivableOpenItem(row.original) ? (
                         <Button
                             size="xs"
-                            variant="plain"
+                            variant="default"
+                            icon={<HiOutlineCash />}
+                            aria-label="Collect payment"
+                            title="Collect payment"
+                            className="!h-8 !rounded-md !border-emerald-200 !bg-white !px-2 !py-1 !text-[11px] !font-semibold !text-emerald-700 hover:!border-emerald-300 hover:!bg-emerald-50 hover:!text-emerald-800 dark:!border-emerald-500/30 dark:!bg-gray-800 dark:!text-emerald-300 dark:hover:!bg-emerald-500/10"
                             onClick={() => options.onCollect?.(row.original)}
                         >
                             Collect
@@ -241,7 +273,11 @@ function buildOpenItemColumns(options?: {
                         isCustomerCreditOpenItem(row.original)) ? (
                         <Button
                             size="xs"
-                            variant="plain"
+                            variant="default"
+                            icon={<HiOutlineCheckCircle />}
+                            aria-label="Clear open item"
+                            title="Clear open item"
+                            className="!h-8 !rounded-md !border-blue-200 !bg-white !px-2 !py-1 !text-[11px] !font-semibold !text-blue-700 hover:!border-blue-300 hover:!bg-blue-50 hover:!text-blue-800 dark:!border-blue-500/30 dark:!bg-gray-800 dark:!text-blue-300 dark:hover:!bg-blue-500/10"
                             onClick={() => options.onClear?.(row.original)}
                         >
                             Clear
@@ -250,7 +286,11 @@ function buildOpenItemColumns(options?: {
                     {options.onHistory ? (
                         <Button
                             size="xs"
-                            variant="plain"
+                            variant="default"
+                            icon={<HiOutlineClock />}
+                            aria-label="View clearing history"
+                            title="View clearing history"
+                            className="!h-8 !rounded-md !border-gray-200 !bg-white !px-2 !py-1 !text-[11px] !font-semibold !text-gray-600 hover:!border-gray-300 hover:!bg-gray-100 hover:!text-gray-800 dark:!border-gray-600 dark:!bg-gray-800 dark:!text-gray-300 dark:hover:!bg-gray-700 dark:hover:!text-gray-100"
                             onClick={() => options.onHistory?.(row.original)}
                         >
                             History
@@ -293,6 +333,7 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
     const [adjustmentCustomerId, setAdjustmentCustomerId] = useState<string | undefined>()
     const [historyOpenItemId, setHistoryOpenItemId] = useState<string | null>(null)
     const [paymentDetailId, setPaymentDetailId] = useState<string | null>(null)
+    const [journalEntryId, setJournalEntryId] = useState<string | null>(null)
     const [clearingActionBusy, setClearingActionBusy] = useState<string | null>(null)
     const [paymentActionBusy, setPaymentActionBusy] = useState<string | null>(null)
     const [documentActionBusy, setDocumentActionBusy] = useState<string | null>(null)
@@ -380,7 +421,8 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
     }, [companyId, overdueOnly, tab, asOfDate])
 
     useEffect(() => {
-        void reload()
+        const timer = window.setTimeout(() => void reload(), 0)
+        return () => window.clearTimeout(timer)
     }, [reload])
 
     const clearingCustomers = useMemo(() => {
@@ -427,6 +469,8 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                 },
                 onClear: openClearingFor,
                 onHistory: (row) => setHistoryOpenItemId(row.id),
+                onJournal: (row) =>
+                    setJournalEntryId(row.document?.journalEntryId ?? null),
             }),
         [openClearingFor],
     )
@@ -777,7 +821,7 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
         [companyId, paymentActionBusy, reload, reloadPayments],
     )
 
-    const agingBucketRows = useMemo<AgingBucketRow[]>(() => {
+    const agingBucketRows: AgingBucketRow[] = (() => {
         if (!buckets) return []
         return [
             { bucket: 'Current', amount: buckets.current, tone: 'text-emerald-700' },
@@ -791,7 +835,7 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                 tone: 'text-violet-700',
             },
         ]
-    }, [buckets])
+    })()
 
     const agingBucketColumns = useMemo<ColumnDef<AgingBucketRow>[]>(
         () => [
@@ -1037,24 +1081,29 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
 
                         <FicoLedgerTable
                             title="Open items at a glance"
-                            description="POS / SO invoice references with customer, due date, and open balance."
+                            description="Track receivables by customer, due date, balance, and source journal."
                             toolbar={
-                                openItems.length > previewOpenItems.length ? (
-                                    <Button
-                                        size="sm"
-                                        variant="plain"
-                                        onClick={() => setTab('open-items')}
-                                    >
-                                        Show all {openItems.length}
-                                    </Button>
-                                ) : null
+                                <div className="flex items-center gap-3">
+                                    <span className="rounded-full bg-gray-100 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                                        {previewOpenItems.length} shown
+                                    </span>
+                                    {openItems.length > previewOpenItems.length ? (
+                                        <Button
+                                            size="sm"
+                                            variant="plain"
+                                            onClick={() => setTab('open-items')}
+                                        >
+                                            View all {openItems.length}
+                                        </Button>
+                                    ) : null}
+                                </div>
                             }
                             columns={openItemColumns}
                             data={previewOpenItems}
                             loading={loading}
                             noData={!loading && !previewOpenItems.length}
                             hidePagination
-                            tableMinWidthClass="min-w-[960px]"
+                            tableMinWidthClass="min-w-[1080px]"
                         />
                     </div>
                 )}
@@ -1347,6 +1396,13 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                 paymentId={paymentDetailId}
                 open={Boolean(paymentDetailId)}
                 onClose={() => setPaymentDetailId(null)}
+            />
+
+            <ArJournalDetailDialog
+                companyId={companyId}
+                journalId={journalEntryId}
+                open={Boolean(journalEntryId)}
+                onClose={() => setJournalEntryId(null)}
             />
         </>
     )
