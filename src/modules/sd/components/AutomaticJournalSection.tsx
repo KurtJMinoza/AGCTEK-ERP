@@ -92,11 +92,27 @@ const lineMoney = (value: string, currency: string) => {
 
 const journalLabel = (docType: string) => {
     const upper = docType.toUpperCase()
+    if (upper === 'EXT_PLATFORM_PLATFORM_FEES') return 'Marketplace fees / tax'
+    if (upper === 'SD_MARKETPLACE_SETTLEMENT') return 'Marketplace payout / settlement'
     if (upper === 'MM_ADJUSTMENT') return 'Inventory'
     if (upper === 'SD_REVERSAL') return 'Refund / credit'
     if (upper === 'SD_REVENUE') return 'Revenue'
     if (upper === 'SD_COLLECTION') return 'Collection'
     return docType.replace(/_/g, ' ')
+}
+
+const accountingEventLabel = (eventType: string) => {
+    const labels: Record<string, string> = {
+        ExtPlatformFeeAccrued: 'Marketplace fee accrual',
+        ExtPlatformFeesIncurred: 'Marketplace fees recognized',
+        ExtPlatformMarketplaceSettlement: 'Marketplace payout and AR clearing',
+        MarketplaceFeeRecognized: 'Marketplace fees recognized',
+        MarketplaceWithholdingTaxRecognized: 'Marketplace withholding tax',
+        MarketplacePayoutReceived: 'Marketplace payout received',
+        MarketplaceSettlementReconciled: 'Marketplace settlement reconciled',
+        MarketplaceSettlementReversed: 'Marketplace settlement reversal',
+    }
+    return labels[eventType] ?? eventType
 }
 
 export default function AutomaticJournalSection({
@@ -319,12 +335,21 @@ export default function AutomaticJournalSection({
                                 <li key={ev.id} className="space-y-1">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="font-medium text-gray-700 dark:text-gray-200">
-                                            {ev.eventType}
+                                            {accountingEventLabel(ev.eventType)}
                                         </span>
                                         <StatusBadge tone={statusTone(ev.status)}>
                                             {ev.status}
                                         </StatusBadge>
                                     </div>
+                                    {ev.journalEntryId ? (
+                                        <Link
+                                            href={`/modules/fico/journal-entries/${ev.journalEntryId}`}
+                                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                                        >
+                                            View journal
+                                            <HiOutlineExternalLink />
+                                        </Link>
+                                    ) : null}
                                     {showPostingErrors && ev.lastError ? (
                                         <p
                                             className="line-clamp-2 text-[11px] text-red-600 dark:text-red-300"

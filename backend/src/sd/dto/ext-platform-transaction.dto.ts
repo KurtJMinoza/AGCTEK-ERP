@@ -45,6 +45,15 @@ export class CreateSalesSourceDto {
     @IsString()
     @MaxLength(30)
     badgeColor?: string
+
+    @IsOptional()
+    @IsIn(['ON_SHIPMENT', 'ON_DELIVERY', 'ON_COMPLETION'])
+    revenueRecognitionPolicy?: 'ON_SHIPMENT' | 'ON_DELIVERY' | 'ON_COMPLETION'
+
+    /** Whether the marketplace payout right is unconditional at revenue recognition. */
+    @IsOptional()
+    @IsIn(['UNCONDITIONAL_AT_REVENUE', 'CONDITIONAL'])
+    paymentEntitlementPolicy?: 'UNCONDITIONAL_AT_REVENUE' | 'CONDITIONAL'
 }
 
 export class UpdateSalesSourceDto {
@@ -77,6 +86,16 @@ export class UpdateSalesSourceDto {
     @IsOptional()
     @IsIn(SD_SALE_TAX_POLICIES)
     saleTaxPolicy?: (typeof SD_SALE_TAX_POLICIES)[number]
+
+    /** ON_SHIPMENT | ON_DELIVERY (default) | ON_COMPLETION */
+    @IsOptional()
+    @IsIn(['ON_SHIPMENT', 'ON_DELIVERY', 'ON_COMPLETION'])
+    revenueRecognitionPolicy?: 'ON_SHIPMENT' | 'ON_DELIVERY' | 'ON_COMPLETION'
+
+    /** CONDITIONAL uses the configured contract-asset account until entitlement is unconditional. */
+    @IsOptional()
+    @IsIn(['UNCONDITIONAL_AT_REVENUE', 'CONDITIONAL'])
+    paymentEntitlementPolicy?: 'UNCONDITIONAL_AT_REVENUE' | 'CONDITIONAL'
 }
 
 // ── Ext Platform Transaction CRUD ──
@@ -100,9 +119,18 @@ export class ExtPlatformTransactionLineDto {
     @IsString()
     uomId?: string
 
+    /** Omit to use active platform pricing, then the catalog SRP. */
+    @IsOptional()
     @IsNumber()
     @Min(0)
-    unitPrice!: number
+    unitPrice?: number
+
+    /** Required for an explicit manual price; retained on the line snapshot. */
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    @Transform(trim)
+    manualOverrideReason?: string
 
     @IsOptional()
     @IsNumber()
@@ -138,6 +166,10 @@ export class CreateExtPlatformTransactionDto {
 
     @IsOptional()
     @IsString()
+    shopId?: string
+
+    @IsOptional()
+    @IsString()
     @MaxLength(200)
     @Transform(trim)
     externalPlatformName?: string
@@ -159,6 +191,10 @@ export class CreateExtPlatformTransactionDto {
     @IsOptional()
     @IsString()
     branchId?: string
+
+    @IsOptional()
+    @IsString()
+    warehouseId?: string
 
     @IsOptional()
     @IsString()
@@ -218,6 +254,10 @@ export class UpdateExtPlatformTransactionDto {
 
     @IsOptional()
     @IsString()
+    shopId?: string
+
+    @IsOptional()
+    @IsString()
     @MaxLength(200)
     @Transform(trim)
     externalPlatformName?: string
@@ -235,6 +275,10 @@ export class UpdateExtPlatformTransactionDto {
     @IsOptional()
     @IsString()
     branchId?: string
+
+    @IsOptional()
+    @IsString()
+    warehouseId?: string
 
     @IsOptional()
     @IsString()
@@ -312,6 +356,10 @@ export class PreviewExtPlatformTransactionDto {
     @IsString()
     salesSourceId?: string
 
+    @IsOptional()
+    @IsString()
+    shopId?: string
+
     /** Company-owned stock is limited by MM availability; third-party stock is not. */
     @IsOptional()
     @IsBoolean()
@@ -333,22 +381,300 @@ export class PreviewExtPlatformTransactionDto {
     lines!: ExtPlatformTransactionLineDto[]
 }
 
+export const EXT_PLATFORM_REVENUE_POLICIES = [
+    'ON_SHIPMENT',
+    'ON_DELIVERY',
+    'ON_COMPLETION',
+] as const
+export type ExtPlatformRevenuePolicy =
+    (typeof EXT_PLATFORM_REVENUE_POLICIES)[number]
+
 export const EXT_PLATFORM_TX_STATUSES = [
     'DRAFT',
     'CONFIRMED',
+    'PICKING',
+    'PICKED',
+    'PACKING',
+    'PACKED',
+    'SHIPPED',
+    'DELIVERED',
+    'COMPLETED',
     'APPROVED',
     'CANCELLED',
 ] as const
 export type ExtPlatformTxStatus = (typeof EXT_PLATFORM_TX_STATUSES)[number]
 
+export const EXT_PLATFORM_FULFILLMENT_STATUSES = [
+    'UNFULFILLED',
+    'RESERVED',
+    'PICKING',
+    'PICKED',
+    'PACKING',
+    'PACKED',
+    'PARTIALLY_SHIPPED',
+    'READY_FOR_SHIPMENT',
+    'SHIPPED',
+    'IN_TRANSIT',
+    'OUT_FOR_DELIVERY',
+    'PARTIALLY_DELIVERED',
+    'DELIVERED',
+    'DELIVERY_EXCEPTION',
+    'RETURNING',
+    'RETURNED',
+    'COMPLETED',
+    'CANCELLED',
+] as const
+export type ExtPlatformFulfillmentStatus =
+    (typeof EXT_PLATFORM_FULFILLMENT_STATUSES)[number]
+
 export class UpdateExtPlatformTransactionStatusDto {
     /** Cancelling a sale is a void: it needs a reason, so it has its own endpoint. */
-    @IsIn(['CONFIRMED', 'APPROVED'])
-    status!: 'CONFIRMED' | 'APPROVED'
+    @IsIn([
+        'CONFIRMED',
+        'PICKING',
+        'PICKED',
+        'PACKING',
+        'PACKED',
+        'SHIPPED',
+        'DELIVERED',
+        'COMPLETED',
+        'APPROVED',
+    ])
+    status!: Exclude<ExtPlatformTxStatus, 'DRAFT' | 'CANCELLED'>
 
     @IsOptional()
     @IsString()
     updatedBy?: string
+}
+
+export class ConfirmExtPlatformOrderDto {
+    @IsOptional()
+    @IsString()
+    warehouseId?: string
+
+    @IsOptional()
+    @IsBoolean()
+    allowPartialReservation?: boolean
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
+}
+
+export class StartExtPlatformPickingDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
+}
+
+export class ExtPlatformPickLineDto {
+    @IsString()
+    @IsNotEmpty()
+    lineId!: string
+
+    @IsNumber()
+    @Min(0)
+    pickedQuantity!: number
+
+    @IsOptional()
+    @IsString()
+    warehouseId?: string
+
+    @IsOptional()
+    @IsString()
+    storageBinId?: string
+
+    @IsOptional()
+    @IsString()
+    batchId?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    @Transform(trim)
+    batchNumber?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    @Transform(trim)
+    lotNumber?: string
+}
+
+export class RecordExtPlatformPickDto {
+    @IsArray()
+    @ArrayMinSize(1)
+    @ValidateNested({ each: true })
+    @Type(() => ExtPlatformPickLineDto)
+    lines!: ExtPlatformPickLineDto[]
+
+    @IsOptional()
+    @IsBoolean()
+    completePicking?: boolean
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
+}
+
+export class StartExtPlatformPackingDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
+}
+
+export class ExtPlatformPackLineDto {
+    @IsString()
+    @IsNotEmpty()
+    lineId!: string
+
+    @IsNumber()
+    @Min(0)
+    packedQuantity!: number
+}
+
+export class VerifyExtPlatformPackingDto {
+    @IsBoolean()
+    verified!: boolean
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    @Transform(trim)
+    packageReference?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    packingNotes?: string
+
+    @IsOptional()
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => ExtPlatformPackLineDto)
+    lines?: ExtPlatformPackLineDto[]
+}
+
+/**
+ * How the order reaches the customer. The method decides which shipping fields
+ * are mandatory — a customer pickup never needs a courier or tracking number.
+ */
+export const EXT_PLATFORM_FULFILLMENT_METHODS = [
+    'PLATFORM_MANAGED',
+    'THIRD_PARTY_COURIER',
+    'COMPANY_DELIVERY',
+    'CUSTOMER_PICKUP',
+    'OTHER',
+] as const
+export type ExtPlatformFulfillmentMethod =
+    (typeof EXT_PLATFORM_FULFILLMENT_METHODS)[number]
+
+/** Package + logistics information entered in External Platform Sales. */
+export class ExtPlatformDispatchLogisticsDto {
+    @IsOptional()
+    @IsIn(EXT_PLATFORM_FULFILLMENT_METHODS)
+    fulfillmentMethod?: ExtPlatformFulfillmentMethod
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    @Transform(trim)
+    courierName?: string
+
+    /** SCM Carrier Master id used when fulfillment is THIRD_PARTY_COURIER. */
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    @Transform(trim)
+    carrierId?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    @Transform(trim)
+    trackingNumber?: string
+
+    /** Attached shipping label / waybill reference. */
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    @Transform(trim)
+    shippingLabelRef?: string
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    weight?: number
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    length?: number
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    width?: number
+
+    @IsOptional()
+    @IsNumber()
+    @Min(0)
+    height?: number
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    @Transform(trim)
+    shipToName?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    @Transform(trim)
+    shipToAddress?: string
+}
+
+/** Marks the packed MM package READY_FOR_DISPATCH and releases it to SCM. */
+export class ReadyForDispatchExtPlatformOrderDto extends ExtPlatformDispatchLogisticsDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
+}
+
+export class ShipExtPlatformOrderDto extends ExtPlatformDispatchLogisticsDto {
+    @IsOptional()
+    @IsBoolean()
+    partialShipment?: boolean
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
+}
+
+export class DeliverExtPlatformOrderDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(200)
+    @Transform(trim)
+    proofOfDeliveryRef?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
+}
+
+export class CompleteExtPlatformOrderDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    notes?: string
 }
 
 export class VoidExtPlatformTransactionDto {
@@ -377,6 +703,10 @@ export class ListExtPlatformTransactionsQueryDto {
     status?: ExtPlatformTxStatus
 
     @IsOptional()
+    @IsIn(EXT_PLATFORM_FULFILLMENT_STATUSES)
+    fulfillmentStatus?: ExtPlatformFulfillmentStatus
+
+    @IsOptional()
     @IsString()
     @MaxLength(200)
     search?: string
@@ -399,4 +729,18 @@ export class ListExtPlatformTransactionsQueryDto {
     @IsInt()
     @Min(0)
     offset?: number
+}
+
+export class ReconcileExtPlatformShipmentsDto {
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayMaxSize(500)
+    @IsString({ each: true })
+    transactionNumbers?: string[]
+
+    /** Defaults to true so an operator must explicitly opt into corrections. */
+    @IsOptional()
+    @IsBoolean()
+    dryRun?: boolean
 }

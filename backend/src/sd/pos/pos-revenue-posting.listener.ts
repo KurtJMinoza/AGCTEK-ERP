@@ -22,6 +22,7 @@ type PosSaleEvent = {
     totalAmount: string
     taxAmount?: string
     outstandingBalance?: string
+    advanceAppliedAmount?: string
     paymentStatus?: string
     tenders?: Array<{
         method: string
@@ -133,6 +134,7 @@ export class PosRevenuePostingListener {
                     posSessionId: event.posSessionId,
                     tenders: event.tenders,
                     outstandingBalance: event.outstandingBalance,
+                    advanceAppliedAmount: event.advanceAppliedAmount,
                     totalAmount: event.totalAmount,
                     taxAmount: event.taxAmount,
                     paymentStatus: event.paymentStatus,

@@ -145,6 +145,22 @@ describe('FicoAccountsReceivableService', () => {
         return { service, prisma, journal, tx, access }
     }
 
+    it('rejects ordinary collection allocations that exceed the received collection before posting', async () => {
+        const { service, journal } = buildService()
+        await expect(service.postCollection({
+            companyId: 'company-1',
+            customerId: 'cust-1',
+            paymentDate: '2026-12-07',
+            currencyCode: 'PHP',
+            totalAmount: 20000,
+            allocations: [
+                { openItemId: 'invoice-1', amount: 20000 },
+                { openItemId: 'invoice-2', amount: 20000 },
+            ],
+        }, undefined)).rejects.toThrow('Collection allocations exceed the total amount.')
+        expect(journal.postAutomaticJournal).not.toHaveBeenCalled()
+    })
+
     it('posts an issued sales invoice through the journal and creates AR open-item state', async () => {
         const { service, journal, tx } = buildService()
 

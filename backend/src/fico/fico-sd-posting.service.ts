@@ -15,6 +15,7 @@ import {
     salesRevenueBucketKey,
     FicoSdSalesRevenueResolutionService,
 } from './fico-sd-sales-revenue-resolution'
+import { externalPlatformFeeDeterminationKey } from '../sd/external-platform-configuration.constants'
 
 type FlatLine = {
     glAccountId: string
@@ -24,7 +25,12 @@ type FlatLine = {
 }
 
 type SdSalePayload = {
-    tenders?: Array<{ method: string; amount: string; status?: string }>
+    tenders?: Array<{
+        method: string
+        amount: string
+        status?: string
+        verificationStatus?: string
+    }>
     outstandingBalance?: string
     totalAmount: string
     taxAmount?: string
@@ -39,13 +45,17 @@ function isCashLikePaymentMethod(methodCode: string): boolean {
     return upper === 'CASH' || upper === 'PETTY_CASH'
 }
 
-function isPaidTender(status: string | undefined): boolean {
+function isPaidTender(
+    status: string | undefined,
+    verificationStatus?: string,
+): boolean {
     const normalized = (status ?? 'Paid').trim().toUpperCase()
+    const verification = (verificationStatus ?? '').trim().toUpperCase()
     return (
         normalized === 'PAID' ||
         normalized === 'COMPLETED' ||
         normalized === 'SETTLED'
-    )
+    ) && (!verification || verification === 'VERIFIED')
 }
 
 @Injectable()
@@ -62,6 +72,8 @@ export class FicoSdPostingService {
             payload.sourceModule === 'SD' ||
             payload.eventType.startsWith('Pos') ||
             payload.eventType === 'ExtPlatformSaleApproved' ||
+            payload.eventType === 'ExtPlatformFeesIncurred' ||
+            payload.eventType === 'ExtPlatformFeeAccrued' ||
             payload.eventType === 'ExtPlatformSaleVoided' ||
             payload.eventType === 'SdCustomerCollection' ||
             payload.eventType === 'SdSalesReturnRefundPaid' ||
@@ -77,6 +89,12 @@ export class FicoSdPostingService {
         }
         if (payload.eventType === 'ExtPlatformSaleApproved') {
             return this.extPlatformSaleLines(payload)
+        }
+        if (
+            payload.eventType === 'ExtPlatformFeesIncurred' ||
+            payload.eventType === 'ExtPlatformFeeAccrued'
+        ) {
+            return this.extPlatformFeeLines(payload)
         }
         if (payload.eventType === 'PosCollectionCompleted') {
             return this.posCollectionLines(payload)
@@ -99,6 +117,170 @@ export class FicoSdPostingService {
         throw new BadRequestException(
             `SD automatic posting is not implemented for ${payload.eventType}.`,
         )
+    }
+
+    private async extPlatformFeeLines(
+        payload: MmAccountingDispatchPayload,
+    ): Promise<FlatLine[]> {
+        const data = payload as MmAccountingDispatchPayload & {
+            fees?: Array<{
+                code: string
+                classification: string
+                amount: string
+                taxAmount?: string
+                debitAccountId?: string | null
+                offsetAccountId?: string | null
+                offsetDeterminationKey: string
+                taxCodeId?: string | null
+                taxTreatment?: string
+                settlementDeductible: boolean
+            }>
+            transactionNumber: string
+            transactionId: string
+        }
+        if (!Array.isArray(data.fees) || !data.fees.length) {
+            throw new BadRequestException('No confirmed platform fee snapshots were supplied for posting.')
+        }
+        const lines: FlatLine[] = []
+        const settings = await this.prisma.ficoCompanyAccountingSettings.findUnique({
+            where: { companyId: payload.companyId },
+            select: { chartOfAccountsId: true, defaultCostOfGoodsSoldAccountId: true },
+        })
+        if (!settings?.chartOfAccountsId) throw new BadRequestException('Company FICO chart of accounts is not configured.')
+        const source = await this.prisma.sdExtPlatformTransaction.findUnique({
+            where: { id: data.transactionId },
+            select: { currency: true, salesSource: { select: { code: true } } },
+        })
+        for (const fee of data.fees) {
+            const amount = new Decimal(fee.amount)
+            if (!amount.gt(0)) continue
+            const offsetKey = fee.offsetDeterminationKey ?? 'CUSTOMER_RECON'
+            let offsetAccountId: string | null = null
+            if (offsetKey === 'CUSTOMER_RECON') {
+                const marketplaceAr = await this.prisma.ficoArDocument.findUnique({
+                    where: { sourceExtPlatformTransactionId: data.transactionId },
+                    select: { companyId: true, reconciliationAccountId: true, openItem: { select: { id: true } } },
+                })
+                if (!marketplaceAr || marketplaceAr.companyId !== payload.companyId || !marketplaceAr.openItem || !marketplaceAr.reconciliationAccountId) {
+                    throw new BadRequestException('Marketplace AR open item and counterparty reconciliation account must be attached before platform fees can be posted; retry revenue accounting first.')
+                }
+                offsetAccountId = marketplaceAr.reconciliationAccountId
+            } else {
+                const offsetTransactionKey = offsetKey === 'PAYMENT_CLEARING'
+                    ? 'PAYMENT_CLEARING'
+                    : offsetKey === 'FEES_PAYABLE'
+                      ? 'MARKETPLACE_FEES_PAYABLE'
+                      : null
+                if (!offsetTransactionKey) throw new BadRequestException(`Fee ${fee.code} has an unsupported offset determination.`)
+                const resolvedOffset = await this.accountResolution.resolveDetermination({
+                    companyId: payload.companyId,
+                    sourceModule: 'SD',
+                    postingDate: payload.postingDate,
+                    currencyCode: source?.currency ?? payload.currencyCode,
+                    transactionKey: offsetTransactionKey,
+                    dimensions: { salesChannelCode: source?.salesSource.code },
+                })
+                offsetAccountId = (offsetKey === 'FEES_PAYABLE'
+                    ? resolvedOffset.resolution.creditLines[0]?.glAccountId
+                    : resolvedOffset.resolution.debitLines[0]?.glAccountId) ?? resolvedOffset.glAccountId
+                if (!offsetAccountId) throw new BadRequestException(`No FICO ${offsetKey} account is determined for fee ${fee.code}.`)
+            }
+            const offset = offsetAccountId ? await this.prisma.ficoGlAccount.findFirst({
+                where: {
+                    id: offsetAccountId,
+                    chartOfAccountsId: settings.chartOfAccountsId,
+                    status: 'ACTIVE',
+                    isPostingAccount: true,
+                    allowAutomaticPosting: true,
+                    companyAssignments: { some: { companyId: payload.companyId, postingEnabled: true } },
+                },
+                select: { id: true, accountType: true, isReconciliationAccount: true, reconciliationType: true },
+            }) : null
+            if (!offset) throw new BadRequestException(`Fee ${fee.code} offset G/L is inactive or unavailable in the company chart.`)
+            if (offsetKey === 'CUSTOMER_RECON') {
+                if (!offset.isReconciliationAccount || !['AR', 'CUSTOMER'].includes(offset.reconciliationType ?? '')) throw new BadRequestException('Marketplace receivable G/L is invalid for the AR subledger.')
+            } else if (offset.isReconciliationAccount || (offsetKey === 'FEES_PAYABLE' ? offset.accountType !== 'LIABILITY' : !['ASSET', 'LIABILITY'].includes(offset.accountType))) {
+                throw new BadRequestException(`Fee ${fee.code} offset account is not eligible for ${offsetKey}.`)
+            }
+            const withholdingDebit = fee.classification === 'WITHHOLDING_TAX' || fee.taxTreatment === 'CREDITABLE_WITHHOLDING_TAX'
+            const inputTaxDeduction = fee.classification === 'VAT_ON_PLATFORM_FEE'
+            const prepaidAdvertising = fee.classification === 'PREPAID_ADVERTISING'
+            const taxCode = fee.taxCodeId ? await this.prisma.ficoTaxCode.findFirst({ where: { id: fee.taxCodeId, status: 'ACTIVE', OR: [{ companyId: payload.companyId }, { companyId: null }] }, select: { inputTaxGlAccountId: true, withholdingReceivableGlAccountId: true } }) : null
+            const resolved = withholdingDebit || inputTaxDeduction ? null : await this.accountResolution.resolveDetermination({
+                companyId: payload.companyId,
+                sourceModule: 'SD',
+                postingDate: payload.postingDate,
+                currencyCode: source?.currency ?? payload.currencyCode,
+                transactionKey: externalPlatformFeeDeterminationKey(fee.classification),
+                dimensions: { salesChannelCode: source?.salesSource.code },
+            })
+            const accountId = withholdingDebit || inputTaxDeduction
+                ? (withholdingDebit ? taxCode?.withholdingReceivableGlAccountId : taxCode?.inputTaxGlAccountId)
+                : resolved?.resolution.debitLines[0]?.glAccountId ?? resolved?.glAccountId
+            if (!accountId) throw new BadRequestException(`No FICO ${withholdingDebit ? 'withholding tax asset' : 'marketplace fee expense'} account is determined for ${fee.code}. Configure the account through FICO Centralized Account Determination.`)
+            const debit = await this.prisma.ficoGlAccount.findFirst({
+                where: { id: accountId, chartOfAccountsId: settings.chartOfAccountsId, status: 'ACTIVE', isPostingAccount: true, allowAutomaticPosting: true, companyAssignments: { some: { companyId: payload.companyId, postingEnabled: true } } },
+                select: { id: true, chartOfAccountsId: true, accountType: true, isReconciliationAccount: true, accountName: true, accountGroup: { select: { name: true, code: true } } },
+            })
+            const cogsOrInventory = debit && (debit.id === settings.defaultCostOfGoodsSoldAccountId || /cost.of.goods|inventory|shrinkage|write.off/i.test(`${debit.accountName} ${debit.accountGroup.name} ${debit.accountGroup.code}`))
+            const assetDebit = withholdingDebit || inputTaxDeduction || prepaidAdvertising
+            const expectedDebitType = assetDebit ? 'ASSET' : 'EXPENSE'
+            if (!debit || debit.isReconciliationAccount || debit.accountType !== expectedDebitType || (!assetDebit && cogsOrInventory)) throw new BadRequestException(`FICO resolved an account that is invalid for marketplace ${withholdingDebit ? 'withholding tax' : inputTaxDeduction ? 'input VAT' : prepaidAdvertising ? 'prepaid advertising' : 'fee expense'} ${fee.code}. Configure the matching account purpose in FICO; COGS and inventory accounts cannot be used.`)
+            const tax = withholdingDebit || inputTaxDeduction ? new Decimal(0) : new Decimal(fee.taxAmount ?? 0)
+            const feeExpense = withholdingDebit || inputTaxDeduction ? new Decimal(0) : amount.minus(tax)
+            if (withholdingDebit || inputTaxDeduction) {
+                lines.push({
+                    glAccountId: debit.id,
+                    debit: amount,
+                    credit: new Decimal(0),
+                    description: `${withholdingDebit ? 'Creditable withholding tax asset' : 'Recoverable input tax'} · ${fee.code} · ${data.transactionNumber}`,
+                })
+            }
+            if (feeExpense.gt(0)) {
+                lines.push({
+                    glAccountId: debit.id,
+                    debit: feeExpense,
+                    credit: new Decimal(0),
+                    description: `${prepaidAdvertising ? 'Prepaid advertising' : fee.classification} · ${fee.code} · ${data.transactionNumber}`,
+                })
+            }
+            if (tax.gt(0)) {
+                if (!fee.taxCodeId) throw new BadRequestException(`Platform fee ${fee.code} has tax but no FICO tax code.`)
+                const taxCode = await this.prisma.ficoTaxCode.findFirst({
+                    where: { id: fee.taxCodeId, status: 'ACTIVE', OR: [{ companyId: payload.companyId }, { companyId: null }] },
+                    select: { inputTaxGlAccountId: true, withholdingReceivableGlAccountId: true, taxType: true },
+                })
+                const taxAccountId = fee.classification === 'WITHHOLDING_TAX' || fee.taxTreatment === 'CREDITABLE_WITHHOLDING_TAX'
+                    ? taxCode?.withholdingReceivableGlAccountId
+                    : taxCode?.inputTaxGlAccountId
+                if (!taxCode || !taxAccountId) throw new BadRequestException(`Fee tax code for ${fee.code} has no active tax asset account determination.`)
+                if ((fee.classification === 'WITHHOLDING_TAX' || fee.taxTreatment === 'CREDITABLE_WITHHOLDING_TAX') && fee.debitAccountId !== taxAccountId) {
+                    throw new BadRequestException(`Withholding fee ${fee.code} debit assignment must match the tax code's creditable withholding asset account.`)
+                }
+                const taxAccount = await this.prisma.ficoGlAccount.findFirst({
+                    where: {
+                        id: taxAccountId,
+                        status: 'ACTIVE',
+                        isPostingAccount: true,
+                        allowAutomaticPosting: true,
+                        accountType: 'ASSET',
+                        companyAssignments: { some: { companyId: payload.companyId, postingEnabled: true } },
+                    },
+                    select: { id: true, chartOfAccountsId: true },
+                })
+                if (!taxAccount || taxAccount.chartOfAccountsId !== debit.chartOfAccountsId) {
+                    throw new BadRequestException(`Fee tax asset account for ${fee.code} is inactive or outside the company chart.`)
+                }
+                lines.push({ glAccountId: taxAccount.id, debit: tax, credit: new Decimal(0), description: `Tax asset · ${fee.code} · ${data.transactionNumber}` })
+            }
+            lines.push({
+                glAccountId: offset.id,
+                debit: new Decimal(0),
+                credit: amount,
+                description: `Marketplace deduction · ${fee.code} · ${data.transactionNumber}`,
+            })
+        }
+        return lines
     }
 
     private async loadCompanyAccounts(companyId: string) {
@@ -391,6 +573,19 @@ export class FicoSdPostingService {
         const discountTotal = lineDiscountTotal.plus(headerDiscount)
 
         const lines: FlatLine[] = []
+        const outstanding = new Decimal(sale.outstandingBalance ?? '0')
+        const advanceApplied = new Decimal(
+            (sale as SdSalePayload & { advanceAppliedAmount?: string })
+                .advanceAppliedAmount ?? '0',
+        )
+        const advanceAllocations = (
+            sale as SdSalePayload & {
+                advanceAllocations?: Array<{
+                    glAccountId: string
+                    amount: string
+                }>
+            }
+        ).advanceAllocations ?? []
         const tenderCtx = {
             companyId: payload.companyId,
             chartId: settings.chartOfAccountsId!,
@@ -401,18 +596,26 @@ export class FicoSdPostingService {
             label: `${sale.orderNumber} tender`,
         }
         const paidTenders = (sale.tenders ?? []).filter((t) =>
-            isPaidTender(t.status),
+            isPaidTender(t.status, t.verificationStatus),
         )
-        if (!paidTenders.length && totalAmount.gt(0)) {
+        // A charge / fully unpaid sale is valid when the whole amount is
+        // represented by AR. It must not be forced through a cash-tender path.
+        const paidTenderTotal = paidTenders.reduce(
+            (sum, tender) => sum.plus(new Decimal(tender.amount)),
+            new Decimal(0),
+        )
+        if (
+            totalAmount.gt(0) &&
+            !paidTenderTotal.plus(outstanding).plus(advanceApplied).eq(totalAmount)
+        ) {
             throw new BadRequestException(
-                `POS sale ${sale.orderNumber} has no paid tenders to post.`,
+                `POS sale ${sale.orderNumber} has incomplete settlement evidence; paid tenders, AR, and customer advances do not cover the sale total.`,
             )
         }
         for (const tender of paidTenders) {
             await this.pushTenderSettlementDebits(lines, tenderCtx, tender)
         }
 
-        const outstanding = new Decimal(sale.outstandingBalance ?? '0')
         if (outstanding.gt(0)) {
             const arAccountId = await this.resolveRuleAccount(
                 payload.companyId,
@@ -427,6 +630,17 @@ export class FicoSdPostingService {
                 debit: outstanding,
                 credit: new Decimal(0),
                 description: `Accounts Receivable · ${sale.orderNumber}`,
+            })
+        }
+
+        for (const allocation of advanceAllocations) {
+            const amount = new Decimal(allocation.amount)
+            if (amount.lte(0)) continue
+            lines.push({
+                glAccountId: allocation.glAccountId,
+                debit: amount,
+                credit: new Decimal(0),
+                description: `Customer advance applied · ${sale.orderNumber}`,
             })
         }
 
@@ -502,6 +716,7 @@ export class FicoSdPostingService {
             totalAmount: string
             taxAmount?: string
             salesSourceCode?: string
+            paymentEntitlementPolicy?: string
         }
         const settings = await this.loadCompanyAccounts(payload.companyId)
         const postingDate = new Date(payload.postingDate)
@@ -510,6 +725,17 @@ export class FicoSdPostingService {
         const taxAmount = new Decimal(data.taxAmount ?? '0')
         const netRevenue = Decimal.max(totalAmount.minus(taxAmount), new Decimal(0))
         const channelCode = data.salesSourceCode?.trim().toUpperCase() ?? 'EXT_PLATFORM'
+        const paymentEntitlementPolicy =
+            data.paymentEntitlementPolicy?.trim().toUpperCase() ??
+            'UNCONDITIONAL_AT_REVENUE'
+        if (!['UNCONDITIONAL_AT_REVENUE', 'CONDITIONAL'].includes(paymentEntitlementPolicy)) {
+            throw new BadRequestException(
+                `Unsupported marketplace payment entitlement policy ${paymentEntitlementPolicy}.`,
+            )
+        }
+        const marketplaceReceivableAccountId = paymentEntitlementPolicy === 'CONDITIONAL'
+            ? null
+            : await this.resolveMarketplaceReceivableAccount(payload.documentId, payload.companyId, settings.chartOfAccountsId!)
 
         const lines = await this.prisma.sdExtPlatformTransactionLine.findMany({
             where: { transactionId: payload.documentId },
@@ -530,32 +756,26 @@ export class FicoSdPostingService {
 
         const flat: FlatLine[] = []
         if (totalAmount.gt(0)) {
-            let arAccountId = settings.defaultReceivableAccountId
-            try {
-                arAccountId = await this.resolveRuleAccount(
+            const receivableKey =
+                paymentEntitlementPolicy === 'CONDITIONAL'
+                    ? 'CONTRACT_ASSET'
+                    : 'ACCOUNTS_RECEIVABLE'
+            const arAccountId = paymentEntitlementPolicy === 'CONDITIONAL'
+                ? await this.resolveRuleAccount(
                     payload.companyId,
                     postingDate,
                     currency,
-                    'ACCOUNTS_RECEIVABLE',
+                    receivableKey,
                     'DEBIT',
-                    settings.defaultReceivableAccountId,
+                    null,
                     { salesChannelCode: channelCode },
                 )
-            } catch {
-                arAccountId = await this.resolveRuleAccount(
-                    payload.companyId,
-                    postingDate,
-                    currency,
-                    'ACCOUNTS_RECEIVABLE',
-                    'DEBIT',
-                    settings.defaultReceivableAccountId,
-                )
-            }
+                : marketplaceReceivableAccountId!
             flat.push({
                 glAccountId: arAccountId,
                 debit: totalAmount,
                 credit: new Decimal(0),
-                description: `Marketplace receivable · ${data.transactionNumber} (${channelCode})`,
+                description: `${paymentEntitlementPolicy === 'CONDITIONAL' ? 'Marketplace contract asset' : 'Marketplace receivable'} · ${data.transactionNumber} (${channelCode})`,
             })
         }
 
@@ -596,6 +816,65 @@ export class FicoSdPostingService {
 
         this.assertBalanced(flat, data.transactionNumber)
         return flat
+    }
+
+    private async resolveMarketplaceReceivableAccount(
+        transactionId: string,
+        companyId: string,
+        chartOfAccountsId: string,
+    ): Promise<string> {
+        const transaction = await this.prisma.sdExtPlatformTransaction.findUnique({
+            where: { id: transactionId },
+            select: {
+                companyId: true,
+                salesSource: { select: { code: true, name: true, counterpartyCustomerId: true } },
+                shop: { select: { companyId: true, marketplaceCustomerId: true } },
+            },
+        })
+        if (!transaction || transaction.companyId !== companyId) {
+            throw new BadRequestException('Marketplace transaction is missing or belongs to another company.')
+        }
+        if (transaction.shop && transaction.shop.companyId !== companyId) {
+            throw new BadRequestException('Connected shop company does not match the accounting event company.')
+        }
+        let customerId = transaction.shop?.marketplaceCustomerId ?? transaction.salesSource.counterpartyCustomerId
+        if (!customerId) {
+            const fallback = await this.prisma.sdCustomer.findFirst({
+                where: { customerNumber: `MP-${transaction.salesSource.code}`, status: 'ACTIVE' },
+                select: { id: true },
+            })
+            customerId = fallback?.id ?? null
+        }
+        if (!customerId) {
+            throw new BadRequestException(
+                `Marketplace accounting is not configured for ${transaction.salesSource.name} (${transaction.salesSource.code}). Select an active marketplace counterparty in the connected shop or sales source settings before posting revenue.`,
+            )
+        }
+        const companyAccount = await this.prisma.ficoCustomerCompanyAccount.findUnique({
+            where: { customerId_companyId: { customerId, companyId } },
+            select: { status: true, postingBlocked: true, reconciliationAccountId: true },
+        })
+        if (!companyAccount || companyAccount.status !== 'ACTIVE' || companyAccount.postingBlocked || !companyAccount.reconciliationAccountId) {
+            throw new BadRequestException('Marketplace counterparty needs an active, unblocked FICO customer company account and reconciliation account before revenue can post.')
+        }
+        const account = await this.prisma.ficoGlAccount.findFirst({
+            where: {
+                id: companyAccount.reconciliationAccountId,
+                chartOfAccountsId,
+                status: 'ACTIVE',
+                accountType: 'ASSET',
+                isPostingAccount: true,
+                allowAutomaticPosting: true,
+                isReconciliationAccount: true,
+                reconciliationType: { in: ['AR', 'CUSTOMER'] },
+                companyAssignments: { some: { companyId, postingEnabled: true } },
+            },
+            select: { id: true },
+        })
+        if (!account) {
+            throw new BadRequestException('Marketplace customer reconciliation G/L is not active, posting-enabled, and assigned to the company chart.')
+        }
+        return account.id
     }
 
     /**
@@ -742,12 +1021,30 @@ export class FicoSdPostingService {
             collectionNumber: string
             orderNumber: string
             collectedAmount: string
-            tenders?: Array<{ method: string; amount: string }>
+            tenders?: Array<{
+                method: string
+                amount: string
+                status?: string
+                verificationStatus?: string
+            }>
         }
         const settings = await this.loadCompanyAccounts(payload.companyId)
         const postingDate = new Date(payload.postingDate)
         const currency = payload.currencyCode
         const lines: FlatLine[] = []
+        const collected = new Decimal(data.collectedAmount)
+        const validTenders = (data.tenders ?? []).filter((tender) =>
+            isPaidTender(tender.status, tender.verificationStatus),
+        )
+        const tenderTotal = validTenders.reduce(
+            (sum, tender) => sum.plus(new Decimal(tender.amount)),
+            new Decimal(0),
+        )
+        if (!tenderTotal.eq(collected)) {
+            throw new BadRequestException(
+                `POS collection ${data.collectionNumber} contains unverified or incomplete tenders; no AR clearing journal was posted.`,
+            )
+        }
 
         const tenderCtx = {
             companyId: payload.companyId,
@@ -757,11 +1054,10 @@ export class FicoSdPostingService {
             cashFallbackId: settings.defaultCashAccountId,
             label: `Collection ${data.collectionNumber}`,
         }
-        for (const tender of data.tenders ?? []) {
+        for (const tender of validTenders) {
             await this.pushTenderSettlementDebits(lines, tenderCtx, tender)
         }
 
-        const collected = new Decimal(data.collectedAmount)
         if (collected.gt(0)) {
             const arAccountId = await this.resolveRuleAccount(
                 payload.companyId,
@@ -1118,6 +1414,136 @@ export class FicoSdPostingService {
                 description: `Sales Revenue · ${input.orderNumber}`,
             })
         }
+        return lines
+    }
+
+    /**
+     * Builds only the payment/receivable reclassification delta for an
+     * authorized POS payment correction. Revenue, tax, inventory and COGS are
+     * deliberately absent: the posted sale remains the source of those facts.
+     */
+    async resolvePosPaymentCorrectionLines(input: {
+        companyId: string
+        postingDate: Date
+        currencyCode: string
+        branchId?: string | null
+        reference: string
+        beforeTenders: Array<{
+            method: string
+            amount: string | number
+            status?: string
+            verificationStatus?: string
+        }>
+        beforeOutstanding: string | number
+        afterTenders: Array<{ method: string; amount: string | number }>
+        afterOutstanding: string | number
+    }): Promise<FlatLine[]> {
+        const settings = await this.loadCompanyAccounts(input.companyId)
+        const debitDelta = new Map<string, Decimal>()
+        const receivableAccounts = new Set<string>()
+        const addDelta = (accountId: string, value: Decimal) => {
+            const next = (debitDelta.get(accountId) ?? new Decimal(0)).plus(value)
+            if (next.isZero()) debitDelta.delete(accountId)
+            else debitDelta.set(accountId, next.toDecimalPlaces(4))
+        }
+
+        const addTender = async (
+            tender: { method: string; amount: string | number },
+            multiplier: Decimal,
+        ) => {
+            const gross = new Decimal(tender.amount)
+            if (gross.lte(0)) return
+            const { net, fee } = await this.merchantFeeParts(
+                tender.method,
+                gross,
+            )
+            const accountId = await this.resolvePaymentClearingAccount(
+                input.companyId,
+                settings.chartOfAccountsId ?? '',
+                tender.method,
+                input.postingDate,
+                input.currencyCode,
+                settings.defaultCashAccountId,
+                input.branchId,
+            )
+            addDelta(accountId, net.mul(multiplier))
+            if (fee.gt(0)) {
+                const feeAccountId = await this.resolveRuleAccount(
+                    input.companyId,
+                    input.postingDate,
+                    input.currencyCode,
+                    'BANK_CHARGES',
+                    'DEBIT',
+                    null,
+                )
+                addDelta(feeAccountId, fee.mul(multiplier))
+            }
+        }
+
+        // A debit delta is the new effective debit less the old effective
+        // debit. A negative result becomes a credit below.
+        for (const tender of input.beforeTenders) {
+            if (
+                isPaidTender(tender.status, tender.verificationStatus)
+            ) {
+                await addTender(tender, new Decimal(-1))
+            }
+        }
+        for (const tender of input.afterTenders) {
+            await addTender(tender, new Decimal(1))
+        }
+
+        const beforeOutstanding = new Decimal(input.beforeOutstanding)
+        const afterOutstanding = new Decimal(input.afterOutstanding)
+        if (beforeOutstanding.gt(0)) {
+            const accountId = await this.resolveRuleAccount(
+                input.companyId,
+                input.postingDate,
+                input.currencyCode,
+                'ACCOUNTS_RECEIVABLE',
+                'DEBIT',
+                settings.defaultReceivableAccountId,
+            )
+            receivableAccounts.add(accountId)
+            addDelta(accountId, beforeOutstanding.neg())
+        }
+        if (afterOutstanding.gt(0)) {
+            const accountId = await this.resolveRuleAccount(
+                input.companyId,
+                input.postingDate,
+                input.currencyCode,
+                'ACCOUNTS_RECEIVABLE',
+                'DEBIT',
+                settings.defaultReceivableAccountId,
+            )
+            receivableAccounts.add(accountId)
+            addDelta(accountId, afterOutstanding)
+        }
+
+        const lines: FlatLine[] = []
+        for (const [glAccountId, delta] of debitDelta) {
+            if (delta.gt(0)) {
+                lines.push({
+                    glAccountId,
+                    debit: delta,
+                    credit: new Decimal(0),
+                    description: receivableAccounts.has(glAccountId)
+                        ? `POS payment correction · ACCOUNTS_RECEIVABLE · ${input.reference}`
+                        : `POS payment correction · ${input.reference}`,
+                })
+            } else if (delta.lt(0)) {
+                lines.push({
+                    glAccountId,
+                    debit: new Decimal(0),
+                    credit: delta.abs(),
+                    description: receivableAccounts.has(glAccountId)
+                        ? `POS payment correction · ACCOUNTS_RECEIVABLE · ${input.reference}`
+                        : `POS payment correction · ${input.reference}`,
+                })
+            }
+        }
+
+        this.assertBalanced(lines, input.reference)
         return lines
     }
 

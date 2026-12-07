@@ -21,6 +21,7 @@ import { PosEmployeeService } from './pos-employee.service'
 import { PosCollectionService, type CollectPaymentInput } from './pos-collection.service'
 import { PosDepositService } from './pos-deposit.service'
 import { PosAccountingService } from './pos-accounting.service'
+import { PosPaymentCorrectionService } from './pos-payment-correction.service'
 import {
     ClosePosSessionDto,
     HoldPosSaleDto,
@@ -34,6 +35,7 @@ import {
     PosCompleteDto,
     PosQuoteDto,
     PosVoidDto,
+    PosPaymentCorrectionDto,
     PosDepositDto,
 } from './dto/pos.dto'
 
@@ -57,6 +59,7 @@ export class PosController {
         private readonly collections: PosCollectionService,
         private readonly deposits: PosDepositService,
         private readonly posAccounting: PosAccountingService,
+        private readonly paymentCorrections: PosPaymentCorrectionService,
     ) {}
 
     @Get('orders/:id/accounting')
@@ -143,6 +146,16 @@ export class PosController {
         return this.collections.collect({ ...dto, salesOrderId: id })
     }
 
+    /** Verify a pending checkout tender and post it as an AR collection. */
+    @Post('payments/:id/verify')
+    @RequirePermission('sd.pos', 'update')
+    verifyPendingPayment(
+        @Param('id') id: string,
+        @Body() dto: { verifiedBy?: string },
+    ) {
+        return this.collections.verifyPendingPayment(id, dto.verifiedBy)
+    }
+
     @Get('collections/:id/receipt')
     @RequirePermission('sd.pos', 'read')
     collectionReceipt(@Param('id') id: string) {
@@ -217,6 +230,28 @@ export class PosController {
         @Body() dto: PosVoidDto,
     ) {
         return this.voids.voidSale(id, dto)
+    }
+
+    /** Preview the balanced payment/AR reclassification before posting it. */
+    @Post('orders/:id/payment-correction/preview')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'update')
+    previewPaymentCorrection(
+        @Param('id') id: string,
+        @Body() dto: PosPaymentCorrectionDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentCorrections.preview(id, dto, user)
+    }
+
+    /** Apply an authorized payment correction without changing posted revenue. */
+    @Post('orders/:id/payment-correction')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'update')
+    correctPayment(
+        @Param('id') id: string,
+        @Body() dto: PosPaymentCorrectionDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentCorrections.apply(id, dto, user)
     }
 
     /** Finish a sale whose checkout stopped before the stock left the shelf. */

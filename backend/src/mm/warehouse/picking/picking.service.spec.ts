@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common'
 import type { PrismaService } from '../../../prisma/prisma.service'
 import { PickingService } from './picking.service'
+import { Decimal } from '@prisma/client/runtime/library'
 
 function setup() {
     const users: Array<Record<string, unknown>> = [
@@ -187,5 +188,54 @@ describe('PickingService assignable workers', () => {
         const task = await service.assign('task-1', 'u-1')
         expect(task.assignedUser).toBe('u-1')
         expect(task.status).toBe('ASSIGNED')
+    })
+})
+
+describe('PickingService external order task bridge', () => {
+    it('assigns and starts a pending warehouse task, then echoes the pick exactly once', async () => {
+        const task = {
+            id: 'pick-1',
+            status: 'OPEN',
+            warehouseTaskId: 'work-1',
+            allocationLineId: 'allocation-line-1',
+            pickedQty: new Decimal(0),
+            sourceBinId: 'bin-1',
+        }
+        const completed = { ...task, status: 'COMPLETED', pickedQty: new Decimal(1) }
+        const prisma = {
+            mmInventoryAllocationLine: {
+                findUnique: jest.fn()
+                    .mockResolvedValueOnce({ pickedQuantity: new Decimal(0) })
+                    .mockResolvedValue({ pickedQuantity: new Decimal(1) }),
+            },
+        }
+        const warehouseTasks = {
+            findOne: jest.fn().mockResolvedValue({ status: 'PENDING', assignedUserId: null }),
+            start: jest.fn().mockResolvedValue({ status: 'IN_PROGRESS' }),
+            complete: jest.fn().mockResolvedValue({ status: 'COMPLETED' }),
+        }
+        const packing = { createFromPickingTask: jest.fn().mockResolvedValue({}) }
+        const allocations = { recordPick: jest.fn().mockResolvedValue(undefined) }
+        const service = new PickingService(
+            prisma as never,
+            warehouseTasks as never,
+            packing as never,
+            allocations as never,
+        )
+        const assign = jest.spyOn(service, 'assign').mockResolvedValue({} as never)
+        jest.spyOn(service, 'findOne')
+            .mockResolvedValueOnce(task as never)
+            .mockResolvedValueOnce(completed as never)
+            .mockResolvedValueOnce(completed as never)
+
+        const dto = { scannedBinId: 'bin-1', scannedMaterialId: 'material-1', pickedQty: 1 }
+        await service.confirmPick('pick-1', dto, 'worker-1')
+        await service.confirmPick('pick-1', dto, 'worker-1')
+
+        expect(assign).toHaveBeenCalledWith('pick-1', 'worker-1')
+        expect(warehouseTasks.start).toHaveBeenCalledWith('work-1')
+        expect(warehouseTasks.complete).toHaveBeenCalledTimes(1)
+        expect(allocations.recordPick).toHaveBeenCalledTimes(1)
+        expect(packing.createFromPickingTask).toHaveBeenCalledTimes(2)
     })
 })

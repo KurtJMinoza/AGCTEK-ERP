@@ -550,10 +550,14 @@ export class AllocationEngineService {
         const allPicked = lines.every((l) =>
             new Decimal(l.pickedQuantity).gte(l.allocatedQuantity),
         )
-        await this.prisma.mmInventoryReservationHeader.update({
-            where: { id: headerId },
-            data: { status: allPicked ? 'FULLY_PICKED' : 'PARTIALLY_PICKED' },
-        })
+        // A historical pick may be reconciled after its GI was posted. Do not
+        // move an issued reservation backwards in its lifecycle.
+        if (!['ISSUED', 'COMPLETED'].includes(line.reservationLine.header.status)) {
+            await this.prisma.mmInventoryReservationHeader.update({
+                where: { id: headerId },
+                data: { status: allPicked ? 'FULLY_PICKED' : 'PARTIALLY_PICKED' },
+            })
+        }
     }
 
     async recordIssue(

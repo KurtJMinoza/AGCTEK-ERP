@@ -197,6 +197,35 @@ export class GoodsIssueService {
         })
     }
 
+    /** Attach an already posted source GI to its verified warehouse package. */
+    async linkPostedSourceToPackage(sourceDocumentType: string, sourceDocumentId: string, packageId: string) {
+        const pkg = await this.prisma.wmPackage.findUnique({
+            where: { id: packageId },
+            select: { id: true, companyId: true, warehouseId: true, status: true },
+        })
+        if (!pkg || !['VERIFIED', 'SEALED', 'READY_FOR_DISPATCH', 'DISPATCHED'].includes(pkg.status)) {
+            throw new BadRequestException('A verified MM package is required to link the Goods Issue')
+        }
+        const issues = await this.prisma.mmGoodsIssue.findMany({
+            where: { sourceDocumentType, sourceDocumentId, status: 'POSTED' },
+            select: { id: true, companyId: true, warehouseId: true, packageId: true },
+        })
+        if (!issues.length) throw new BadRequestException('No posted Goods Issue exists for this source')
+        for (const issue of issues) {
+            if (issue.companyId !== pkg.companyId || issue.warehouseId !== pkg.warehouseId) {
+                throw new BadRequestException('Goods Issue and package must belong to the same company and warehouse')
+            }
+            if (issue.packageId && issue.packageId !== packageId) {
+                throw new BadRequestException('Goods Issue is already linked to another package')
+            }
+        }
+        await this.prisma.mmGoodsIssue.updateMany({
+            where: { id: { in: issues.map((issue) => issue.id) }, packageId: null },
+            data: { packageId },
+        })
+        return issues.length
+    }
+
     async verifySupervisor(id: string, dto: VerifyGoodsIssueSupervisorDto) {
         const doc = await this.findOneOrFail(id)
         if (doc.status !== 'DRAFT') {
@@ -718,9 +747,17 @@ export class GoodsIssueService {
             },
         })
         if (!pkg) throw new NotFoundException('Package not found')
-        if (pkg.status !== 'READY_FOR_DISPATCH' && pkg.status !== 'SEALED') {
+        // DISPATCHED is accepted for legacy packages released by the former
+        // External Platform flow. New third-party courier hand-offs remain
+        // READY_FOR_DISPATCH until SCM pickup, but this compatibility path lets
+        // an already-dispatched package finish its single pending Goods Issue.
+        if (
+            pkg.status !== 'READY_FOR_DISPATCH' &&
+            pkg.status !== 'SEALED' &&
+            pkg.status !== 'DISPATCHED'
+        ) {
             throw new BadRequestException(
-                `Package must be READY_FOR_DISPATCH (or SEALED). Current: ${pkg.status}`,
+                `Package must be READY_FOR_DISPATCH (or SEALED/DISPATCHED). Current: ${pkg.status}`,
             )
         }
         if (!pkg.packingListNumber?.trim()) {

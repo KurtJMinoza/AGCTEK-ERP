@@ -47,8 +47,23 @@ export class BatchesController {
         ],
         'update',
     )
-    update(@Param('id') id: string, @Body() body: any) {
+    update(
+        @Param('id') id: string,
+        @Body() body: Parameters<BatchesService['update']>[1],
+    ) {
         return this.service.update(id, body)
+    }
+
+    @Post(':id/restore')
+    @MmMutation(
+        [
+            ...mmFeatures('material-master', 'batches'),
+            ...mmFeatures('material-master', 'materials-skus'),
+        ],
+        'update',
+    )
+    restore(@Param('id') id: string) {
+        return this.service.restore(id)
     }
 
     @Delete(':id')

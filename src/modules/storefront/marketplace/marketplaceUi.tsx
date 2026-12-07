@@ -94,7 +94,7 @@ export const SECTION_TITLE =
 export const SECTION_SUBTITLE = 'mt-1 text-sm text-shop-500'
 /** Primary call-to-action, for ECME `Button` `className` + `customColorClass={PRIMARY_BUTTON}`. */
 export const PRIMARY_BUTTON_CLASS =
-    '!h-auto !rounded-lg border-0 px-4 py-2 text-sm font-medium'
+    '!h-auto !rounded-lg border-0 px-4 py-2 text-sm font-medium focus-visible:!ring-2 focus-visible:!ring-shop-500 focus-visible:!ring-offset-2'
 
 /** SKUs are unique per division only, so cart lines are keyed by both. */
 export const productKey = (
@@ -175,12 +175,11 @@ export const SellerTag = ({
     /** Store name only, e.g. in compact cart group headers. */
     short?: boolean
 }) => {
-    const co =
-        company ??
-        (product ? productCompany(product) : null)
+    const co = company ?? (product ? productCompany(product) : null)
     const div = divisionId ?? product?.divisionId ?? null
     const theme = divisionTheme(div)
-    const label = co?.name?.trim() || (div ? productDivisionLabel(div) : 'Store')
+    const label =
+        co?.name?.trim() || (div ? productDivisionLabel(div) : 'Store')
     return (
         <StatusBadge
             className={classNames(

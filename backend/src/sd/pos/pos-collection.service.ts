@@ -10,7 +10,12 @@ import { PrismaService } from '../../prisma/prisma.service'
 import { SdEventEmitterService } from '../sd-event-emitter.service'
 import { SD_EVENTS } from '../sd-event.types'
 import { PosPaymentMethodService } from './pos-payment-method.service'
-import { allocateTenders, setDynamicMethodCodes, type PosTender } from './pos-tender'
+import {
+    allocateTenders,
+    isValidCapturedTender,
+    resolvePosOrderPaymentStatus,
+    setDynamicMethodCodes,
+} from './pos-tender'
 import type { PosTenderInput } from './pos-tender'
 
 const Decimal = Prisma.Decimal
@@ -129,7 +134,12 @@ export class PosCollectionService {
             )
         }
 
-        const { tenders, change } = allocateTenders(totalTendering, input.tenders)
+        const { tenders } = allocateTenders(totalTendering, input.tenders)
+        if (tenders.some((tender) => !isValidCapturedTender(tender))) {
+            throw new BadRequestException(
+                'Only verified payments can be posted as a POS collection. Verify the tender and retry the collection.',
+            )
+        }
         const collectedAmount = round2(
             tenders.reduce((sum, t) => sum + t.amount, 0),
         )
@@ -271,6 +281,185 @@ export class PosCollectionService {
         )
 
         return this.collectionReceipt(collection.id)
+    }
+
+    /**
+     * Verify a payment captured at checkout (for example a bank transfer or
+     * cheque). Verification is a collection against the existing POS AR item,
+     * not a status-only edit: it creates the normal SD collection record,
+     * updates the operational receivable, and emits the same FICO AR clearing
+     * event used by subsequent collections.
+     */
+    async verifyPendingPayment(paymentId: string, verifiedBy?: string | null) {
+        if (!verifiedBy?.trim()) {
+            throw new BadRequestException('A verifier is required.')
+        }
+        const payment = await this.prisma.sdSalesOrderPayment.findUnique({
+            where: { id: paymentId },
+            select: {
+                id: true,
+                companyId: true,
+                salesOrderId: true,
+                customerId: true,
+                paymentMethod: true,
+                amount: true,
+                tenderAmount: true,
+                changeAmount: true,
+                referenceNumber: true,
+                paymentProvider: true,
+                status: true,
+                verificationStatus: true,
+                collectionId: true,
+                salesOrder: {
+                    select: {
+                        orderNumber: true,
+                        receiptNumber: true,
+                        branchId: true,
+                    },
+                },
+            },
+        })
+        if (!payment) throw new NotFoundException('POS payment not found.')
+        if (payment.collectionId || isValidCapturedTender(payment)) {
+            throw new ConflictException('This payment has already been verified.')
+        }
+        if (
+            payment.verificationStatus !== 'PENDING' ||
+            payment.status !== 'Pending Verification'
+        ) {
+            throw new ConflictException(
+                'Only pending-verification POS payments can be verified.',
+            )
+        }
+
+        const amount = round2(Number(payment.amount))
+        const idempotencyKey = `pos-payment-verification:${payment.id}`
+        const collection = await this.prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`
+                SELECT id FROM sd_sales_order_payments
+                WHERE id = ${payment.id}
+                FOR UPDATE
+            `
+            await tx.$queryRaw`
+                SELECT id FROM sd_pos_receivables
+                WHERE sales_order_id = ${payment.salesOrderId}
+                FOR UPDATE
+            `
+            const lockedPayment = await tx.sdSalesOrderPayment.findUnique({
+                where: { id: payment.id },
+            })
+            if (
+                !lockedPayment ||
+                lockedPayment.collectionId ||
+                lockedPayment.verificationStatus !== 'PENDING' ||
+                lockedPayment.status !== 'Pending Verification'
+            ) {
+                throw new ConflictException('The payment was already verified.')
+            }
+            const receivable = await tx.sdPosReceivable.findUnique({
+                where: { salesOrderId: payment.salesOrderId },
+                select: { id: true, balance: true, pendingAmount: true, status: true },
+            })
+            if (!receivable || receivable.status !== 'OPEN') {
+                throw new ConflictException('The POS receivable is not open.')
+            }
+            const balance = Number(receivable.balance)
+            if (amount > balance + 0.005) {
+                throw new ConflictException(
+                    'The verified payment exceeds the current receivable balance.',
+                )
+            }
+            const nextBalance = round2(balance - amount)
+            const nextPending = round2(
+                Math.max(0, Number(receivable.pendingAmount) - amount),
+            )
+            const settled = nextBalance <= 0.005
+            const collectionRow = await tx.sdPosCollection.create({
+                data: {
+                    companyId: payment.companyId,
+                    receivableId: receivable.id,
+                    salesOrderId: payment.salesOrderId,
+                    collectionNumber: await this.nextCollectionNumber(
+                        payment.companyId,
+                        tx,
+                    ),
+                    totalAmount: new Decimal(amount),
+                    collectedBy: verifiedBy.trim(),
+                    idempotencyKey,
+                },
+            })
+            await tx.sdSalesOrderPayment.update({
+                where: { id: payment.id },
+                data: {
+                    status: 'Paid',
+                    verificationStatus: 'VERIFIED',
+                    paidAt: new Date(),
+                    collectedBy: verifiedBy.trim(),
+                    collectionId: collectionRow.id,
+                },
+            })
+            await tx.sdPosReceivable.update({
+                where: { id: receivable.id },
+                data: {
+                    paidAmount: { increment: new Decimal(amount) },
+                    pendingAmount: nextPending,
+                    balance: nextBalance,
+                    status: settled ? 'SETTLED' : 'OPEN',
+                },
+            })
+            const activePayments = await tx.sdSalesOrderPayment.findMany({
+                where: {
+                    salesOrderId: payment.salesOrderId,
+                    status: { notIn: ['Cancelled', 'Refunded', 'Corrected'] },
+                },
+                select: {
+                    paymentMethod: true,
+                    amount: true,
+                    status: true,
+                    verificationStatus: true,
+                },
+            })
+            await tx.sdSalesOrder.update({
+                where: { id: payment.salesOrderId },
+                data: {
+                    outstandingBalance: nextBalance,
+                    paymentStatus: settled
+                        ? 'Paid'
+                        : resolvePosOrderPaymentStatus(activePayments),
+                },
+            })
+            return {
+                row: collectionRow,
+                previousBalance: balance,
+                nextBalance,
+            }
+        })
+
+        await this.sdEvents.emit(SD_EVENTS.POS_COLLECTION_COMPLETED, {
+            collectionId: collection.row.id,
+            collectionNumber: collection.row.collectionNumber,
+            salesOrderId: payment.salesOrderId,
+            orderNumber: payment.salesOrder.orderNumber,
+            receiptNumber: payment.salesOrder.receiptNumber,
+            companyId: payment.companyId,
+            branchId: payment.salesOrder.branchId,
+            customerId: payment.customerId,
+            currency: 'PHP',
+            collectedAmount: amount.toFixed(2),
+            previousBalance: collection.previousBalance.toFixed(2),
+            newBalance: collection.nextBalance.toFixed(2),
+            tenders: [
+                {
+                    method: payment.paymentMethod,
+                    amount: amount.toFixed(2),
+                    status: 'Paid',
+                    verificationStatus: 'VERIFIED',
+                    referenceNumber: payment.referenceNumber,
+                },
+            ],
+            idempotencyKey,
+        })
+        return this.collectionReceipt(collection.row.id)
     }
 
     /** List outstanding receivables. */
@@ -416,7 +605,7 @@ export class PosCollectionService {
             where: {
                 companyId,
                 verificationStatus: 'PENDING',
-                status: { notIn: ['Cancelled', 'Refunded', 'Failed'] },
+                status: { notIn: ['Cancelled', 'Refunded', 'Failed', 'Corrected'] },
             },
             _sum: { amount: true },
         })

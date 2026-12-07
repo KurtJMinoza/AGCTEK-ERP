@@ -17,6 +17,8 @@ export type CourierStatusChangedEvent = {
     consignmentId: string
     shipmentId: string
     status: string
+    /** Courier POD URL when the delivered event includes proof. */
+    podUrl?: string | null
     /** Courier has (or had) the parcel — an EXCEPTION before pickup is not a failed delivery. */
     pickedUp: boolean
 }

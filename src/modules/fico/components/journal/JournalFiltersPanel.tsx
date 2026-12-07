@@ -7,7 +7,10 @@ import Input from '@/components/ui/Input'
 import Select from '@/components/ui/Select'
 import { FormItem } from '@/components/ui/Form'
 import { HiOutlineFilter } from 'react-icons/hi'
-import type { FicoJournalListQuery } from '../../types'
+import type {
+    FicoJournalListQuery,
+    FicoJournalPostingOrigin,
+} from '../../types'
 
 type Props = {
     filters: FicoJournalListQuery
@@ -69,7 +72,8 @@ export default function JournalFiltersPanel({ filters, onApply }: Props) {
         if (draft.status) next.status = draft.status
         if (draft.postingOrigin) next.postingOrigin = draft.postingOrigin
         if (draft.sourceModule) next.sourceModule = draft.sourceModule
-        if (draft.sourceDocumentNumber) next.sourceDocumentNumber = draft.sourceDocumentNumber
+        if (draft.sourceDocumentNumber)
+            next.sourceDocumentNumber = draft.sourceDocumentNumber
         if (draft.dateFrom) next.dateFrom = draft.dateFrom
         if (draft.dateTo) next.dateTo = draft.dateTo
         onApply(next)
@@ -118,14 +122,19 @@ export default function JournalFiltersPanel({ filters, onApply }: Props) {
                             options={originOptions}
                             value={
                                 originOptions.find(
-                                    (o) => o.value === (draft.postingOrigin ?? ''),
+                                    (o) =>
+                                        o.value === (draft.postingOrigin ?? ''),
                                 ) ?? null
                             }
                             onChange={(opt) =>
                                 setDraft((p) => ({
                                     ...p,
                                     postingOrigin:
-                                        (opt as { value: string })?.value || undefined,
+                                        (
+                                            opt as {
+                                                value?: FicoJournalPostingOrigin
+                                            }
+                                        )?.value || undefined,
                                 }))
                             }
                         />
@@ -136,14 +145,16 @@ export default function JournalFiltersPanel({ filters, onApply }: Props) {
                             options={sourceModuleOptions}
                             value={
                                 sourceModuleOptions.find(
-                                    (o) => o.value === (draft.sourceModule ?? ''),
+                                    (o) =>
+                                        o.value === (draft.sourceModule ?? ''),
                                 ) ?? null
                             }
                             onChange={(opt) =>
                                 setDraft((p) => ({
                                     ...p,
                                     sourceModule:
-                                        (opt as { value: string })?.value || undefined,
+                                        (opt as { value: string })?.value ||
+                                        undefined,
                                 }))
                             }
                         />
@@ -155,7 +166,8 @@ export default function JournalFiltersPanel({ filters, onApply }: Props) {
                             onChange={(e) =>
                                 setDraft((p) => ({
                                     ...p,
-                                    sourceDocumentNumber: e.target.value || undefined,
+                                    sourceDocumentNumber:
+                                        e.target.value || undefined,
                                 }))
                             }
                             placeholder="PO / GR / SO reference"

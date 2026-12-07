@@ -1,0 +1,4 @@
+-- Restored history placeholder.
+-- The original SQL for this migration was removed from the repository after it had
+-- already been applied to this database (recorded in _prisma_migrations). Its schema
+-- effects are present in the live database; no statements are replayed here.

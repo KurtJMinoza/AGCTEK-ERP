@@ -50,6 +50,18 @@ type CreateShipmentBody = {
     notes?: string | null
 }
 
+export type PackageShipmentSourceContext = {
+    companyId?: string | null
+    branchId?: string | null
+    sourceModule?: string | null
+    sourceDocumentType?: string | null
+    sourceDocumentId?: string | null
+    externalOrderId?: string | null
+    externalOrderRef?: string | null
+    externalPlatformName?: string | null
+    customerName?: string | null
+}
+
 const SHIPMENT_STATUSES = new Set(Object.values(ShipmentStatus))
 const MOVEMENT_TYPES = new Set(Object.values(ShipmentMovementType))
 
@@ -91,6 +103,42 @@ export class ShipmentsService {
             where.movementType = parseMovementType(query.movementType)
         }
 
+        if (query.companyId) where.companyId = query.companyId
+        if (query.branchId) where.branchId = query.branchId
+        if (query.sourceModule) where.sourceModule = query.sourceModule
+        if (query.sourceDocumentType) {
+            where.sourceDocumentType = query.sourceDocumentType
+        }
+        if (query.executionMode) {
+            if (
+                !Object.values(ShipmentExecutionMode).includes(
+                    query.executionMode as ShipmentExecutionMode,
+                )
+            ) {
+                throw new BadRequestException('Invalid shipment execution mode')
+            }
+            where.executionMode = query.executionMode as ShipmentExecutionMode
+        }
+        if (query.warehouseId) {
+            where.AND = [
+                {
+                    OR: [
+                        { package: { warehouseId: query.warehouseId } },
+                        {
+                            lines: {
+                                some: {
+                                    shipFromWarehouseId: query.warehouseId,
+                                },
+                            },
+                        },
+                    ],
+                },
+            ]
+        }
+        if (query.carrierId) {
+            where.courierConsignment = { carrierId: query.carrierId }
+        }
+
         if (query.search?.trim()) {
             const q = query.search.trim()
             where.OR = [
@@ -99,6 +147,9 @@ export class ShipmentsService {
                 { originAddress: { contains: q, mode: 'insensitive' } },
                 { destAddress: { contains: q, mode: 'insensitive' } },
                 { externalOrderId: { contains: q, mode: 'insensitive' } },
+                { externalOrderRef: { contains: q, mode: 'insensitive' } },
+                { externalPlatformName: { contains: q, mode: 'insensitive' } },
+                { sourceDocumentId: { contains: q, mode: 'insensitive' } },
                 { materialCode: { contains: q, mode: 'insensitive' } },
             ]
         }
@@ -118,6 +169,7 @@ export class ShipmentsService {
                             carrier: { select: { id: true, code: true, name: true } },
                         },
                     },
+                    package: { select: { warehouseId: true } },
                 },
             }),
             this.prisma.shipment.count({ where }),
@@ -567,11 +619,87 @@ export class ShipmentsService {
     /**
      * Idempotent MM → SCM release: READY shipment linked to a packed package.
      */
-    async createFromPackage(packageId: string) {
+    async createFromPackage(
+        packageId: string,
+        sourceContext?: PackageShipmentSourceContext,
+    ) {
         const existing = await this.prisma.shipment.findUnique({
             where: { packageId },
         })
-        if (existing) return existing
+        if (existing) {
+            // Historical releases were created without the package company
+            // scope. Repair only missing references; never rewrite shipment
+            // lifecycle state or courier-owned fields here.
+            if (
+                !existing.companyId ||
+                !existing.externalOrderId ||
+                (sourceContext &&
+                    (!existing.sourceModule ||
+                        !existing.sourceDocumentType ||
+                        !existing.sourceDocumentId))
+            ) {
+                const context = await this.prisma.wmPackage.findUnique({
+                    where: { id: packageId },
+                    select: {
+                        companyId: true,
+                        orderNumber: true,
+                        packageNumber: true,
+                    },
+                })
+                if (context) {
+                    return this.prisma.shipment.update({
+                        where: { id: existing.id },
+                        data: {
+                            ...(existing.companyId
+                                ? {}
+                                : { companyId: context.companyId }),
+                            ...(existing.externalOrderId
+                                ? {}
+                                : {
+                                      externalOrderId:
+                                          sourceContext?.externalOrderId ??
+                                          (context.orderNumber?.trim() ||
+                                              context.packageNumber),
+                                  }),
+                            ...(sourceContext?.companyId && !existing.companyId
+                                ? { companyId: sourceContext.companyId }
+                                : {}),
+                            ...(sourceContext?.branchId
+                                ? { branchId: sourceContext.branchId }
+                                : {}),
+                            ...(sourceContext?.sourceModule
+                                ? { sourceModule: sourceContext.sourceModule }
+                                : {}),
+                            ...(sourceContext?.sourceDocumentType
+                                ? {
+                                      sourceDocumentType:
+                                          sourceContext.sourceDocumentType,
+                                  }
+                                : {}),
+                            ...(sourceContext?.sourceDocumentId
+                                ? {
+                                      sourceDocumentId:
+                                          sourceContext.sourceDocumentId,
+                                  }
+                                : {}),
+                            ...(sourceContext?.externalOrderRef
+                                ? {
+                                      externalOrderRef:
+                                          sourceContext.externalOrderRef,
+                                  }
+                                : {}),
+                            ...(sourceContext?.externalPlatformName
+                                ? {
+                                      externalPlatformName:
+                                          sourceContext.externalPlatformName,
+                                  }
+                                : {}),
+                        },
+                    })
+                }
+            }
+            return existing
+        }
 
         const pkg = await this.prisma.wmPackage.findUnique({
             where: { id: packageId },
@@ -675,8 +803,21 @@ export class ShipmentsService {
         return this.prisma.shipment.create({
             data: {
                 reference: finalRef,
-                customerName: pkg.shipToName?.trim() || null,
-                externalOrderId: pkg.orderNumber?.trim() || pkg.packageNumber,
+                companyId: sourceContext?.companyId ?? pkg.companyId,
+                branchId: sourceContext?.branchId ?? null,
+                customerName:
+                    sourceContext?.customerName?.trim() ||
+                    pkg.shipToName?.trim() ||
+                    null,
+                externalOrderId:
+                    sourceContext?.externalOrderId ??
+                    (pkg.orderNumber?.trim() || pkg.packageNumber),
+                externalOrderRef: sourceContext?.externalOrderRef ?? null,
+                externalPlatformName:
+                    sourceContext?.externalPlatformName ?? null,
+                sourceModule: sourceContext?.sourceModule ?? null,
+                sourceDocumentType: sourceContext?.sourceDocumentType ?? null,
+                sourceDocumentId: sourceContext?.sourceDocumentId ?? null,
                 materialCode,
                 description,
                 packageId: pkg.id,

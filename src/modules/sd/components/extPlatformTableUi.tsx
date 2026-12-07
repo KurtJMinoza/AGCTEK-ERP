@@ -22,6 +22,13 @@ export const EXT_PLATFORM_STATUS: Record<
 > = {
     DRAFT: { label: 'DRAFT', tone: 'default' },
     CONFIRMED: { label: 'CONFIRMED', tone: 'info' },
+    PICKING: { label: 'PICKING', tone: 'warning' },
+    PICKED: { label: 'PICKED', tone: 'info' },
+    PACKING: { label: 'PACKING', tone: 'warning' },
+    PACKED: { label: 'PACKED', tone: 'info' },
+    SHIPPED: { label: 'SHIPPED', tone: 'success' },
+    DELIVERED: { label: 'DELIVERED', tone: 'success' },
+    COMPLETED: { label: 'COMPLETED', tone: 'success' },
     APPROVED: { label: 'APPROVED', tone: 'success' },
     CANCELLED: { label: 'CANCELLED', tone: 'danger' },
 }
@@ -177,8 +184,10 @@ export function ExtPlatformTotalCell({
 }
 
 export const uniqueLineValues = (
-    lines: Array<Partial<Record<'batchNumber' | 'lotNumber' | 'barcode', string | null>>> | undefined,
-    key: 'batchNumber' | 'lotNumber' | 'barcode',
+    lines: Array<
+        Partial<Record<'batchNumber' | 'lotNumber' | 'barcode' | 'expiryDate', string | null>>
+    > | undefined,
+    key: 'batchNumber' | 'lotNumber' | 'barcode' | 'expiryDate',
 ): string[] => [
     ...new Set(
         (lines ?? [])

@@ -9,6 +9,10 @@ import type {
     ExtPlatformTaxPreview,
     ExtPlatformStock,
     UpdateExtPlatformTransactionInput,
+    ExtPlatformStatusHistoryEntry,
+    ExternalPlatformShop,
+    ExternalPlatformFeeRule,
+    ExternalPlatformShopPrice,
 } from '../types/extPlatform'
 
 export type {
@@ -17,6 +21,9 @@ export type {
     ExtPlatformTransactionListResult,
     ExtPlatformReportSummary,
     CreateExtPlatformTransactionInput,
+    ExternalPlatformShop,
+    ExternalPlatformFeeRule,
+    ExternalPlatformShopPrice,
 }
 
 const BASE = '/sd/ext-platform'
@@ -56,7 +63,14 @@ export async function updateSalesSource(
     input: Partial<
         Pick<
             SalesSource,
-            'name' | 'description' | 'badgeColor' | 'isActive' | 'sortOrder' | 'saleTaxPolicy'
+            | 'name'
+            | 'description'
+            | 'badgeColor'
+            | 'isActive'
+            | 'sortOrder'
+            | 'saleTaxPolicy'
+            | 'revenueRecognitionPolicy'
+            | 'paymentEntitlementPolicy'
         >
     >,
 ): Promise<SalesSource> {
@@ -68,6 +82,233 @@ export async function updateSalesSource(
         return data
     } catch (error) {
         throw toApiError(error, 'Unable to update sales source')
+    }
+}
+
+export async function fetchExternalPlatformShops(
+    params: { salesSourceId?: string; companyId?: string } = {},
+): Promise<ExternalPlatformShop[]> {
+    try {
+        const { data } = await ErpAxiosBase.get<ExternalPlatformShop[]>(
+            `${BASE}/shops`,
+            { params },
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to load external platform shops')
+    }
+}
+
+export async function createExternalPlatformShop(
+    salesSourceId: string,
+    input: {
+        code: string
+        name: string
+        companyId: string
+        description?: string
+        defaultPricingMethod?: string
+        defaultPricingValue?: number
+    },
+): Promise<ExternalPlatformShop> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExternalPlatformShop>(
+            `${BASE}/sources/${salesSourceId}/shops`,
+            input,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to create shop configuration')
+    }
+}
+
+export async function updateExternalPlatformShop(
+    id: string,
+    input: Partial<{
+        name: string
+        description: string
+        companyId: string
+        defaultPricingMethod: string
+        defaultPricingValue: number
+        isActive: boolean
+        marketplaceCustomerId: string | null
+    }>,
+): Promise<ExternalPlatformShop> {
+    try {
+        const { data } = await ErpAxiosBase.patch<ExternalPlatformShop>(
+            `${BASE}/shops/${id}`,
+            input,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to update shop configuration')
+    }
+}
+
+export async function deleteExternalPlatformShop(id: string): Promise<void> {
+    try {
+        await ErpAxiosBase.delete(`${BASE}/shops/${id}`)
+    } catch (error) {
+        throw toApiError(error, 'Unable to delete connected shop')
+    }
+}
+
+export async function fetchExternalPlatformFeeRules(params: {
+    salesSourceId: string
+    shopId?: string
+    activeOnly?: boolean
+}): Promise<ExternalPlatformFeeRule[]> {
+    try {
+        const { data } = await ErpAxiosBase.get<ExternalPlatformFeeRule[]>(
+            `${BASE}/fee-rules`,
+            { params },
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to load platform fees')
+    }
+}
+
+export type FeeGlAccountOption = {
+    id: string
+    accountCode: string
+    accountName: string
+    accountType: string
+    isReconciliationAccount: boolean
+    reconciliationType: string | null
+    postingEligible: boolean
+    categoryEligible: boolean
+}
+
+export type MarketplaceFeeReceivableOption = {
+    companyId: string
+    salesSourceId: string
+    shopId: string | null
+    customerId: string | null
+    customerName: string | null
+    account: { id: string; accountCode: string; accountName: string } | null
+    error: string | null
+}
+
+export async function fetchExternalPlatformFeeAccountOptions(
+    companyId: string,
+    salesSourceId?: string,
+    shopId?: string,
+) {
+    const { data } = await ErpAxiosBase.get<{
+        companyId: string
+        accounts: Record<string, FeeGlAccountOption[]>
+        marketplaceReceivable: MarketplaceFeeReceivableOption | null
+    }>(`${BASE}/fee-account-options`, {
+        params: { companyId, salesSourceId, shopId },
+    })
+    return data
+}
+
+export async function fetchExternalPlatformFeeTaxOptions(companyId: string) {
+    const { data } = await ErpAxiosBase.get<Array<{
+        id: string
+        code: string
+        name: string
+        taxType: string
+        taxCategory: string
+        calculationMethod: string
+        isRecoverable: boolean
+        rate: number | null
+        rateUnit: string | null
+        isDefault?: boolean
+    }>>(`${BASE}/fee-tax-options`, { params: { companyId } })
+    return data
+}
+
+export async function previewExternalPlatformFees(input: {
+    salesSourceId: string
+    shopId: string
+    companyId?: string
+    transactionDate: string
+    lines: Array<{
+        productId: string
+        productCategory?: string
+        quantity: number
+        unitPrice: number
+        lineSubtotal: number
+        grossAmount: number
+    }>
+}): Promise<{
+    total: number | string
+    expectedSettlement: number | string
+    breakdown: Array<{ code: string; name: string; estimatedAmount: number | string }>
+}> {
+    const { data } = await ErpAxiosBase.post(`${BASE}/fee-rules/preview`, input)
+    return data
+}
+
+export async function bulkSaveExternalPlatformFeeRules(input: {
+    salesSourceId: string
+    shopId?: string
+    companyId?: string
+    items: Array<Record<string, unknown>>
+}): Promise<{ data: ExternalPlatformFeeRule[]; count: number }> {
+    try {
+        const { data } = await ErpAxiosBase.post<{
+            data: ExternalPlatformFeeRule[]
+            count: number
+        }>(`${BASE}/fee-rules/bulk`, input)
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to save platform fees')
+    }
+}
+
+export async function deleteExternalPlatformFeeRule(id: string): Promise<void> {
+    try {
+        await ErpAxiosBase.delete(`${BASE}/fee-rules/${id}`)
+    } catch (error) {
+        throw toApiError(error, 'Unable to delete platform fee rule')
+    }
+}
+
+export async function fetchExternalPlatformShopPrices(
+    scope: { shopId?: string; salesSourceId?: string; companyId?: string },
+    productId?: string,
+    activeOnly = true,
+): Promise<ExternalPlatformShopPrice[]> {
+    try {
+        const { data } = await ErpAxiosBase.get<ExternalPlatformShopPrice[]>(
+            `${BASE}/shop-prices`,
+            { params: { ...scope, productId, activeOnly } },
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to load shop prices')
+    }
+}
+
+export async function deleteExternalPlatformShopPrice(
+    id: string,
+): Promise<void> {
+    try {
+        await ErpAxiosBase.delete(`${BASE}/shop-prices/${id}`)
+    } catch (error) {
+        throw toApiError(error, 'Unable to remove shop price')
+    }
+}
+
+export async function bulkSaveExternalPlatformShopPrices(input: {
+    shopId?: string
+    salesSourceId?: string
+    companyId?: string
+    validFrom: string
+    validTo?: string
+    items: Array<{ productId: string; variantId?: string; price: number; pricingMethod?: string }>
+}): Promise<{ data: ExternalPlatformShopPrice[]; count: number }> {
+    try {
+        const { data } = await ErpAxiosBase.post<{
+            data: ExternalPlatformShopPrice[]
+            count: number
+        }>(`${BASE}/shop-prices/bulk`, input)
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to save shop prices')
     }
 }
 
@@ -149,6 +390,8 @@ export async function fetchExtPlatformStock(
 /** SD tax determination dry-run; nothing is saved. */
 export async function previewExtPlatformTransaction(input: {
     companyId: string
+    salesSourceId?: string
+    shopId?: string
     transactionDate: string
     isCompanyInventory?: boolean
     platformFees?: number
@@ -182,7 +425,7 @@ export async function updateExtPlatformTransaction(
 
 export async function updateExtPlatformTransactionStatus(
     id: string,
-    status: 'CONFIRMED' | 'APPROVED',
+    status: string,
 ): Promise<ExtPlatformTransaction> {
     try {
         const { data } = await ErpAxiosBase.patch<ExtPlatformTransaction>(
@@ -192,6 +435,231 @@ export async function updateExtPlatformTransactionStatus(
         return data
     } catch (error) {
         throw toApiError(error, 'Unable to update transaction status')
+    }
+}
+
+/** Re-links and repairs the MM picking, packing and shipment records of an order. */
+export async function reconcileExtPlatformMm(
+    id: string,
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/reconcile-mm`,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to sync with Warehouse Management')
+    }
+}
+
+/** Active SCM couriers offered as courier choices in the dispatch form. */
+export async function fetchExtPlatformCouriers(): Promise<
+    Array<{ id: string; code: string; name: string }>
+> {
+    try {
+        const { data } = await ErpAxiosBase.get<{
+            data?: Array<{ id: string; code: string; name: string }>
+        }>('/scm/carriers', {
+            params: { isActive: 'true', pageSize: 100 },
+        })
+        return (data?.data ?? []).map((carrier) => ({
+            id: carrier.id,
+            code: carrier.code,
+            name: carrier.name,
+        }))
+    } catch (error) {
+        throw toApiError(error, 'Unable to load couriers')
+    }
+}
+
+export async function fetchExtPlatformStatusHistory(
+    id: string,
+): Promise<ExtPlatformStatusHistoryEntry[]> {
+    try {
+        const { data } = await ErpAxiosBase.get<
+            ExtPlatformStatusHistoryEntry[]
+        >(`${BASE}/transactions/${id}/history`)
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to load status history')
+    }
+}
+
+export async function confirmExtPlatformOrder(
+    id: string,
+    payload: {
+        warehouseId?: string
+        allowPartialReservation?: boolean
+        notes?: string
+    } = {},
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/confirm`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to confirm order')
+    }
+}
+
+export async function startExtPlatformPicking(
+    id: string,
+    payload: { notes?: string } = {},
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/start-picking`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to start picking')
+    }
+}
+
+export async function recordExtPlatformPick(
+    id: string,
+    payload: {
+        lines: Array<{
+            lineId: string
+            pickedQuantity: number
+            warehouseId?: string
+            storageBinId?: string
+            batchId?: string
+            batchNumber?: string
+            lotNumber?: string
+        }>
+        completePicking?: boolean
+        notes?: string
+    },
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/record-pick`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to record picked quantities')
+    }
+}
+
+export async function startExtPlatformPacking(
+    id: string,
+    payload: { notes?: string } = {},
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/start-packing`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to start packing')
+    }
+}
+
+export async function verifyExtPlatformPacking(
+    id: string,
+    payload: {
+        verified: boolean
+        packageReference?: string
+        packingNotes?: string
+        lines?: Array<{ lineId: string; packedQuantity: number }>
+    },
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/verify-packing`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to verify packing')
+    }
+}
+
+/** Package and logistics information for the unified dispatch flow. */
+export type ExtPlatformDispatchLogisticsInput = {
+    fulfillmentMethod?: string
+    carrierId?: string
+    courierName?: string
+    trackingNumber?: string
+    shippingLabelRef?: string
+    weight?: number
+    length?: number
+    width?: number
+    height?: number
+    shipToName?: string
+    shipToAddress?: string
+}
+
+/**
+ * Completes MM packing, marks the package READY_FOR_DISPATCH and releases it to
+ * SCM. No stock is posted; Goods Issue stays a separate confirmation.
+ */
+export async function readyForDispatchExtPlatformOrder(
+    id: string,
+    payload: ExtPlatformDispatchLogisticsInput & { notes?: string } = {},
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/ready-for-dispatch`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to mark the order ready for dispatch')
+    }
+}
+
+export async function shipExtPlatformOrder(
+    id: string,
+    payload: ExtPlatformDispatchLogisticsInput & {
+        partialShipment?: boolean
+        notes?: string
+    } = {},
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/ship`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to confirm shipment')
+    }
+}
+
+export async function deliverExtPlatformOrder(
+    id: string,
+    payload: { proofOfDeliveryRef?: string; notes?: string } = {},
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/deliver`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to mark order delivered')
+    }
+}
+
+export async function completeExtPlatformOrder(
+    id: string,
+    payload: { notes?: string } = {},
+): Promise<ExtPlatformTransaction> {
+    try {
+        const { data } = await ErpAxiosBase.post<ExtPlatformTransaction>(
+            `${BASE}/transactions/${id}/complete`,
+            payload,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to complete order')
     }
 }
 
@@ -211,9 +679,7 @@ export async function voidExtPlatformTransaction(
     }
 }
 
-export async function deleteExtPlatformTransaction(
-    id: string,
-): Promise<void> {
+export async function deleteExtPlatformTransaction(id: string): Promise<void> {
     try {
         await ErpAxiosBase.delete(`${BASE}/transactions/${id}`)
     } catch (error) {

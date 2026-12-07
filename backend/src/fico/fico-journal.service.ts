@@ -824,6 +824,19 @@ export class FicoJournalService {
                     : payload.eventType === 'SdSalesReturnCreditMemo'
                       ? 'AR_CREDIT_MEMO'
                       : 'SD_REVENUE'
+
+        // SD automatic journals that touch an AR reconciliation account must
+        // carry the AR subledger marker; the guard rejects a bare GL posting.
+        const arAccounts = await this.prisma.ficoGlAccount.findMany({
+            where: {
+                id: { in: [...new Set(flatLines.map((line) => line.glAccountId))] },
+                isReconciliationAccount: true,
+                reconciliationType: 'AR',
+            },
+            select: { id: true },
+        })
+        const subledgerPosting = arAccounts.length ? 'AR' : undefined
+
         const result = await this.postAutomaticJournal({
             companyId: payload.companyId,
             documentType: docType,
@@ -855,6 +868,7 @@ export class FicoJournalService {
             sourcePostingKey: idempotencyKey,
             postImmediately: true,
             postingSource: 'AUTOMATIC',
+            subledgerPosting,
         })
         return {
             created: result.created,
@@ -2314,6 +2328,14 @@ export class FicoJournalService {
         if (original.sourceModule?.toUpperCase() === 'AR' && !options?.arSubledgerReversal) {
             throw new BadRequestException(
                 'Accounts Receivable journals must be reversed through the AR subledger so open items remain reconciled.',
+            )
+        }
+        if (
+            original.sourceDocumentType?.toUpperCase() === 'EXT_PLATFORM_PLATFORM_FEES' &&
+            !options?.arSubledgerReversal
+        ) {
+            throw new BadRequestException(
+                'External platform fee journals must be reversed through the fee accounting action so the marketplace AR subledger and fee snapshots are restored together.',
             )
         }
 

@@ -65,6 +65,7 @@ export const FICO_MM_DETERMINATION_TYPES = [
 export const FICO_SD_DETERMINATION_TYPES = [
     { code: 'CUSTOMER_BILLING', label: 'Customer Billing' },
     { code: 'ACCOUNTS_RECEIVABLE', label: 'Accounts Receivable' },
+    { code: 'CONTRACT_ASSET', label: 'Contract Asset' },
     { code: 'SALES_REVENUE', label: 'Sales Revenue' },
     { code: 'COGS', label: 'Cost of Goods Sold' },
     { code: 'INVENTORY_REDUCTION', label: 'Inventory Reduction' },

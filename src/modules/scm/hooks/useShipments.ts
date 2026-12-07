@@ -15,7 +15,6 @@ export function useShipments(initial?: ListParams) {
     const [params, setParams] = useState<ListParams>({
         page: 1,
         pageSize: 10,
-        status: 'READY',
         ...initial,
     })
     const [result, setResult] = useState<Paginated<Shipment>>(empty)
@@ -40,6 +39,12 @@ export function useShipments(initial?: ListParams) {
 
     useEffect(() => {
         void reload()
+    }, [reload])
+
+    useEffect(() => {
+        const refresh = () => void reload()
+        window.addEventListener('erp:fulfillment-changed', refresh)
+        return () => window.removeEventListener('erp:fulfillment-changed', refresh)
     }, [reload])
 
     const create = async (body: Partial<Shipment>) => {

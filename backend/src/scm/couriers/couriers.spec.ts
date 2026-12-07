@@ -77,7 +77,10 @@ describe('couriers.rules', () => {
 })
 
 describe('ConsignmentsService.updateStatus', () => {
-    const setup = (consignment: Record<string, unknown>, opts: { giError?: Error } = {}) => {
+    const setup = (
+        consignment: Record<string, unknown>,
+        opts: { giError?: Error; existingPackageGi?: string } = {},
+    ) => {
         const row = {
             id: 'cc-1',
             status: 'BOOKED',
@@ -104,6 +107,13 @@ describe('ConsignmentsService.updateStatus', () => {
                 }),
             },
             wmPackage: { updateMany: jest.fn(async () => ({ count: 1 })) },
+            mmGoodsIssue: {
+                findFirst: jest.fn(async () =>
+                    opts.existingPackageGi
+                        ? { id: opts.existingPackageGi }
+                        : null,
+                ),
+            },
             $transaction: jest.fn(
                 async (fn: (tx: unknown) => unknown): Promise<unknown> =>
                     fn(txClient.current),
@@ -142,6 +152,26 @@ describe('ConsignmentsService.updateStatus', () => {
         })
         await service.updateStatus('cc-1', { status: 'PICKED_UP' })
         expect(goodsIssues.issueAndPostFromPackage).not.toHaveBeenCalled()
+    })
+
+    it('reuses a posted package goods issue when Shipment was not linked', async () => {
+        const { service, goodsIssues, shipmentUpdates } = setup(
+            {},
+            { existingPackageGi: 'gi-existing' },
+        )
+        await service.updateStatus('cc-1', { status: 'PICKED_UP' })
+        expect(goodsIssues.issueAndPostFromPackage).not.toHaveBeenCalled()
+        expect(shipmentUpdates[0].data).toEqual({ goodsIssueId: 'gi-existing' })
+    })
+
+    it('reuses an active consignment on repeated external-platform release', async () => {
+        const { service, prisma } = setup({})
+        await service.ensureBookedForExternalPlatform({
+            shipmentId: 'sh-1',
+            carrierId: 'carrier-1',
+            trackingNumber: 'JT1',
+        })
+        expect(prisma.$transaction).not.toHaveBeenCalled()
     })
 
     it('a failed goods issue leaves the consignment unchanged', async () => {

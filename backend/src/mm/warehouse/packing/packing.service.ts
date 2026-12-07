@@ -14,10 +14,16 @@ import {
     OpenPackingSessionDto,
     PackingSessionQueryDto,
 } from './dto/packing-session.dto'
-import { AdjustPackageItemDto, CompletePackingDto } from './dto/adjust-package-item.dto'
+import {
+    AdjustPackageItemDto,
+    CompletePackingDto,
+} from './dto/adjust-package-item.dto'
 import { Decimal } from '@prisma/client/runtime/library'
 import { Prisma } from '@prisma/client'
-import { ShipmentsService } from '../../../scm/shipments/shipments.service'
+import {
+    ShipmentsService,
+    type PackageShipmentSourceContext,
+} from '../../../scm/shipments/shipments.service'
 import { BarcodeResolveService } from '../../scanner/barcode-resolve.service'
 import { isValidCoordinate } from '../warehouse-geocode.rules'
 
@@ -166,7 +172,11 @@ export class PackingService {
         scanLogs: {
             take: 25,
             orderBy: { scannedAt: 'desc' as const },
-            include: { material: { select: { materialCode: true, materialName: true } } },
+            include: {
+                material: {
+                    select: { materialCode: true, materialName: true },
+                },
+            },
         },
     }
 
@@ -266,15 +276,37 @@ export class PackingService {
             companyId: string | null
             salesOrderId: string | null
             warehouseTaskId: string | null
+            reservationHeaderId?: string | null
         },
     ) {
+        const externalHeader = task.reservationHeaderId
+            ? await tx.mmInventoryReservationHeader.findUnique({
+                  where: { id: task.reservationHeaderId },
+                  select: { sourceDocumentType: true },
+              })
+            : null
+        const siblingIds =
+            externalHeader?.sourceDocumentType === 'EXT_PLATFORM_SALE'
+                ? (
+                      await tx.wmPickingTask.findMany({
+                          where: {
+                              reservationHeaderId: task.reservationHeaderId,
+                              warehouseId: task.warehouseId,
+                              status: { not: 'CANCELLED' },
+                          },
+                          select: { id: true },
+                      })
+                  ).map((sibling) => sibling.id)
+                : []
         const where = task.salesOrderId
             ? {
                   salesOrderId: task.salesOrderId,
                   warehouseId: task.warehouseId,
                   status: 'OPEN',
               }
-            : { pickingTaskId: task.id, status: 'OPEN' }
+            : siblingIds.length
+              ? { pickingTaskId: { in: siblingIds }, status: 'OPEN' }
+              : { pickingTaskId: task.id, status: 'OPEN' }
         const existing = await tx.wmPackingSession.findFirst({
             where,
             include: this.sessionIncludes,
@@ -447,14 +479,16 @@ export class PackingService {
      * register address, or the pin is invalid — the packer then places it on
      * the map. Read-only across the retail/SD boundary.
      */
-    private async resolveCustomerShipToPin(salesOrder: {
-        customerId?: string | null
-        shipToAddressLine1?: string | null
-        shipToCity?: string | null
-        shipToRegion?: string | null
-        shipToPostalCode?: string | null
-        shipToCountry?: string | null
-    } | null): Promise<{ lat: number; lng: number } | null> {
+    private async resolveCustomerShipToPin(
+        salesOrder: {
+            customerId?: string | null
+            shipToAddressLine1?: string | null
+            shipToCity?: string | null
+            shipToRegion?: string | null
+            shipToPostalCode?: string | null
+            shipToCountry?: string | null
+        } | null,
+    ): Promise<{ lat: number; lng: number } | null> {
         const customerId = salesOrder?.customerId?.trim()
         if (!customerId) return null
         const addresses = await this.prisma.retailClientAddress.findMany({
@@ -507,8 +541,15 @@ export class PackingService {
                     : 0)
             return { address, score }
         })
-        scored.sort((a, b) => b.score - a.score || Number(b.address.isDefault) - Number(a.address.isDefault))
-        const best = scored.find((s) => s.score > 0) ?? scored.find((s) => s.address.isDefault) ?? scored[0]
+        scored.sort(
+            (a, b) =>
+                b.score - a.score ||
+                Number(b.address.isDefault) - Number(a.address.isDefault),
+        )
+        const best =
+            scored.find((s) => s.score > 0) ??
+            scored.find((s) => s.address.isDefault) ??
+            scored[0]
         const lat = Number(best.address.latitude)
         const lng = Number(best.address.longitude)
         if (!isValidCoordinate(lat, lng)) return null
@@ -808,6 +849,7 @@ export class PackingService {
                         warehouseTaskId: true,
                         salesOrderId: true,
                         reservationId: true,
+                        reservationHeaderId: true,
                         sourceDocument: true,
                         taskNumber: true,
                         materialId: true,
@@ -824,25 +866,51 @@ export class PackingService {
                 }
 
                 const session = await this.getOrCreateOpenSession(tx, task)
-                const pickedTasks = task.salesOrderId
-                    ? await tx.wmPickingTask.findMany({
-                          where: {
-                              salesOrderId: task.salesOrderId,
-                              warehouseId: task.warehouseId,
-                              pickedQty: { gt: 0 },
-                              status: { in: ['PARTIALLY_PICKED', 'COMPLETED'] },
-                          },
+                const externalHeader = task.reservationHeaderId
+                    ? await tx.mmInventoryReservationHeader.findUnique({
+                          where: { id: task.reservationHeaderId },
                           select: {
-                              materialId: true,
-                              pickedQty: true,
-                              batchId: true,
-                              serialId: true,
+                              sourceDocumentType: true,
+                              sourceDocumentId: true,
                           },
                       })
-                    : [task]
+                    : null
+                const isExternal =
+                    externalHeader?.sourceDocumentType === 'EXT_PLATFORM_SALE'
+                const pickedTasks =
+                    task.salesOrderId || isExternal
+                        ? await tx.wmPickingTask.findMany({
+                              where: {
+                                  ...(task.salesOrderId
+                                      ? { salesOrderId: task.salesOrderId }
+                                      : {
+                                            reservationHeaderId:
+                                                task.reservationHeaderId,
+                                        }),
+                                  warehouseId: task.warehouseId,
+                                  pickedQty: { gt: 0 },
+                                  status: {
+                                      in: ['PARTIALLY_PICKED', 'COMPLETED'],
+                                  },
+                              },
+                              select: {
+                                  materialId: true,
+                                  pickedQty: true,
+                                  batchId: true,
+                                  serialId: true,
+                              },
+                          })
+                        : [task]
                 const expectedItems = this.aggregatePickedItems(pickedTasks)
 
                 let orderNumber = task.sourceDocument ?? task.taskNumber
+                if (isExternal) {
+                    const order = await tx.sdExtPlatformTransaction.findUnique({
+                        where: { id: externalHeader.sourceDocumentId },
+                        select: { transactionNumber: true },
+                    })
+                    orderNumber = order?.transactionNumber ?? orderNumber
+                }
                 if (task.salesOrderId) {
                     const order = await tx.sdSalesOrder.findUnique({
                         where: { id: task.salesOrderId },
@@ -930,7 +998,8 @@ export class PackingService {
         },
         user?: { id: string; userName: string } | null,
     ) {
-        const quantity = input.quantity && input.quantity > 0 ? input.quantity : 1
+        const quantity =
+            input.quantity && input.quantity > 0 ? input.quantity : 1
         const pkg = await this.findOne(packageId)
         if (
             ['SEALED', 'READY_FOR_DISPATCH', 'DISPATCHED'].includes(pkg.status)
@@ -952,7 +1021,16 @@ export class PackingService {
                     ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
                     ...(resolvedSerialId ? { serialId: resolvedSerialId } : {}),
                 },
-                include: { material: { select: { materialCode: true, materialName: true, batchManaged: true, serialManaged: true } } },
+                include: {
+                    material: {
+                        select: {
+                            materialCode: true,
+                            materialName: true,
+                            batchManaged: true,
+                            serialManaged: true,
+                        },
+                    },
+                },
             })
             if (!item) {
                 throw new BadRequestException(
@@ -968,7 +1046,12 @@ export class PackingService {
                     const freshItems = await tx.wmPackageItem.findMany({
                         where: { packageId },
                         include: {
-                            material: { select: { materialCode: true, materialName: true } },
+                            material: {
+                                select: {
+                                    materialCode: true,
+                                    materialName: true,
+                                },
+                            },
                         },
                     })
                     return this.withScanProgress(
@@ -979,12 +1062,20 @@ export class PackingService {
                 }
             }
 
-            if (item.material.batchManaged && !resolvedBatchId && !item.batchId) {
+            if (
+                item.material.batchManaged &&
+                item.batchId &&
+                !resolvedBatchId
+            ) {
                 throw new BadRequestException(
                     'Batch is required when packing batch-managed material',
                 )
             }
-            if (item.material.serialManaged && !resolvedSerialId && !item.serialId) {
+            if (
+                item.material.serialManaged &&
+                !resolvedSerialId &&
+                !item.serialId
+            ) {
                 throw new BadRequestException(
                     'Serial is required when packing serial-managed material',
                 )
@@ -1012,11 +1103,19 @@ export class PackingService {
                 data: {
                     scannedQty: newScanned,
                     status: this.itemStatus(newScanned, item.expectedQty),
-                    ...(resolvedBatchId && !item.batchId ? { batchId: resolvedBatchId } : {}),
-                    ...(resolvedSerialId && !item.serialId ? { serialId: resolvedSerialId } : {}),
+                    ...(resolvedBatchId && !item.batchId
+                        ? { batchId: resolvedBatchId }
+                        : {}),
+                    ...(resolvedSerialId && !item.serialId
+                        ? { serialId: resolvedSerialId }
+                        : {}),
                     ...(packedById ? { packedById, packedByName } : {}),
                 },
-                include: { material: { select: { materialCode: true, materialName: true } } },
+                include: {
+                    material: {
+                        select: { materialCode: true, materialName: true },
+                    },
+                },
             })
 
             await this.writeScanLog(tx, {
@@ -1034,7 +1133,9 @@ export class PackingService {
             const freshItems = await tx.wmPackageItem.findMany({
                 where: { packageId },
                 include: {
-                    material: { select: { materialCode: true, materialName: true } },
+                    material: {
+                        select: { materialCode: true, materialName: true },
+                    },
                 },
             })
             return this.withScanProgress(
@@ -1068,7 +1169,11 @@ export class PackingService {
         return this.inSerializablePackingTransaction(async (tx) => {
             const item = await tx.wmPackageItem.findFirst({
                 where: { id: itemId, packageId },
-                include: { material: { select: { materialCode: true, materialName: true } } },
+                include: {
+                    material: {
+                        select: { materialCode: true, materialName: true },
+                    },
+                },
             })
             if (!item) throw new NotFoundException('Package item not found')
 
@@ -1094,7 +1199,11 @@ export class PackingService {
                     scannedQty: next,
                     status: this.itemStatus(next, item.expectedQty),
                 },
-                include: { material: { select: { materialCode: true, materialName: true } } },
+                include: {
+                    material: {
+                        select: { materialCode: true, materialName: true },
+                    },
+                },
             })
 
             await this.writeScanLog(tx, {
@@ -1110,7 +1219,9 @@ export class PackingService {
             const freshItems = await tx.wmPackageItem.findMany({
                 where: { packageId },
                 include: {
-                    material: { select: { materialCode: true, materialName: true } },
+                    material: {
+                        select: { materialCode: true, materialName: true },
+                    },
                 },
             })
             return this.withScanProgress(
@@ -1127,10 +1238,7 @@ export class PackingService {
      * still recorded as an exception package so the shortfall cannot silently
      * ship. On success the package moves OPEN/PACKING → VERIFIED.
      */
-    async completePacking(
-        packageId: string,
-        dto?: CompletePackingDto,
-    ) {
+    async completePacking(packageId: string, dto?: CompletePackingDto) {
         const pkg = await this.findOne(packageId)
         if (pkg.status !== 'OPEN' && pkg.status !== 'PACKING') {
             throw new BadRequestException(
@@ -1140,7 +1248,9 @@ export class PackingService {
 
         const items = pkg.items ?? []
         const exceptions = items
-            .filter((item) => !new Decimal(item.scannedQty).eq(item.expectedQty))
+            .filter(
+                (item) => !new Decimal(item.scannedQty).eq(item.expectedQty),
+            )
             .map((item) => ({
                 id: item.id,
                 materialId: item.materialId,
@@ -1148,7 +1258,8 @@ export class PackingService {
                 materialName: item.material?.materialName ?? null,
                 expectedQuantity: Number(item.expectedQty),
                 scannedQuantity: Number(item.scannedQty),
-                remainingQuantity: Number(item.expectedQty) - Number(item.scannedQty),
+                remainingQuantity:
+                    Number(item.expectedQty) - Number(item.scannedQty),
             }))
 
         if (exceptions.length > 0) {
@@ -1210,7 +1321,9 @@ export class PackingService {
             orderBy: { scannedAt: 'desc' },
             take,
             include: {
-                material: { select: { materialCode: true, materialName: true } },
+                material: {
+                    select: { materialCode: true, materialName: true },
+                },
             },
         })
     }
@@ -1281,7 +1394,10 @@ export class PackingService {
             select: { firstName: true, lastName: true, userName: true },
         })
         return (
-            [packer?.firstName, packer?.lastName].filter(Boolean).join(' ').trim() ||
+            [packer?.firstName, packer?.lastName]
+                .filter(Boolean)
+                .join(' ')
+                .trim() ||
             packer?.userName ||
             user.userName
         )
@@ -1296,7 +1412,11 @@ export class PackingService {
     private async writeScanLog(
         tx: Prisma.TransactionClient,
         args: {
-            pkg: { id: string; salesOrderId: string | null; packingSessionId: string | null }
+            pkg: {
+                id: string
+                salesOrderId: string | null
+                packingSessionId: string | null
+            }
             item: { id: string; materialId: string }
             quantity: Decimal
             user?: { id: string; userName: string } | null
@@ -1315,7 +1435,10 @@ export class PackingService {
         let variantId: string | null = null
         if (pkg.salesOrderId) {
             const orderLine = await tx.sdSalesOrderLine.findFirst({
-                where: { salesOrderId: pkg.salesOrderId, materialId: item.materialId },
+                where: {
+                    salesOrderId: pkg.salesOrderId,
+                    materialId: item.materialId,
+                },
                 select: { productId: true, variantId: true },
                 orderBy: { lineNumber: 'asc' },
             })
@@ -1509,6 +1632,16 @@ export class PackingService {
             shipToAddress?: string | null
             shipToLat?: number | null
             shipToLng?: number | null
+            /** Platform-managed, third-party courier, company delivery or pickup. */
+            fulfillmentMethod?: string | null
+            courierName?: string | null
+            trackingNumber?: string | null
+            shippingLabelRef?: string | null
+            weight?: number | null
+            length?: number | null
+            width?: number | null
+            height?: number | null
+            sourceContext?: PackageShipmentSourceContext
         },
     ) {
         const pkg = await this.findOne(id)
@@ -1532,6 +1665,41 @@ export class PackingService {
                     ...(shipTo.shipToLng !== undefined
                         ? { shipToLng: shipTo.shipToLng }
                         : {}),
+                    ...(shipTo.fulfillmentMethod !== undefined
+                        ? {
+                              fulfillmentMethod:
+                                  shipTo.fulfillmentMethod?.trim() || null,
+                          }
+                        : {}),
+                    ...(shipTo.courierName !== undefined
+                        ? {
+                              carrier: shipTo.courierName?.trim() || null,
+                          }
+                        : {}),
+                    ...(shipTo.trackingNumber !== undefined
+                        ? {
+                              trackingNumber:
+                                  shipTo.trackingNumber?.trim() || null,
+                          }
+                        : {}),
+                    ...(shipTo.shippingLabelRef !== undefined
+                        ? {
+                              shippingLabelRef:
+                                  shipTo.shippingLabelRef?.trim() || null,
+                          }
+                        : {}),
+                    ...(shipTo.weight !== undefined && shipTo.weight !== null
+                        ? { weight: shipTo.weight }
+                        : {}),
+                    ...(shipTo.length !== undefined && shipTo.length !== null
+                        ? { length: shipTo.length }
+                        : {}),
+                    ...(shipTo.width !== undefined && shipTo.width !== null
+                        ? { width: shipTo.width }
+                        : {}),
+                    ...(shipTo.height !== undefined && shipTo.height !== null
+                        ? { height: shipTo.height }
+                        : {}),
                 },
             })
         }
@@ -1544,7 +1712,9 @@ export class PackingService {
             const pin =
                 current.suggestedShipTo ??
                 (await this.resolveCustomerShipToPin(
-                    current.salesOrder ?? current.pickingTask?.salesOrder ?? null,
+                    current.salesOrder ??
+                        current.pickingTask?.salesOrder ??
+                        null,
                 ))
             if (pin) {
                 await this.prisma.wmPackage.update({
@@ -1560,6 +1730,7 @@ export class PackingService {
             try {
                 const shipment = await this.shipmentsService.createFromPackage(
                     currentWithPin.id,
+                    shipTo?.sourceContext,
                 )
                 return {
                     ...(await this.findOne(id)),
@@ -1603,11 +1774,30 @@ export class PackingService {
             )
         }
 
-        const dest = (
+        const method = (currentWithPin.fulfillmentMethod ?? '')
+            .trim()
+            .toUpperCase()
+        const isPickup = method === 'CUSTOMER_PICKUP'
+        let dest = (
             shipTo?.shipToAddress ??
             currentWithPin.shipToAddress ??
             ''
         ).trim()
+        if (!dest && isPickup) {
+            // Customer pickup collects at the warehouse itself, so the release
+            // destination is the warehouse instead of the customer address.
+            const warehouse = currentWithPin.warehouse
+            dest = (
+                warehouse?.address?.trim() ||
+                `${warehouse?.code ?? ''} — ${warehouse?.name ?? ''}`.trim()
+            ).trim()
+            if (dest) {
+                await this.prisma.wmPackage.update({
+                    where: { id },
+                    data: { shipToAddress: dest },
+                })
+            }
+        }
         if (!dest) {
             throw new BadRequestException(
                 'shipToAddress is required before Ready for Dispatch (SCM release)',
@@ -1618,15 +1808,7 @@ export class PackingService {
                 'Formal packing list required — complete packing first',
             )
         }
-        this.assertLogisticsRecorded(currentWithPin)
-        if (
-            !currentWithPin.labelsAppliedAt &&
-            !currentWithPin.trackingNumber?.trim()
-        ) {
-            throw new BadRequestException(
-                'Shipping labels or tracking number required before Ready for Dispatch',
-            )
-        }
+        this.assertFulfillmentRequirements(currentWithPin)
 
         const updated = await this.prisma.wmPackage.update({
             where: { id },
@@ -1639,7 +1821,10 @@ export class PackingService {
         > | null = null
         let scmReleaseError: string | null = null
         try {
-            scmShipment = await this.shipmentsService.createFromPackage(id)
+            scmShipment = await this.shipmentsService.createFromPackage(
+                id,
+                shipTo?.sourceContext,
+            )
         } catch (err) {
             scmReleaseError =
                 err instanceof Error ? err.message : 'SCM release failed'
@@ -1733,6 +1918,64 @@ export class PackingService {
     /** Auto numbers: PKG-000001, PKG-000002, … (ignores PKG-SCM-*, PKG-DEBUG-*, etc.) */
     private static readonly PKG_NUMERIC = /^PKG-(\d+)$/
 
+    /**
+     * Shipping requirements depend on how the order reaches the customer.
+     *
+     * An internal SCM shipment reference is always generated by the release,
+     * so external tracking numbers and labels are only demanded where the
+     * fulfillment method genuinely carries them. Packages without a recorded
+     * method keep the original strict rule.
+     */
+    private assertFulfillmentRequirements(pkg: {
+        fulfillmentMethod?: string | null
+        trackingNumber?: string | null
+        labelsAppliedAt?: Date | null
+        shippingLabelRef?: string | null
+        carrier?: string | null
+        weight?: Decimal | null
+        length?: Decimal | null
+        width?: Decimal | null
+        height?: Decimal | null
+    }) {
+        const method = (pkg.fulfillmentMethod ?? '').trim().toUpperCase()
+        const hasLabel =
+            Boolean(pkg.labelsAppliedAt) ||
+            Boolean(pkg.shippingLabelRef?.trim())
+        const hasTracking = Boolean(pkg.trackingNumber?.trim())
+
+        if (!method) {
+            this.assertLogisticsRecorded(pkg)
+            if (!hasLabel && !hasTracking) {
+                throw new BadRequestException(
+                    'Shipping labels or tracking number required before Ready for Dispatch',
+                )
+            }
+            return
+        }
+
+        // Collect-at-warehouse needs neither courier, label nor measurements.
+        if (method === 'CUSTOMER_PICKUP') return
+
+        this.assertLogisticsRecorded(pkg)
+
+        if (method === 'THIRD_PARTY_COURIER') {
+            if (!pkg.carrier?.trim()) {
+                throw new BadRequestException(
+                    'Courier is required for a third-party courier shipment before Ready for Dispatch',
+                )
+            }
+            if (!hasTracking && !hasLabel) {
+                throw new BadRequestException(
+                    'Tracking number or shipping label is required for a third-party courier before Ready for Dispatch',
+                )
+            }
+        }
+        // PLATFORM_MANAGED, COMPANY_DELIVERY and OTHER: the automatically
+        // generated internal SCM shipment reference carries the delivery.
+        // Platform tracking / labels and dims are recorded when available but
+        // never invented to satisfy a validation.
+    }
+
     private assertLogisticsRecorded(pkg: {
         weight?: Decimal | null
         length?: Decimal | null
@@ -1761,7 +2004,10 @@ export class PackingService {
         })
         let seq = 1
         if (last?.packingListNumber) {
-            const num = parseInt(last.packingListNumber.slice(prefix.length), 10)
+            const num = parseInt(
+                last.packingListNumber.slice(prefix.length),
+                10,
+            )
             if (!isNaN(num)) seq = num + 1
         }
         return `${prefix}${String(seq).padStart(5, '0')}`

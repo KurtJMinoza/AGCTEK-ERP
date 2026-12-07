@@ -60,8 +60,6 @@ export class SdMmEventConsumer {
 
         const isSdReservationEvent =
 
-            envelope.sourceModule === 'SD' ||
-
             envelope.sourceEntityType === 'SALES_ORDER' ||
 
             envelope.payload.sourceDocumentType === 'SALES_ORDER'

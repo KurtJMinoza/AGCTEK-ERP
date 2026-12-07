@@ -114,7 +114,7 @@ export class PosVoidService {
             .filter(
                 (payment) =>
                     payment.paymentMethod === 'SALARY_LOAN' &&
-                    !['Cancelled', 'Refunded'].includes(payment.status),
+                    !['Cancelled', 'Refunded', 'Corrected'].includes(payment.status),
             )
             .reduce(
                 (sum, payment) => sum + Number(payment.amount ?? 0),
@@ -127,7 +127,7 @@ export class PosVoidService {
                 const cancelled = await tx.sdSalesOrderPayment.updateMany({
                     where: {
                         salesOrderId: order.id,
-                        status: { notIn: ['Cancelled', 'Refunded'] },
+                        status: { notIn: ['Cancelled', 'Refunded', 'Corrected'] },
                     },
                     data: { status: 'Cancelled' },
                 })

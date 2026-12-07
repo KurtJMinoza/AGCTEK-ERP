@@ -120,6 +120,95 @@ describe('FicoJournalService', () => {
         ])
     })
 
+    it('marks SD journals that debit an AR reconciliation account as AR subledger postings', async () => {
+        const prisma = {
+            ficoJournalEntry: { findUnique: jest.fn().mockResolvedValue(null) },
+            ficoFinancialPeriod: {
+                findFirst: jest.fn().mockResolvedValue({
+                    id: 'period-2',
+                    fiscalYear: 2026,
+                    status: 'OPEN',
+                }),
+            },
+            ficoGlAccount: {
+                findMany: jest.fn().mockResolvedValue([{ id: 'ar-gl' }]),
+            },
+            $transaction: jest.fn(async (callback: (tx: unknown) => unknown) =>
+                callback({
+                    $queryRaw: jest.fn(),
+                    ficoFinancialPeriod: {
+                        findUnique: jest.fn().mockResolvedValue({ status: 'OPEN' }),
+                    },
+                    ficoJournalEntry: {
+                        create: jest.fn().mockResolvedValue({
+                            id: 'journal-2',
+                            documentNumber: 'JE000002',
+                            postedAt: new Date(),
+                        }),
+                    },
+                    ficoAccountingAuditLog: { create: jest.fn() },
+                    mmAccountingEvent: { update: jest.fn() },
+                }),
+            ),
+        }
+        const postingEngine = {
+            allocateDocumentNumber: jest.fn().mockResolvedValue('JE-2026-000002'),
+            persistJournalInTransaction: jest.fn().mockResolvedValue({
+                id: 'journal-2',
+                documentNumber: 'JE000002',
+                postedAt: new Date(),
+            }),
+            assertBalancedLines: jest.fn().mockReturnValue({
+                totalDebit: new Decimal(100),
+                totalCredit: new Decimal(100),
+            }),
+        }
+        const service = new FicoJournalService(
+            prisma as never,
+            { canPostToPeriod: jest.fn().mockResolvedValue({ allowed: true }) } as never,
+            { validate: jest.fn().mockResolvedValue({ ok: true }) } as never,
+            postingEngine as never,
+            undefined,
+            {
+                isSdAccountingPayload: jest.fn().mockReturnValue(true),
+                resolveFlatLines: jest.fn().mockResolvedValue([
+                    {
+                        glAccountId: 'ar-gl',
+                        debit: new Decimal(100),
+                        credit: new Decimal(0),
+                        description: 'Marketplace receivable',
+                    },
+                    {
+                        glAccountId: 'revenue-gl',
+                        debit: new Decimal(0),
+                        credit: new Decimal(100),
+                        description: 'Sales revenue',
+                    },
+                ]),
+            } as never,
+        )
+
+        await service.createFromAccountingEvent({
+            schemaVersion: 'v2',
+            eventType: 'ExtPlatformSaleApproved',
+            companyId: 'company-1',
+            postingDate: '2026-12-04T00:00:00.000Z',
+            transactionDate: '2026-12-04T00:00:00.000Z',
+            currencyCode: 'PHP',
+            documentType: 'EXT_PLATFORM_SALE',
+            documentId: 'ept-1',
+            sourceModule: 'SD',
+            accountingEffects: ['COGS_EXPENSE'],
+            lines: [],
+            financiallyRelevant: true,
+            mmAccountingEventId: 'event-ept-1',
+        })
+
+        const postedRequest =
+            postingEngine.persistJournalInTransaction.mock.calls[0][1]
+        expect(postedRequest.subledgerPosting).toBe('AR')
+    })
+
     it('reverses the original MM_GI journal for GoodsIssueReversed events', async () => {
         const prisma = {
             ficoJournalEntry: {

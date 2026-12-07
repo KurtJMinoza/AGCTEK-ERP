@@ -41,6 +41,14 @@ export class FicoArOpenItemQueryDto extends FicoArCompanyQueryDto {
 
     @IsOptional()
     @IsString()
+    branchId?: string
+
+    @IsOptional()
+    @IsString()
+    salesSourceId?: string
+
+    @IsOptional()
+    @IsString()
     @MaxLength(120)
     search?: string
 
@@ -62,6 +70,14 @@ export class FicoArDocumentQueryDto extends FicoArCompanyQueryDto {
     @IsOptional()
     @IsString()
     customerId?: string
+
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
+    @IsOptional()
+    @IsString()
+    salesSourceId?: string
 
     @IsOptional()
     @IsString()

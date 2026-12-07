@@ -214,6 +214,22 @@ export class FicoAccountingEventProcessorService {
             ) {
                 await this.syncPosArSubledger(payload, result.journalEntryId)
             }
+            if (
+                !skipped &&
+                result.journalEntryId &&
+                ['ExtPlatformFeesIncurred', 'ExtPlatformFeeAccrued'].includes(payload.eventType)
+            ) {
+                const feePayload = payload as MmAccountingDispatchPayload & {
+                    fees?: Array<{ snapshotId?: string }>
+                }
+                const ids = (feePayload.fees ?? []).map((fee) => fee.snapshotId).filter((id): id is string => Boolean(id))
+                if (ids.length) {
+                    await this.prisma.sdExternalPlatformTransactionFee.updateMany({
+                        where: { id: { in: ids }, transactionId: payload.documentId },
+                        data: { postingStatus: 'POSTED', journalEntryId: result.journalEntryId },
+                    })
+                }
+            }
         } catch (err) {
             const classified = classifyError(err)
             if (eventId) {
@@ -263,6 +279,25 @@ export class FicoAccountingEventProcessorService {
     ): Promise<void> {
         if (!this.accountsReceivable) return
 
+        if (
+            payload.eventType === 'ExtPlatformFeesIncurred' ||
+            payload.eventType === 'ExtPlatformFeeAccrued'
+        ) {
+            const data = payload as MmAccountingDispatchPayload & {
+                transactionId: string
+                marketplaceReceivableDeduction?: string
+            }
+            if (Number(data.marketplaceReceivableDeduction ?? 0) > 0) {
+                await this.accountsReceivable.applyMarketplaceFeeDeduction({
+                    companyId: payload.companyId,
+                    transactionId: data.transactionId,
+                    journalEntryId,
+                    amount: data.marketplaceReceivableDeduction!,
+                })
+            }
+            return
+        }
+
         if (payload.eventType === 'PosSaleCompleted') {
             const sale = payload as MmAccountingDispatchPayload & {
                 salesOrderId?: string
@@ -295,6 +330,17 @@ export class FicoAccountingEventProcessorService {
         // Do not call applyPosCollectionToOpenItem here — that double-cleared OIs.
 
         if (payload.eventType === 'ExtPlatformSaleApproved') {
+            const entitlement =
+                (payload as MmAccountingDispatchPayload & {
+                    paymentEntitlementPolicy?: string
+                }).paymentEntitlementPolicy?.trim().toUpperCase() ??
+                'UNCONDITIONAL_AT_REVENUE'
+            if (entitlement === 'CONDITIONAL') {
+                // Conditional consideration is intentionally held in the
+                // configured contract-asset account. It is not an AR open
+                // item until the right to payment becomes unconditional.
+                return
+            }
             try {
                 await this.accountsReceivable.registerMarketplaceReceivableFromJournal({
                     companyId: payload.companyId,

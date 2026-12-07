@@ -102,6 +102,7 @@ export default function ConsignmentDetailDialog({
                         : undefined,
             })
             onChanged()
+            window.dispatchEvent(new Event('erp:fulfillment-changed'))
             await load()
         } catch (err) {
             setFormError(getApiErrorMessage(err, 'Failed to update status'))

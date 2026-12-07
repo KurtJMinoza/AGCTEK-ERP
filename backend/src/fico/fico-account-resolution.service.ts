@@ -26,6 +26,7 @@ import {
     matchedDimensionsToRecord,
 } from './fico-account-determination.types'
 import {
+    ficoAccountingCategoryForLine,
     ficoAssertAccountTypeForCategory,
     ficoAssertSourceModuleSupportsKey,
     ficoCatalogEntryForKey,
@@ -569,21 +570,8 @@ export class FicoAccountResolutionService {
                 postingDate,
             )
             if (catalogEntry) {
-                // Paired inventory / COGS rules debit one category and credit
-                // the other. Validate each line by side using inventorySide.
-                const category = catalogEntry.accountingCategory.toUpperCase()
-                let lineCategory = catalogEntry.accountingCategory
-                if (category === 'COGS' || category === 'INVENTORY') {
-                    const inventoryOnDebit =
-                        catalogEntry.inventorySide === 'DEBIT_INVENTORY'
-                    if (line.side === 'DEBIT') {
-                        lineCategory = inventoryOnDebit ? 'INVENTORY' : 'COGS'
-                    } else {
-                        lineCategory = inventoryOnDebit ? 'COGS' : 'INVENTORY'
-                    }
-                }
                 ficoAssertAccountTypeForCategory(
-                    lineCategory,
+                    ficoAccountingCategoryForLine(catalogEntry, line.side),
                     account.accountType,
                     account.accountCode,
                 )

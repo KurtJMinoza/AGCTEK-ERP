@@ -32,6 +32,7 @@ import {
 } from '@/modules/sd/services/productCatalogService'
 import StorefrontCatalogStatus from '@/modules/storefront/shared/components/StorefrontCatalogStatus'
 import MarketplaceHeader from '../components/MarketplaceHeader'
+import { MarketplaceFooter } from '../components/MarketplaceLandingSections'
 import { OFFICIAL_STORES } from '../components/MarketplaceOfficialStores'
 import { discountPercent } from '../components/MarketplaceProductCard'
 import MarketplaceProductRow from '../components/MarketplaceProductRow'
@@ -197,8 +198,7 @@ const ProductView = ({ product }: { product: SdProductRecord }) => {
     const [variantImageMode, setVariantImageMode] =
         useState<VariantImageMode>('replace')
 
-    const materialVariantPicker =
-        materialSellableVariants.length > 1
+    const materialVariantPicker = materialSellableVariants.length > 1
 
     useEffect(() => {
         setQuantity((q) => Math.max(1, Math.min(q, maxQuantity)))
@@ -289,9 +289,7 @@ const ProductView = ({ product }: { product: SdProductRecord }) => {
               price: effectiveVariantPrice(product.price, selectedVariant),
               barcode: selectedVariant.barcode,
               imageUrl: selectedVariant.imageUrl || undefined,
-              options: selectedVariant.optionValues.map(
-                  (link) => link.value,
-              ),
+              options: selectedVariant.optionValues.map((link) => link.value),
           }
         : undefined
     const buildVariantInfo = () => {
@@ -302,8 +300,11 @@ const ProductView = ({ product }: { product: SdProductRecord }) => {
             variantSku: selectedVariant.sku,
             materialId: selectedVariant.materialId ?? undefined,
             unitPrice: selectedVariant.price ?? product.price,
-            companyId: selectedVariant.companyId ?? product.company?.id ?? undefined,
-            optionValues: selectedVariant.optionValues.map((link) => link.value),
+            companyId:
+                selectedVariant.companyId ?? product.company?.id ?? undefined,
+            optionValues: selectedVariant.optionValues.map(
+                (link) => link.value,
+            ),
         }
     }
     const addToCart = () => {
@@ -347,9 +348,7 @@ const ProductView = ({ product }: { product: SdProductRecord }) => {
     )
     const displayDiscount =
         displayOriginalPrice !== null && displayOriginalPrice > displayPrice
-            ? Math.round(
-                  (1 - displayPrice / displayOriginalPrice) * 100,
-              )
+            ? Math.round((1 - displayPrice / displayOriginalPrice) * 100)
             : null
 
     const priceBlock = (
@@ -590,9 +589,7 @@ const ProductView = ({ product }: { product: SdProductRecord }) => {
                                         disabled={addDisabled}
                                         onClick={buyNow}
                                     >
-                                        {soldOut
-                                            ? unavailableLabel
-                                            : 'Buy now'}
+                                        {soldOut ? unavailableLabel : 'Buy now'}
                                     </Button>
                                 </div>
                                 <Button
@@ -903,9 +900,7 @@ const ProductView = ({ product }: { product: SdProductRecord }) => {
                                 setQuantity((q) => Math.max(1, q - 1))
                             }
                             onIncrease={() =>
-                                setQuantity((q) =>
-                                    Math.min(maxQuantity, q + 1),
-                                )
+                                setQuantity((q) => Math.min(maxQuantity, q + 1))
                             }
                         />
                     </div>
@@ -946,12 +941,7 @@ const ProductView = ({ product }: { product: SdProductRecord }) => {
                         setVariantPickOpen(false)
                         setSelectedVariant(variant)
                         setQuantity(qty)
-                        requestAdd(
-                            product,
-                            qty,
-                            variantPickBuyNow,
-                            variantInfo,
-                        )
+                        requestAdd(product, qty, variantPickBuyNow, variantInfo)
                     }}
                 />
             ) : null}
@@ -982,9 +972,9 @@ const MarketplaceProductPage = ({
     )
 
     return (
-        <div className="min-h-screen bg-shop-50">
+        <div className="flex min-h-screen flex-col bg-shop-50 text-shop-900">
             <MarketplaceHeader />
-            <main className="mx-auto max-w-7xl px-4 pb-28 pt-6 sm:px-6 lg:px-8 lg:pb-16">
+            <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-28 pt-6 sm:px-6 lg:px-8 lg:pb-16">
                 {product ? (
                     <ProductView key={productKey(product)} product={product} />
                 ) : catalog.ready ? (
@@ -1005,6 +995,7 @@ const MarketplaceProductPage = ({
                     <ProductPageSkeleton />
                 )}
             </main>
+            <MarketplaceFooter />
         </div>
     )
 }

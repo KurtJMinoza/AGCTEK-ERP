@@ -1,6 +1,5 @@
 import { BadRequestException } from '@nestjs/common'
 import {
-    FICO_TRANSACTION_KEY_CATALOG,
     type FicoTransactionKeyCatalogEntry,
 } from './fico-transaction-key.catalog'
 import { FICO_DETERMINATION_TRANSACTION_TYPE_CODES } from './fico-account-determination.constants'
@@ -32,12 +31,24 @@ const KEY_DEFAULT_TRANSACTION_TYPE: Record<string, string> = {
     PAYMENT_CLEARING: 'PAYMENT_CLEARING',
     CUSTOMER_RECON: 'ACCOUNTS_RECEIVABLE',
     ACCOUNTS_RECEIVABLE: 'ACCOUNTS_RECEIVABLE',
+    CONTRACT_ASSET: 'CONTRACT_ASSET',
     CASH_ON_HAND: 'CUSTOMER_PAYMENT',
     BANK_ACCOUNT: 'CUSTOMER_PAYMENT',
     PETTY_CASH: 'CASH_MANAGEMENT',
     BANK_CLEARING: 'BANK_SETTLEMENT',
     CASH_IN_TRANSIT: 'BANK_SETTLEMENT',
     BANK_CHARGES: 'BANK_SETTLEMENT',
+    MARKETPLACE_COMMISSION: 'BANK_SETTLEMENT',
+    MARKETPLACE_SERVICE_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_TRANSACTION_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_PAYMENT_PROCESSING: 'BANK_SETTLEMENT',
+    MARKETPLACE_AFFILIATE_COMMISSION: 'BANK_SETTLEMENT',
+    MARKETPLACE_SHIPPING_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_PROMOTIONAL_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_SUPPORT_PROGRAM: 'BANK_SETTLEMENT',
+    MARKETPLACE_OTHER_DEDUCTION: 'BANK_SETTLEMENT',
+    MARKETPLACE_FEES_PAYABLE: 'BANK_SETTLEMENT',
+    MARKETPLACE_PREPAID_ADVERTISING: 'BANK_SETTLEMENT',
     INTEREST_INCOME: 'INTEREST',
     INTEREST_EXPENSE: 'INTEREST',
     FX_GAIN: 'FX_REVALUATION',
@@ -155,9 +166,9 @@ export function ficoAssertSourceModuleSupportsKey(
     entry: FicoTransactionKeyCatalogEntry,
     sourceModule: string,
 ) {
-    const module = sourceModule.trim().toUpperCase()
+    const normalizedModule = sourceModule.trim().toUpperCase()
     const allowed = entry.supportedSourceModules.map((m) => m.toUpperCase())
-    if (!allowed.includes(module)) {
+    if (!allowed.includes(normalizedModule)) {
         throw new BadRequestException(
             `Transaction key ${entry.code} is not enabled for source module ${sourceModule}.`,
         )
@@ -189,6 +200,21 @@ export function ficoPreferredSideForCategory(
         return 'CREDIT'
     }
     return 'DEBIT'
+}
+
+/** Paired postings validate the account role on each side of the journal. */
+export function ficoAccountingCategoryForLine(
+    entry: FicoTransactionKeyCatalogEntry,
+    side: string,
+): string {
+    const category = entry.accountingCategory.toUpperCase()
+    if (category === 'COGS' || category === 'INVENTORY') {
+        const inventoryOnDebit = entry.inventorySide === 'DEBIT_INVENTORY'
+        if (side === 'DEBIT') return inventoryOnDebit ? 'INVENTORY' : 'COGS'
+        return inventoryOnDebit ? 'COGS' : 'INVENTORY'
+    }
+    if (category === 'REVENUE' && side === 'DEBIT') return 'RECEIVABLE'
+    return category
 }
 
 export function ficoRuleLineSignature(

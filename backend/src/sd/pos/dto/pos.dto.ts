@@ -2,7 +2,6 @@ import { Type } from 'class-transformer'
 import {
     ArrayMinSize,
     IsArray,
-    IsBoolean,
     IsEmail,
     IsIn,
     IsNumber,
@@ -235,6 +234,34 @@ export class PosVoidDto {
     @IsOptional()
     @IsString()
     voidedBy?: string
+}
+
+/** Authorized reclassification of posted POS payment state. */
+export class PosPaymentCorrectionDto {
+    @IsIn(['UNPAID', 'PARTIALLY_PAID', 'PAID'])
+    targetPaymentStatus!: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    reason!: string
+
+    /** Required for PAID / PARTIALLY_PAID: actual captured tender evidence. */
+    @IsOptional()
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => PosTenderDto)
+    tenders?: PosTenderDto[]
+
+    @IsOptional()
+    @IsString()
+    posSessionId?: string
+
+    /** Client retry key; one correction journal per key. */
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(160)
+    idempotencyKey!: string
 }
 
 /** Finish a POS sale whose checkout stopped after the order was recorded. */

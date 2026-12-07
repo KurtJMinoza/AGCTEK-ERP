@@ -258,7 +258,7 @@ export class PosSessionService {
             const verification = payment.verificationStatus
             const isCollection = Boolean(payment.collectionId)
 
-            if (['Cancelled', 'Failed'].includes(status)) continue
+            if (['Cancelled', 'Failed', 'Corrected'].includes(status)) continue
 
             if (status === 'Refunded') {
                 refunded[method] = round2((refunded[method] ?? 0) + amount)
@@ -313,7 +313,7 @@ export class PosSessionService {
             cashCollected,
             cashChange,
             tenderCount: payments.filter(
-                (p) => !['Cancelled', 'Failed'].includes(p.status),
+                (p) => !['Cancelled', 'Failed', 'Corrected'].includes(p.status),
             ).length,
             collected,
             pending,

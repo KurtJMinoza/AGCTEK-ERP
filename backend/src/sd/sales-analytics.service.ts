@@ -764,7 +764,7 @@ export class SalesAnalyticsService {
                                 FROM "sd_sales_order_payments" sp
                                 WHERE sp."salesOrderId" = o."id"
                                   AND sp."paymentMethod" = 'SALARY_LOAN'
-                                  AND sp."status" NOT IN ('Cancelled', 'Refunded')
+                                  AND sp."status" NOT IN ('Cancelled', 'Refunded', 'Corrected')
                             )
                         THEN 'SALARY DEDUCTION'
                         WHEN o."paymentMethod" = 'CHARGE'
@@ -826,7 +826,7 @@ export class SalesAnalyticsService {
                             )
                             FROM "sd_sales_order_payments" sp
                             WHERE sp."salesOrderId" = o."id"
-                              AND sp."status" NOT IN ('Cancelled', 'Refunded', 'Failed')
+                              AND sp."status" NOT IN ('Cancelled', 'Refunded', 'Failed', 'Corrected')
                         ),
                         '[]'::jsonb
                     ) AS payments,

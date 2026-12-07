@@ -28,6 +28,8 @@ type POSCheckoutPanelProps = {
     itemCount: number
     lineCount: number
     subtotal: number
+    /** Automatic product/category template discounts from the server quote. */
+    lineDiscountAmount?: number
     /** Transaction-level discount of the running sale. */
     discountAmount: number
     onDiscountChange: (value: number) => void
@@ -63,6 +65,7 @@ const POSCheckoutPanel = ({
     itemCount,
     lineCount,
     subtotal,
+    lineDiscountAmount = 0,
     discountAmount,
     onDiscountChange,
     amountDue,
@@ -84,7 +87,13 @@ const POSCheckoutPanel = ({
 }: POSCheckoutPanelProps) => {
     const [selectingExisting, setSelectingExisting] = useState(false)
     const [discountError, setDiscountError] = useState<string | null>(null)
-    const total = amountDue ?? Number((subtotal - discountAmount).toFixed(2))
+    const discountedSubtotal = Math.max(
+        0,
+        Number((subtotal - lineDiscountAmount).toFixed(2)),
+    )
+    const total =
+        amountDue ??
+        Number((subtotal - lineDiscountAmount - discountAmount).toFixed(2))
 
     useEffect(() => {
         if (!selectingExisting) return
@@ -96,6 +105,12 @@ const POSCheckoutPanel = ({
     useEffect(() => {
         if (customer) setSelectingExisting(false)
     }, [customer])
+
+    useEffect(() => {
+        if (discountAmount > discountedSubtotal) {
+            onDiscountChange(discountedSubtotal)
+        }
+    }, [discountAmount, discountedSubtotal, onDiscountChange])
 
     const openExistingPicker = () => setSelectingExisting(true)
 
@@ -134,6 +149,14 @@ const POSCheckoutPanel = ({
                             {formatPrice(subtotal)}
                         </span>
                     </div>
+                    {lineDiscountAmount > 0 ? (
+                        <div className="mt-2 flex justify-between text-sm text-gray-500">
+                            <span>Product/category discounts</span>
+                            <span className="font-medium tabular-nums text-gray-700 dark:text-gray-200">
+                                −{formatPrice(lineDiscountAmount)}
+                            </span>
+                        </div>
+                    ) : null}
                     <div className="mt-2 flex justify-between text-sm text-gray-500">
                         <span>Transaction discount</span>
                         <span className="font-medium tabular-nums text-gray-700 dark:text-gray-200">
@@ -167,7 +190,7 @@ const POSCheckoutPanel = ({
                         htmlFor="pos-discount"
                         className="mb-2 block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400"
                     >
-                        Discount amount
+                        Transaction discount
                     </label>
                     <NumericInput
                         id="pos-discount"
@@ -181,11 +204,13 @@ const POSCheckoutPanel = ({
                         onValueChange={(v) => {
                             const typed = Math.max(v.floatValue ?? 0, 0)
                             setDiscountError(
-                                typed > subtotal + 0.005
-                                    ? `The discount cannot exceed the cart subtotal (${formatPrice(subtotal)}); it was set to the maximum.`
+                                typed > discountedSubtotal + 0.005
+                                    ? `The transaction discount cannot exceed the discounted subtotal (${formatPrice(discountedSubtotal)}); it was set to the maximum.`
                                     : null,
                             )
-                            onDiscountChange(Math.min(typed, subtotal))
+                            onDiscountChange(
+                                Math.min(typed, discountedSubtotal),
+                            )
                         }}
                     />
                     {discountError ? (

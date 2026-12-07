@@ -92,6 +92,12 @@ import { SdModule } from '../sd/sd.module'
         CarriersService,
         ConsignmentsService,
     ],
-    exports: [ShipmentsService, PlacesService, GeocodeService, TrackingService],
+    exports: [
+        ShipmentsService,
+        ConsignmentsService,
+        PlacesService,
+        GeocodeService,
+        TrackingService,
+    ],
 })
 export class ScmModule {}

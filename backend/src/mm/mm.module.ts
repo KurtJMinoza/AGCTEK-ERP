@@ -63,6 +63,7 @@ import { GoodsReceiptService } from './stock-ops/goods-receipt.service'
 import { GoodsReceiptGrIsoService } from './stock-ops/goods-receipt-gr-iso.service'
 import { GoodsIssueController } from './stock-ops/goods-issue.controller'
 import { GoodsIssueService } from './stock-ops/goods-issue.service'
+import { GoodsIssueOrchestrationService } from './stock-ops/goods-issue-orchestration.service'
 import { BinTransferController } from './stock-ops/bin-transfer.controller'
 import { BinTransferService } from './stock-ops/bin-transfer.service'
 import { WarehouseTransferOrderController } from './stock-ops/warehouse-transfer-order.controller'
@@ -400,6 +401,7 @@ import { CapacityBasedPutawayStrategy } from './warehouse/tasks/strategies/capac
         GoodsReceiptService,
         GoodsReceiptGrIsoService,
         GoodsIssueService,
+        GoodsIssueOrchestrationService,
         BinTransferService,
         WarehouseTransferOrderService,
         AdjustmentService,
@@ -522,7 +524,10 @@ import { CapacityBasedPutawayStrategy } from './warehouse/tasks/strategies/capac
         DocumentFlowModule,
         ExceptionCenterModule,
         GoodsIssueService,
+        GoodsIssueOrchestrationService,
         GoodsReceiptService,
+        PickingService,
+        PackingService,
         InventoryAvailabilityService,
         ReservationEngineService,
         AllocationEngineService,

@@ -1,10 +1,8 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
-    HiOutlineArrowLeft,
     HiOutlineBell,
     HiOutlineCheck,
     HiOutlineCheckCircle,
@@ -12,6 +10,8 @@ import {
     HiOutlineXCircle,
 } from 'react-icons/hi'
 import MarketplaceHeader from '../components/MarketplaceHeader'
+import MarketplacePageHeading from '../components/MarketplacePageHeading'
+import { MarketplaceFooter } from '../components/MarketplaceLandingSections'
 import Spinner from '@/components/ui/Spinner'
 import Button from '@/components/ui/Button'
 import {
@@ -56,9 +56,7 @@ export default function MarketplaceNotificationsPage() {
         if (isUnread) {
             setNotifications((prev) =>
                 prev.map((n) =>
-                    n.id === item.id
-                        ? { ...n, isRead: true, readed: true }
-                        : n,
+                    n.id === item.id ? { ...n, isRead: true, readed: true } : n,
                 ),
             )
             try {
@@ -97,45 +95,35 @@ export default function MarketplaceNotificationsPage() {
     ).length
 
     return (
-        <div className="min-h-screen bg-shop-50 flex flex-col">
+        <div className="flex min-h-screen flex-col bg-shop-50 text-shop-900">
             <MarketplaceHeader />
 
-            <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-8">
-                {/* Header card */}
-                <div className="mb-6 flex items-center justify-between">
-                    <div>
-                        <div className="flex items-center gap-3">
-                            <Link
-                                href="/"
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 hover:text-gray-900 transition-colors"
-                            >
-                                <HiOutlineArrowLeft className="text-lg" />
-                            </Link>
-                            <h1 className="text-2xl font-bold text-gray-900">
-                                Notifications
-                            </h1>
-                            {unreadCount > 0 && (
-                                <span className="inline-flex items-center rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
+            <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-8">
+                <MarketplacePageHeading
+                    eyebrow="Your updates"
+                    title="Notifications"
+                    subtitle={
+                        <span className="flex flex-wrap items-center gap-2">
+                            Stay up-to-date with your order status.
+                            {unreadCount > 0 ? (
+                                <span className="inline-flex rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
                                     {unreadCount} unread
                                 </span>
-                            )}
-                        </div>
-                        <p className="text-sm text-gray-500 mt-1 ml-11">
-                            Stay up-to-date with your order status and updates
-                        </p>
-                    </div>
-
-                    {unreadCount > 0 && (
-                        <Button
-                            size="sm"
-                            variant="default"
-                            icon={<HiOutlineCheck />}
-                            onClick={handleMarkAllRead}
-                        >
-                            Mark all as read
-                        </Button>
-                    )}
-                </div>
+                            ) : null}
+                        </span>
+                    }
+                    actions={
+                        unreadCount > 0 ? (
+                            <Button
+                                size="sm"
+                                icon={<HiOutlineCheck />}
+                                onClick={handleMarkAllRead}
+                            >
+                                Mark all as read
+                            </Button>
+                        ) : undefined
+                    }
+                />
 
                 {/* Notifications list */}
                 <div className="rounded-2xl border border-gray-100 bg-white shadow-sm overflow-hidden">
@@ -152,7 +140,8 @@ export default function MarketplaceNotificationsPage() {
                                 No notifications yet
                             </h3>
                             <p className="text-sm text-gray-500 max-w-sm mt-1">
-                                When you place an order or its status changes, you'll find updates here.
+                                When you place an order or its status changes,
+                                you will find updates here.
                             </p>
                         </div>
                     ) : (
@@ -160,13 +149,12 @@ export default function MarketplaceNotificationsPage() {
                             {notifications.map((item) => {
                                 const isUnread = !item.isRead && !item.readed
                                 const title =
-                                    item.title ||
-                                    item.target ||
-                                    'Notification'
+                                    item.title || item.target || 'Notification'
                                 const message =
                                     item.message || item.description || ''
-                                const isApproval =
-                                    title.toLowerCase().includes('approved')
+                                const isApproval = title
+                                    .toLowerCase()
+                                    .includes('approved')
                                 const isCancel =
                                     title.toLowerCase().includes('cancelled') ||
                                     title.toLowerCase().includes('canceled')
@@ -230,6 +218,7 @@ export default function MarketplaceNotificationsPage() {
                     )}
                 </div>
             </main>
+            <MarketplaceFooter />
         </div>
     )
 }

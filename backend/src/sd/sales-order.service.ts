@@ -2128,10 +2128,22 @@ export class SalesOrderService {
             }
             if (
                 dto.allowPartialPayment &&
-                (paymentReceived.lte(0) || paymentReceived.gt(totalAmount))
+                paymentReceived.gt(totalAmount)
             ) {
                 throw new BadRequestException(
-                    'A down payment must be greater than zero and not exceed the order total.',
+                    'A partial POS payment cannot exceed the order total.',
+                )
+            }
+            // A deferred POS checkout may contain only pending payment
+            // evidence. It is still a valid recognized sale, but no cash may
+            // be reported as received until the tender is verified.
+            if (
+                dto.allowPartialPayment &&
+                paymentReceived.lte(0) &&
+                dto.deferCompletion !== true
+            ) {
+                throw new BadRequestException(
+                    'A partial POS payment must record a positive amount unless it is a deferred checkout.',
                 )
             }
             return {

@@ -15,6 +15,13 @@ export type ListParams = {
     type?: string
     purpose?: string
     driverId?: string
+    companyId?: string
+    branchId?: string
+    warehouseId?: string
+    sourceModule?: string
+    sourceDocumentType?: string
+    executionMode?: string
+    carrierId?: string
 }
 
 export type VehicleStatus =
@@ -126,6 +133,14 @@ export type CourierConsignment = {
         destAddress: string
         status: ShipmentStatus
         packageId: string | null
+        companyId?: string | null
+        branchId?: string | null
+        sourceModule?: string | null
+        sourceDocumentType?: string | null
+        sourceDocumentId?: string | null
+        externalOrderRef?: string | null
+        externalPlatformName?: string | null
+        package?: { warehouseId: string } | null
     }
     /** Detail only */
     events?: CourierConsignmentEvent[]
@@ -247,6 +262,13 @@ export type Shipment = {
     volumeM3: number
     materialCode: string | null
     externalOrderId: string | null
+    externalOrderRef?: string | null
+    externalPlatformName?: string | null
+    sourceModule?: string | null
+    sourceDocumentType?: string | null
+    sourceDocumentId?: string | null
+    branchId?: string | null
+    companyId?: string | null
     packageId: string | null
     goodsIssueId: string | null
     description: string | null
@@ -267,6 +289,7 @@ export type Shipment = {
     lines?: ShipmentLine[]
     /** Present on the shipment detail payload when shipped with a courier. */
     courierConsignment?: CourierConsignment | null
+    package?: { warehouseId: string } | null
     createdAt: string
     updatedAt: string
 }

@@ -74,6 +74,7 @@ import { PosSessionService } from './pos/pos-session.service'
 import { PosHoldService } from './pos/pos-hold.service'
 import { PosCustomerService } from './pos/pos-customer.service'
 import { PosVoidService } from './pos/pos-void.service'
+import { PosPaymentCorrectionService } from './pos/pos-payment-correction.service'
 import { PosPaymentMethodService } from './pos/pos-payment-method.service'
 import { PosRefundService } from './pos/pos-refund.service'
 import { PosCollectionService } from './pos/pos-collection.service'
@@ -86,6 +87,8 @@ import { ExtPlatformTransactionController } from './ext-platform-transaction.con
 import { ExtPlatformTransactionService } from './ext-platform-transaction.service'
 import { SdExtPlatformSettlementService } from './sd-ext-platform-settlement.service'
 import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
+import { ExternalPlatformPricingService } from './external-platform-pricing.service'
+import { ExternalPlatformConfigurationService } from './external-platform-configuration.service'
 
 @Module({
     imports: [
@@ -167,6 +170,7 @@ import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
         PosHoldService,
         PosCustomerService,
         PosVoidService,
+        PosPaymentCorrectionService,
         PosPaymentMethodService,
         PosRefundService,
         PosEmployeeService,
@@ -178,6 +182,8 @@ import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
         ExtPlatformTransactionService,
         SdExtPlatformSettlementService,
         SdSaleTaxResolutionService,
+        ExternalPlatformPricingService,
+        ExternalPlatformConfigurationService,
     ],
     exports: [
         SalesOrderService,

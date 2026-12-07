@@ -142,15 +142,34 @@ the money. At close the counted cash is compared with the expected cash
 `resume` returns it to the terminal, `discard` drops it. A held sale is a
 snapshot owned by SD, not a sales order.
 
-## 7. Not yet built (next phases)
+## 7. Authorized payment correction
 
-- **FICO ledger posting of the sale.** The `PosSaleCompleted` event is emitted
-  and carries the tenders, but no journal is created yet: FICO needs the
-  clearing accounts (e-wallet, bank), the sales discount account and the tax
-  output mapping before a balanced entry can be posted. The plan is a FICO
-  listener that builds a DRAFT journal entry (cash / clearing / receivable
-  debit, sales revenue and tax output credit) and refuses to post when the
-  accounts are not configured.
+A completed POS sale with a posted revenue journal may have its payment record
+corrected through `POST /api/v1/sd/pos/orders/:id/payment-correction`. The
+preview endpoint (`/payment-correction/preview`) shows the before/after payment
+state, replacement tenders and the balanced adjustment journal lines before
+anything posts.
+
+Scope: Paid → Unpaid / Partially Paid, Partially Paid → Unpaid, incorrect
+payment method, incorrect amount and incorrect split-tender allocation. An
+Unpaid → Paid correction requires actual captured tender evidence; changing the
+status alone is rejected. Every correction needs a reason, an identified
+customer when AR is created, POS update permission and administrator approval.
+
+The original tenders become `Corrected` history rows and the posted revenue
+journal is never edited or deleted. A new `POS_PAYMENT_CORRECTION` journal
+reclassifies cash/clearing against AR; revenue, tax, inventory and COGS are
+absent. AR open items are synchronized in the same transaction. Replacement
+tenders keep the original shift and paid-at date so cash register and monthly
+collection reports reflect the correction. Identical idempotency keys replay the
+posted result; no-op corrections are rejected. This is an accounting
+correction, not a customer refund (`PosRefundService` owns refunds).
+
+## 8. Not yet built (next phases)
+
+- **FICO account-mapping coverage.** The central journal engine posts POS
+  revenue; sales whose `PosSaleCompleted` event is in `DEAD_LETTER` need their
+  clearing, discount or tax-output accounts configured before a retry.
 - **Item-level discounts and discount authorization.** Today only a
   transaction-level discount exists; there is no supervisor approval flow.
 - **Refunds, exchanges and receipts reprint** as a POS flow: the SD return

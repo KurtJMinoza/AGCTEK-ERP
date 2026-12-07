@@ -54,6 +54,7 @@ function setup() {
             operation(prisma),
         ),
         wmPackage: {
+            findFirst: jest.fn().mockResolvedValue(null),
             findUnique: jest.fn().mockResolvedValue({
                 id: 'pkg-1',
                 packageNumber: 'PKG-000010',
@@ -175,6 +176,23 @@ describe('PackingService scanner-first scanning', () => {
         expect(result.remaining).toBe(0)
         expect(result.allScanned).toBe(true)
         expect(result.line?.status).toBe('COMPLETE')
+    })
+
+    it('2b. Batch-managed material with an unbatched package item can be packed', async () => {
+        const { service, items } = setup()
+        items[0].material = {
+            ...(items[0].material as Record<string, unknown>),
+            batchManaged: true,
+        }
+
+        const result = await service.scanItem(
+            'pkg-1',
+            { materialCode: 'MAT-000008', quantity: 1 },
+            user,
+        )
+
+        expect(result.line?.scannedQuantity).toBe(1)
+        expect(items[0].batchId).toBeNull()
     })
 
     it('3. Over-scanning is blocked', async () => {

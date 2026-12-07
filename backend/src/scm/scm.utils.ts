@@ -16,6 +16,13 @@ export type ListQuery = {
     status?: string
     search?: string
     movementType?: string
+    companyId?: string
+    branchId?: string
+    warehouseId?: string
+    sourceModule?: string
+    sourceDocumentType?: string
+    executionMode?: string
+    carrierId?: string
 }
 
 export function parsePagination(query: ListQuery): {

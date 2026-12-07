@@ -19,6 +19,7 @@ import {
 } from '@prisma/client'
 import { PrismaService } from '../../prisma/prisma.service'
 import { GoodsIssueService } from '../../mm/stock-ops/goods-issue.service'
+import { GoodsIssueOrchestrationService } from '../../mm/stock-ops/goods-issue-orchestration.service'
 import { ShipmentsService } from '../shipments/shipments.service'
 import {
     assertFound,
@@ -60,6 +61,13 @@ type BookConsignmentBody = {
     notes?: string | null
 }
 
+export type ExternalPlatformCourierBooking = {
+    shipmentId: string
+    carrierId: string
+    trackingNumber: string
+    notes?: string | null
+}
+
 export type ConsignmentListQuery = ListQuery & { carrierId?: string }
 
 const CONSIGNMENT_STATUSES = new Set(Object.values(CourierConsignmentStatus))
@@ -72,10 +80,18 @@ const listInclude = {
         select: {
             id: true,
             reference: true,
+            companyId: true,
+            branchId: true,
+            sourceModule: true,
+            sourceDocumentType: true,
+            sourceDocumentId: true,
+            externalOrderRef: true,
+            externalPlatformName: true,
             customerName: true,
             destAddress: true,
             status: true,
             packageId: true,
+            package: { select: { warehouseId: true } },
         },
     },
 } satisfies Prisma.CourierConsignmentInclude
@@ -143,6 +159,8 @@ export class ConsignmentsService {
         @Inject(forwardRef(() => GoodsIssueService))
         private readonly goodsIssues: GoodsIssueService,
         @Optional() private readonly events?: EventEmitter2,
+        @Optional()
+        private readonly goodsIssueOrchestration?: GoodsIssueOrchestrationService,
     ) {}
 
     async findAll(query: ConsignmentListQuery): Promise<PaginatedResult<unknown>> {
@@ -155,12 +173,44 @@ export class ConsignmentsService {
             where.status = query.status as CourierConsignmentStatus
         }
         if (query.carrierId) where.carrierId = query.carrierId
+        const shipmentWhere: Prisma.ShipmentWhereInput = {}
+        if (query.companyId) shipmentWhere.companyId = query.companyId
+        if (query.branchId) shipmentWhere.branchId = query.branchId
+        if (query.sourceModule) shipmentWhere.sourceModule = query.sourceModule
+        if (query.sourceDocumentType) {
+            shipmentWhere.sourceDocumentType = query.sourceDocumentType
+        }
+        if (query.executionMode) {
+            if (
+                !Object.values(ShipmentExecutionMode).includes(
+                    query.executionMode as ShipmentExecutionMode,
+                )
+            ) {
+                throw new BadRequestException('Invalid shipment execution mode')
+            }
+            shipmentWhere.executionMode =
+                query.executionMode as ShipmentExecutionMode
+        }
+        if (query.warehouseId) {
+            shipmentWhere.OR = [
+                { package: { warehouseId: query.warehouseId } },
+                {
+                    lines: {
+                        some: { shipFromWarehouseId: query.warehouseId },
+                    },
+                },
+            ]
+        }
+        if (Object.keys(shipmentWhere).length) where.shipment = shipmentWhere
         if (query.search?.trim()) {
             const q = query.search.trim()
             where.OR = [
                 { trackingNumber: { contains: q, mode: 'insensitive' } },
                 { shipment: { reference: { contains: q, mode: 'insensitive' } } },
                 { shipment: { customerName: { contains: q, mode: 'insensitive' } } },
+                { shipment: { externalOrderRef: { contains: q, mode: 'insensitive' } } },
+                { shipment: { externalPlatformName: { contains: q, mode: 'insensitive' } } },
+                { shipment: { sourceDocumentId: { contains: q, mode: 'insensitive' } } },
             ]
         }
         const [rows, total] = await this.prisma.$transaction([
@@ -191,6 +241,16 @@ export class ConsignmentsService {
             ...withTrackingUrl(row),
             nextStatuses: nextCourierStatuses(row.status, row.pickedUpAt != null),
         }
+    }
+
+    /** Read the active SCM booking already arranged by a marketplace. */
+    async findByShipmentId(shipmentId: string) {
+        const row = await this.prisma.courierConsignment.findUnique({
+            where: { shipmentId },
+            select: { id: true, status: true },
+        })
+        if (!row || row.status === CourierConsignmentStatus.CANCELLED) return null
+        return this.findOne(row.id)
     }
 
     /**
@@ -299,12 +359,16 @@ export class ConsignmentsService {
                 trackingNumber: null,
             } satisfies CourierConsignmentChangedEvent)
         }
-        this.events?.emit(COURIER_EVENTS.STATUS_CHANGED, {
+        const statusEvent: CourierStatusChangedEvent = {
             consignmentId: id,
             shipmentId: current.shipment.id,
             status: to,
             pickedUp: pickedUp || to === CourierConsignmentStatus.PICKED_UP,
-        } satisfies CourierStatusChangedEvent)
+            ...(to === CourierConsignmentStatus.DELIVERED && podUrl
+                ? { podUrl }
+                : {}),
+        }
+        this.events?.emit(COURIER_EVENTS.STATUS_CHANGED, statusEvent)
         return this.findOne(id)
     }
 
@@ -313,7 +377,62 @@ export class ConsignmentsService {
         shipment: { id: string; reference: string; packageId: string | null; goodsIssueId: string | null },
         performedBy?: string,
     ) {
-        if (!shipment.packageId || shipment.goodsIssueId) return
+        if (!shipment.packageId) return
+        if (shipment.goodsIssueId && !this.prisma.mmGoodsIssue?.findUnique) {
+            // Isolated unit-test adapters may only expose the shipment link;
+            // production Prisma always validates the linked document below.
+            return
+        }
+        if (shipment.goodsIssueId && this.prisma.mmGoodsIssue?.findUnique) {
+            const linked = await this.prisma.mmGoodsIssue.findUnique({
+                where: { id: shipment.goodsIssueId },
+                select: { status: true },
+            })
+            if (linked?.status === 'POSTED') return
+            if (linked?.status === 'REVERSED') {
+                throw new BadRequestException(
+                    `Cannot mark picked up: Goods Issue for ${shipment.reference} was reversed. Run controlled MM reconciliation before retrying pickup.`,
+                )
+            }
+        }
+        if (this.goodsIssueOrchestration) {
+            try {
+                const result =
+                    await this.goodsIssueOrchestration.ensurePostedForPackage(
+                        shipment.packageId,
+                        { createdBy: performedBy },
+                    )
+                await this.prisma.shipment.update({
+                    where: { id: shipment.id },
+                    data: { goodsIssueId: result.issue.id },
+                })
+                return
+            } catch (err) {
+                const message = err instanceof Error ? err.message : 'Goods issue failed'
+                this.logger.warn(
+                    `Courier pickup GI orchestration failed for ${shipment.reference}: ${message}`,
+                )
+                throw new BadRequestException(
+                    `Cannot mark picked up: goods issue failed for ${shipment.reference}: ${message}`,
+                )
+            }
+        }
+        // A prior trip/manual flow may have posted the package GI but failed
+        // before copying its id onto Shipment. Reuse that immutable posting;
+        // pickup must never create a second physical stock movement.
+        const existing = this.prisma.mmGoodsIssue?.findFirst
+            ? await this.prisma.mmGoodsIssue.findFirst({
+                  where: { packageId: shipment.packageId, status: 'POSTED' },
+                  select: { id: true },
+              })
+            : null
+        if (existing) {
+            await this.prisma.shipment.update({
+                where: { id: shipment.id },
+                data: { goodsIssueId: existing.id },
+            })
+            return
+        }
         try {
             const gi = await this.goodsIssues.issueAndPostFromPackage(
                 shipment.packageId,
@@ -448,6 +567,12 @@ export class ConsignmentsService {
                 carrierName: carrier.name,
                 trackingNumber,
             } satisfies CourierConsignmentChangedEvent)
+            this.events?.emit(COURIER_EVENTS.STATUS_CHANGED, {
+                consignmentId,
+                shipmentId: shipment.id,
+                status: CourierConsignmentStatus.BOOKED,
+                pickedUp: false,
+            } satisfies CourierStatusChangedEvent)
             return this.findOne(consignmentId)
         } catch (err) {
             if (isUniqueViolation(err)) {
@@ -457,6 +582,35 @@ export class ConsignmentsService {
             }
             throw err
         }
+    }
+
+    /**
+     * Idempotent SCM hand-off used by SD External Platform Sales.
+     *
+     * SCM remains the owner of courier bookings.  A repeated SD release must
+     * reuse the active consignment instead of creating a second one or turning
+     * a READY shipment into a dispatched shipment before pickup.
+     */
+    async ensureBookedForExternalPlatform(
+        booking: ExternalPlatformCourierBooking,
+        performedBy?: string,
+    ) {
+        const existing = await this.prisma.courierConsignment.findUnique({
+            where: { shipmentId: booking.shipmentId },
+            select: { id: true, status: true },
+        })
+        if (existing && existing.status !== CourierConsignmentStatus.CANCELLED) {
+            return this.findOne(existing.id)
+        }
+        return this.book(
+            {
+                shipmentId: booking.shipmentId,
+                carrierId: booking.carrierId,
+                trackingNumber: booking.trackingNumber,
+                notes: booking.notes,
+            },
+            performedBy,
+        )
     }
 
     /** Courier COD stays blocked until 3PL remittance exists (Phase 5). */

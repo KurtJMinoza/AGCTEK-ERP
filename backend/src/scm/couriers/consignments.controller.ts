@@ -34,7 +34,7 @@ export class ConsignmentsController {
 
     /** Manual courier status: PICKED_UP posts goods issue; DELIVERED delivers the SD order. */
     @Patch(':id/status')
-    @RequirePermission('scm.consignments', 'update')
+    @RequirePermission(['scm.consignments', 'sd.ext-platform-sales'], 'update')
     updateStatus(
         @Param('id') id: string,
         @Body() body: Record<string, unknown>,

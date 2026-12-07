@@ -41,6 +41,24 @@ export type PosTender = {
     paidAt: Date | null
 }
 
+/**
+ * A tender contributes to cash/bank settlement only after it is both marked
+ * paid and verified.  Pending e-wallet/bank tenders and salary deductions are
+ * retained as payment evidence, but remain an outstanding customer balance
+ * until a later authorized verification/collection event.
+ */
+export function isValidCapturedTender(tender: {
+    status?: string
+    verificationStatus?: string
+}): boolean {
+    const status = (tender.status ?? '').trim().toUpperCase()
+    const verification = (tender.verificationStatus ?? '').trim().toUpperCase()
+    return (
+        ['PAID', 'AUTHORIZED', 'COMPLETED', 'SETTLED'].includes(status) &&
+        (!verification || verification === 'VERIFIED')
+    )
+}
+
 const round2 = (value: number) =>
     Math.round((value + Number.EPSILON) * 100) / 100
 
@@ -222,14 +240,18 @@ export function resolvePosOrderPaymentStatus(
         method?: string
         paymentMethod?: string
         status: string
+        verificationStatus?: string
     }>,
 ): string {
-    if (!tenders.length) return POS_TENDER_SETTLEMENT_STATUS.PENDING_VERIFICATION
-    if (tenders.every((t) => t.status === POS_TENDER_SETTLEMENT_STATUS.PAID)) {
+    const activeTenders = tenders.filter(
+        (t) => !['Cancelled', 'Refunded', 'Corrected'].includes(t.status),
+    )
+    if (!activeTenders.length) return POS_TENDER_SETTLEMENT_STATUS.PENDING_VERIFICATION
+    if (activeTenders.every((t) => isValidCapturedTender(t))) {
         return POS_TENDER_SETTLEMENT_STATUS.PAID
     }
     if (
-        tenders.some(
+        activeTenders.some(
             (t) =>
                 tenderMethod(t) === 'SALARY_LOAN' &&
                 t.status === POS_TENDER_SETTLEMENT_STATUS.UNPAID,
@@ -238,7 +260,7 @@ export function resolvePosOrderPaymentStatus(
         return POS_TENDER_SETTLEMENT_STATUS.UNPAID
     }
     if (
-        tenders.some((t) => t.status !== POS_TENDER_SETTLEMENT_STATUS.PAID)
+        activeTenders.some((t) => t.status !== POS_TENDER_SETTLEMENT_STATUS.PAID)
     ) {
         return POS_TENDER_SETTLEMENT_STATUS.PENDING_VERIFICATION
     }

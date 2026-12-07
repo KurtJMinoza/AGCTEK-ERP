@@ -136,6 +136,7 @@ const ArCollectionDialog = ({
     )
     const collectionTotal = Number(totalAmount) || 0
     const unallocated = Math.max(0, collectionTotal - allocatedTotal)
+    const allocationExceedsCollection = allocatedTotal > collectionTotal
 
     const setAllocationAmount = (openItemId: string, amount: string) => {
         setAllocations((prev) =>
@@ -185,7 +186,7 @@ const ArCollectionDialog = ({
             setError('Enter a positive collection amount.')
             return
         }
-        if (allocatedTotal - collectionTotal > 0.0001) {
+        if (allocationExceedsCollection) {
             setError('Allocated amount cannot exceed the collection amount.')
             return
         }
@@ -500,13 +501,18 @@ const ArCollectionDialog = ({
                         </span>
                     </div>
                 </div>
+                {allocationExceedsCollection && (
+                    <p role="alert" className="mt-2 text-xs font-medium text-red-600">
+                        Allocated total exceeds the collection by {formatMoney(currencyCode, String(allocatedTotal - collectionTotal))}. Reduce invoice allocations before posting.
+                    </p>
+                )}
             </div>
 
             <div className="mt-6 flex justify-end gap-2">
                 <Button size="sm" variant="plain" disabled={loading} onClick={onClose}>
                     Cancel
                 </Button>
-                <Button size="sm" variant="solid" loading={loading} onClick={submit}>
+                <Button size="sm" variant="solid" loading={loading} disabled={loading || allocationExceedsCollection} onClick={submit}>
                     Post collection
                 </Button>
             </div>

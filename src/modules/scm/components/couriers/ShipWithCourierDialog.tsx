@@ -70,6 +70,7 @@ export default function ShipWithCourierDialog({ shipment, onClose, onBooked }: P
                 notes: notes.trim() || undefined,
             })
             onBooked()
+            window.dispatchEvent(new Event('erp:fulfillment-changed'))
             onClose()
         } catch (err) {
             setError(getApiErrorMessage(err, 'Failed to book courier'))

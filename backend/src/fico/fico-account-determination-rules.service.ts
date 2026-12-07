@@ -42,6 +42,7 @@ import {
 } from './fico-transaction-key.catalog'
 import { FICO_ACCOUNTING_ERROR_CODES } from './fico-accounting-event.constants'
 import {
+    ficoAccountingCategoryForLine,
     ficoAssertAccountTypeForCategory,
     ficoCatalogEntryForKey,
     FICO_ACCOUNTING_CATEGORY_GL_TYPES,
@@ -1493,7 +1494,7 @@ export class FicoAccountDeterminationRulesService {
                 if (keyEntry) {
                     try {
                         ficoAssertAccountTypeForCategory(
-                            keyEntry.accountingCategory,
+                            ficoAccountingCategoryForLine(keyEntry, line.side),
                             account.accountType,
                             account.accountCode,
                         )

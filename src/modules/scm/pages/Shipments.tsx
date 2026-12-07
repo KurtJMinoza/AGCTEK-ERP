@@ -44,6 +44,13 @@ const movementFilterOptions: Option[] = [
     { value: 'PICKUP', label: 'Pickup' },
 ]
 
+const sourceFilterOptions: Option[] = [
+    { value: '', label: 'All sources' },
+    { value: 'SD:EXT_PLATFORM_SALE', label: 'External Platform' },
+    { value: 'SD:SALES_ORDER', label: 'SD Sales Order' },
+    { value: 'MM:WAREHOUSE_TRANSFER', label: 'Warehouse Transfer' },
+]
+
 export default function ShipmentsPage() {
     const { data, total, page, pageSize, loading, error, params, setParams, reload } =
         useShipments()
@@ -111,6 +118,15 @@ export default function ShipmentsPage() {
                         : '—'),
             },
             {
+                header: 'Source',
+                cell: ({ row }) =>
+                    row.original.externalPlatformName ||
+                    row.original.externalOrderRef ||
+                    (row.original.sourceModule
+                        ? `${row.original.sourceModule}${row.original.sourceDocumentType ? ` · ${row.original.sourceDocumentType}` : ''}`
+                        : '—'),
+            },
+            {
                 header: 'Quantity',
                 cell: ({ row }) =>
                     (row.original.quantity ?? 0).toLocaleString(),
@@ -122,6 +138,23 @@ export default function ShipmentsPage() {
                         {formatStatusLabel(row.original.status)}
                     </StatusBadge>
                 ),
+            },
+            {
+                header: 'Transportation',
+                cell: ({ row }) => {
+                    const consignment = row.original.courierConsignment
+                    return (
+                        <StatusBadge
+                            tone={statusTone(
+                                consignment?.status ?? row.original.status,
+                            )}
+                        >
+                            {formatStatusLabel(
+                                consignment?.status ?? row.original.status,
+                            )}
+                        </StatusBadge>
+                    )
+                },
             },
             {
                 header: 'Updated',
@@ -201,8 +234,8 @@ export default function ShipmentsPage() {
                         value={
                             statusOptions.find(
                                 (option) =>
-                                    option.value === (params.status ?? 'READY'),
-                            ) ?? statusOptions[1]
+                                    option.value === (params.status ?? ''),
+                            ) ?? statusOptions[0]
                         }
                         onChange={(option) =>
                             setParams((current) => ({
@@ -233,6 +266,26 @@ export default function ShipmentsPage() {
                                     undefined,
                             }))
                         }
+                    />
+                    <Select
+                        className="md:w-56"
+                        options={sourceFilterOptions}
+                        value={
+                            sourceFilterOptions.find((option) =>
+                                option.value ===
+                                    `${params.sourceModule ?? ''}:${params.sourceDocumentType ?? ''}`,
+                            ) ?? sourceFilterOptions[0]
+                        }
+                        onChange={(option) => {
+                            const value = (option as Option | null)?.value || ''
+                            const [sourceModule, sourceDocumentType] = value.split(':')
+                            setParams((current) => ({
+                                ...current,
+                                page: 1,
+                                sourceModule: sourceModule || undefined,
+                                sourceDocumentType: sourceDocumentType || undefined,
+                            }))
+                        }}
                     />
                 </div>
             </AdaptiveCard>

@@ -22,6 +22,7 @@ import {
     FicoArPaymentQueryDto,
     ReverseFicoArDocumentDto,
 } from './dto/fico-accounts-receivable.dto'
+import { ReverseJournalEntryDto } from './dto/fico.dto'
 import {
     listArAdjustmentReasons,
     resolveArAdjustmentReason,
@@ -40,6 +41,7 @@ import {
     companyDefaultForSdRole,
     loadCompanyGlDefaults,
 } from './fico-company-gl-defaults'
+import type { FinancialPostingLineInput } from './fico-financial-posting.types'
 
 type Actor = AuthRequestUser | undefined
 const MONEY_TOLERANCE = new Decimal('0.01')
@@ -92,6 +94,35 @@ type JournalResult = {
     duplicate: boolean
     journalEntryId?: string
     documentNumber?: string
+}
+
+type MarketplaceSettlementCollectionInput = {
+    companyId: string
+    customerId: string
+    settlementId: string
+    paymentDate: Date
+    postingDate: Date
+    currencyCode: string
+    totalAmount: Decimal | number | string
+    treasuryAccountId?: string | null
+    paymentReference?: string | null
+    remarks?: string | null
+    idempotencyKey: string
+    allocations: Array<{ openItemId: string; amount: Decimal | number | string }>
+    lines: FinancialPostingLineInput[]
+    userId?: string | null
+    metadata?: Record<string, unknown>
+    attachment?: {
+        fileName: string
+        contentBase64: string
+        documentType?: string
+        mimeType?: string
+    }
+    afterPersist?: (
+        tx: Prisma.TransactionClient,
+        journal: { id: string; documentNumber: string | null; postedAt: Date | null },
+        payment: { id: string },
+    ) => Promise<void>
 }
 
 @Injectable()
@@ -625,11 +656,13 @@ export class FicoAccountsReceivableService {
         payload: MmAccountingDispatchPayload,
     ): Promise<JournalResult> {
         if (payload.eventType === 'PosSaleCompleted') {
-            const outstanding = money(
-                (payload as MmAccountingDispatchPayload & { outstandingBalance?: string })
-                    .outstandingBalance ?? 0,
-            )
-            if (!outstanding.gt(0)) {
+            const salePayload = payload as MmAccountingDispatchPayload & {
+                outstandingBalance?: string
+                advanceAppliedAmount?: string
+            }
+            const outstanding = money(salePayload.outstandingBalance ?? 0)
+            const advanceApplied = money(salePayload.advanceAppliedAmount ?? 0)
+            if (!outstanding.gt(0) && !advanceApplied.gt(0)) {
                 return this.journal.createFromAccountingEvent(payload)
             }
             return this.postPosSaleWithReceivable(payload)
@@ -661,6 +694,18 @@ export class FicoAccountsReceivableService {
         const where: Record<string, unknown> = {
             companyId: query.companyId,
             ...(query.customerId ? { customerId: query.customerId } : {}),
+            ...(query.branchId || query.salesSourceId
+                ? {
+                      document: {
+                          sourceExtPlatformTransaction: {
+                              ...(query.branchId ? { branchId: query.branchId } : {}),
+                              ...(query.salesSourceId
+                                  ? { salesSourceId: query.salesSourceId }
+                                  : {}),
+                          },
+                      },
+                  }
+                : {}),
             status: query.status ? query.status : { in: [...OPEN_STATUSES] },
             openAmount: { gt: MONEY_TOLERANCE },
         }
@@ -682,6 +727,26 @@ export class FicoAccountsReceivableService {
                     document: {
                         OR: [
                             { referenceNumber: { contains: term, mode: 'insensitive' } },
+                            {
+                                sourceExtPlatformTransaction: {
+                                    OR: [
+                                        {
+                                            externalOrderRef: {
+                                                contains: term,
+                                                mode: 'insensitive',
+                                            },
+                                        },
+                                        {
+                                            salesSource: {
+                                                OR: [
+                                                    { code: { contains: term, mode: 'insensitive' } },
+                                                    { name: { contains: term, mode: 'insensitive' } },
+                                                ],
+                                            },
+                                        },
+                                    ],
+                                },
+                            },
                             {
                                 sourceSalesInvoice: {
                                     invoiceNumber: {
@@ -726,6 +791,15 @@ export class FicoAccountsReceivableService {
                         sourceSalesInvoice: {
                             select: { id: true, invoiceNumber: true },
                         },
+                        sourceExtPlatformTransaction: {
+                            select: {
+                                id: true,
+                                transactionNumber: true,
+                                externalOrderRef: true,
+                                salesSource: { select: { id: true, code: true, name: true } },
+                                branch: { select: { id: true, code: true, name: true } },
+                            },
+                        },
                         journalEntry: {
                             select: { id: true, documentNumber: true },
                         },
@@ -744,10 +818,54 @@ export class FicoAccountsReceivableService {
             return {
                 ...item,
                 originalAmount: money(item.originalAmount).toString(),
+                settledAmount: money(item.settledAmount).toString(),
                 openAmount: money(item.openAmount).toString(),
+                marketplace: item.document.sourceExtPlatformTransaction
+                    ? {
+                          transactionId: item.document.sourceExtPlatformTransaction.id,
+                          transactionNumber:
+                              item.document.sourceExtPlatformTransaction.transactionNumber,
+                          externalOrderRef:
+                              item.document.sourceExtPlatformTransaction.externalOrderRef,
+                          platform: item.document.sourceExtPlatformTransaction.salesSource,
+                          branch: item.document.sourceExtPlatformTransaction.branch,
+                      }
+                    : null,
                 ...aging,
             }
         })
+    }
+
+    /**
+     * Read-only balance of customer advances available for automatic POS
+     * application. The AR open item remains the authority; SD only uses this
+     * value to price the checkout before the sale event is posted.
+     */
+    async getAvailableCustomerAdvance(
+        companyId: string,
+        customerId: string,
+        currencyCode = 'PHP',
+    ): Promise<number> {
+        const items = await this.prisma.ficoArOpenItem.findMany({
+            where: {
+                companyId,
+                customerId,
+                direction: 'CREDIT',
+                itemType: 'ADVANCE',
+                currencyCode: currencyCode.trim().toUpperCase(),
+                status: { in: ['OPEN', 'PARTIALLY_CLEARED'] },
+                openAmount: { gt: MONEY_TOLERANCE },
+            },
+            select: { openAmount: true },
+        })
+        return Number(
+            items
+                .reduce(
+                    (total, item) => total.plus(money(item.openAmount)),
+                    new Decimal(0),
+                )
+                .toDecimalPlaces(2),
+        )
     }
 
     async listDocuments(query: FicoArDocumentQueryDto, user: Actor) {
@@ -755,6 +873,16 @@ export class FicoAccountsReceivableService {
         const where: Record<string, unknown> = {
             companyId: query.companyId,
             ...(query.customerId ? { customerId: query.customerId } : {}),
+            ...(query.branchId || query.salesSourceId
+                ? {
+                      sourceExtPlatformTransaction: {
+                          ...(query.branchId ? { branchId: query.branchId } : {}),
+                          ...(query.salesSourceId
+                              ? { salesSourceId: query.salesSourceId }
+                              : {}),
+                      },
+                  }
+                : {}),
             ...(query.status ? { status: query.status } : {}),
             ...(query.documentType ? { documentType: query.documentType } : {}),
         }
@@ -775,6 +903,26 @@ export class FicoAccountsReceivableService {
                         ],
                     },
                 },
+                {
+                    sourceExtPlatformTransaction: {
+                        OR: [
+                            {
+                                externalOrderRef: {
+                                    contains: term,
+                                    mode: 'insensitive',
+                                },
+                            },
+                            {
+                                salesSource: {
+                                    OR: [
+                                        { code: { contains: term, mode: 'insensitive' } },
+                                        { name: { contains: term, mode: 'insensitive' } },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                },
             ]
         }
         const rows = await this.prisma.ficoArDocument.findMany({
@@ -791,6 +939,16 @@ export class FicoAccountsReceivableService {
                 sourceSalesInvoice: {
                     select: { id: true, invoiceNumber: true, status: true },
                 },
+                sourceExtPlatformTransaction: {
+                    select: {
+                        id: true,
+                        transactionNumber: true,
+                        externalOrderRef: true,
+                        externalPlatformName: true,
+                        salesSource: { select: { id: true, code: true, name: true } },
+                        branch: { select: { id: true, code: true, name: true } },
+                    },
+                },
                 journalEntry: {
                     select: { id: true, documentNumber: true, status: true },
                 },
@@ -805,6 +963,7 @@ export class FicoAccountsReceivableService {
                         id: true,
                         openAmount: true,
                         originalAmount: true,
+                        settledAmount: true,
                         status: true,
                         dueDate: true,
                     },
@@ -829,6 +988,7 @@ export class FicoAccountsReceivableService {
                       ...row.openItem,
                       openAmount: money(row.openItem.openAmount).toString(),
                       originalAmount: money(row.openItem.originalAmount).toString(),
+                      settledAmount: money(row.openItem.settledAmount).toString(),
                   }
                 : null,
             _count: undefined,
@@ -859,6 +1019,12 @@ export class FicoAccountsReceivableService {
                         salesOrderId: true,
                         issuedAt: true,
                         paidAt: true,
+                    },
+                },
+                sourceExtPlatformTransaction: {
+                    include: {
+                        salesSource: { select: { id: true, code: true, name: true } },
+                        branch: { select: { id: true, code: true, name: true } },
                     },
                 },
                 journalEntry: {
@@ -917,6 +1083,14 @@ export class FicoAccountsReceivableService {
                         referenceNumber: true,
                         journalEntryId: true,
                         postingDate: true,
+                        sourceExtPlatformTransaction: {
+                            select: {
+                                transactionNumber: true,
+                                externalOrderRef: true,
+                                salesSource: { select: { code: true, name: true } },
+                                branch: { select: { id: true, code: true, name: true } },
+                            },
+                        },
                     },
                 },
             },
@@ -956,7 +1130,23 @@ export class FicoAccountsReceivableService {
                 buckets.over90 = buckets.over90.plus(amount)
             }
 
-            return { ...item, ...aging, signedOpenAmount, dueAnchor: anchor }
+            return {
+                ...item,
+                settledAmount: money(item.settledAmount),
+                ...aging,
+                signedOpenAmount,
+                dueAnchor: anchor,
+                marketplace: item.document.sourceExtPlatformTransaction
+                    ? {
+                          transactionNumber:
+                              item.document.sourceExtPlatformTransaction.transactionNumber,
+                          externalOrderRef:
+                              item.document.sourceExtPlatformTransaction.externalOrderRef,
+                          platform: item.document.sourceExtPlatformTransaction.salesSource,
+                          branch: item.document.sourceExtPlatformTransaction.branch,
+                      }
+                    : null,
+            }
         })
         const totalReceivable = rows
             .filter((item) => item.direction === 'DEBIT')
@@ -1222,20 +1412,29 @@ export class FicoAccountsReceivableService {
         }
 
         const settings = await this.loadCompanyAccounts(input.companyId)
-        const arLine = journal.lines.find((line) =>
-            money(line.debitAmount).gt(MONEY_TOLERANCE),
+        const resolvedReceivableAccountId = await this.resolveRuleAccount(
+            input.companyId,
+            day(journal.postingDate),
+            (journal.currencyCode || 'PHP').toUpperCase(),
+            'ACCOUNTS_RECEIVABLE',
+            'DEBIT',
+            settings.defaultReceivableAccountId,
         )
-        const receivableAccountId =
-            arLine?.glAccountId ??
-            settings.defaultReceivableAccountId ??
-            (await this.resolveRuleAccount(
-                input.companyId,
-                day(journal.postingDate),
-                (journal.currencyCode || 'PHP').toUpperCase(),
-                'ACCOUNTS_RECEIVABLE',
-                'DEBIT',
-                settings.defaultReceivableAccountId,
-            ))
+        // A partial POS sale has multiple debit lines (for example cash and
+        // AR). Never attach the first debit line as the AR reconciliation
+        // account; identify the actual receivable line from the same account
+        // determination used by the posting engine.
+        const arLine = journal.lines.find(
+            (line) =>
+                line.glAccountId === resolvedReceivableAccountId &&
+                money(line.debitAmount).gt(MONEY_TOLERANCE),
+        )
+        const receivableAccountId = arLine?.glAccountId
+        if (!receivableAccountId) {
+            throw new BadRequestException(
+                'POS revenue journal does not contain the determined Accounts Receivable debit line.',
+            )
+        }
         const receivableGl = await this.prisma.ficoGlAccount.findUnique({
             where: { id: receivableAccountId },
             select: { id: true, accountCode: true },
@@ -1339,6 +1538,181 @@ export class FicoAccountsReceivableService {
     }
 
     /**
+     * Synchronizes the authoritative AR open item after an SD POS payment
+     * correction journal posts. This is a subledger reclassification, not a
+     * second revenue posting and not a collection.
+     */
+    async syncPosPaymentCorrectionInTransaction(
+        tx: Prisma.TransactionClient,
+        input: {
+            companyId: string
+            salesOrderId: string
+            correctionId: string
+            journalEntryId: string
+            newOutstanding: string | number
+            currencyCode?: string
+            postingDate: Date
+            dueDate?: Date | null
+            sourcePosReceivableId?: string | null
+            actorId?: string | null
+            receivableAccountId?: string | null
+        },
+    ): Promise<void> {
+        const arTx = tx as ArTx
+        const order = await arTx.ficoArDocument.findUnique({
+            where: { sourceSalesOrderId: input.salesOrderId },
+            include: { openItem: true },
+        })
+        const salesOrder = await tx.sdSalesOrder.findUnique({
+            where: { id: input.salesOrderId },
+            select: {
+                id: true,
+                orderNumber: true,
+                companyId: true,
+                customerId: true,
+                currency: true,
+                dueDate: true,
+            },
+        })
+        if (!salesOrder) {
+            throw new NotFoundException(
+                'Sales order not found for POS payment correction AR sync.',
+            )
+        }
+        if (salesOrder.companyId !== input.companyId) {
+            throw new BadRequestException(
+                'Sales order company does not match the POS payment correction.',
+            )
+        }
+        if (order?.status === 'REVERSED') {
+            throw new BadRequestException(
+                'Cannot synchronize a reversed Accounts Receivable document from a POS payment correction.',
+            )
+        }
+
+        const openAmount = money(input.newOutstanding)
+        if (!order && !openAmount.gt(MONEY_TOLERANCE)) return
+
+        let openItem = order?.openItem ?? null
+        if (openItem) {
+            const previousOriginal = money(openItem.originalAmount)
+            const nextOriginal = Decimal.max(previousOriginal, openAmount)
+            const settledAmount = Decimal.max(
+                nextOriginal.minus(openAmount),
+                new Decimal(0),
+            )
+            const cleared = !openAmount.gt(MONEY_TOLERANCE)
+            await arTx.ficoArOpenItem.update({
+                where: { id: openItem.id },
+                data: {
+                    originalAmount: nextOriginal,
+                    settledAmount,
+                    openAmount,
+                    status: cleared ? 'CLEARED' : settledAmount.gt(0) ? 'PARTIALLY_CLEARED' : 'OPEN',
+                    clearedAt: cleared ? new Date() : null,
+                },
+            })
+        } else if (openAmount.gt(MONEY_TOLERANCE)) {
+            const journal = await tx.ficoJournalEntry.findUnique({
+                where: { id: input.journalEntryId },
+                select: { postingDate: true, documentDate: true, currencyCode: true },
+            })
+            if (!journal) {
+                throw new NotFoundException(
+                    'Payment correction journal not found for AR synchronization.',
+                )
+            }
+            const accountId =
+                input.receivableAccountId ??
+                order?.reconciliationAccountId ??
+                (
+                    await this.resolveRuleAccount(
+                        input.companyId,
+                        day(journal.postingDate),
+                        journal.currencyCode || input.currencyCode || 'PHP',
+                        'ACCOUNTS_RECEIVABLE',
+                        'DEBIT',
+                        null,
+                    )
+                )
+            const account = await tx.ficoGlAccount.findUnique({
+                where: { id: accountId },
+                select: { id: true, accountCode: true },
+            })
+            if (!account) {
+                throw new BadRequestException(
+                    'Receivable G/L account was not found for payment correction.',
+                )
+            }
+            const postingDate = day(input.postingDate)
+            const dueDate = day(
+                input.dueDate ?? salesOrder.dueDate ?? this.addDays(postingDate, 7),
+            )
+            const documentId = order?.id ?? (await arTx.ficoArDocument.create({
+                data: {
+                    companyId: input.companyId,
+                    customerId: salesOrder.customerId,
+                    sourceSalesOrderId: salesOrder.id,
+                    sourcePosReceivableId: input.sourcePosReceivableId ?? null,
+                    journalEntryId: input.journalEntryId,
+                    documentType: 'POS_PAYMENT_CORRECTION',
+                    status: 'POSTED',
+                    referenceNumber: salesOrder.orderNumber,
+                    reasonCode: 'PAYMENT_CORRECTION',
+                    reasonDetail: input.correctionId,
+                    documentDate: day(journal.documentDate ?? postingDate),
+                    postingDate,
+                    baselineDate: postingDate,
+                    dueDate,
+                    currencyCode: (input.currencyCode ?? journal.currencyCode ?? 'PHP').toUpperCase(),
+                    netAmount: openAmount,
+                    taxAmount: new Decimal(0),
+                    grossAmount: openAmount,
+                    receivableAmount: openAmount,
+                    reconciliationAccountId: account.id,
+                    reconciliationAccountCode: account.accountCode,
+                    createdBy: input.actorId ?? null,
+                },
+            })).id
+            openItem = await arTx.ficoArOpenItem.create({
+                data: {
+                    companyId: input.companyId,
+                    customerId: salesOrder.customerId,
+                    documentId,
+                    reconciliationAccountId: account.id,
+                    itemType: 'POS_PAYMENT_CORRECTION',
+                    direction: 'DEBIT',
+                    originalAmount: openAmount,
+                    settledAmount: new Decimal(0),
+                    openAmount,
+                    currencyCode: (input.currencyCode ?? journal.currencyCode ?? 'PHP').toUpperCase(),
+                    baselineDate: postingDate,
+                    dueDate,
+                    status: 'OPEN',
+                },
+            })
+        }
+
+        await arTx.ficoAccountingAuditLog.create({
+            data: {
+                companyId: input.companyId,
+                actorId: input.actorId ?? null,
+                action: 'AR_POS_PAYMENT_CORRECTION_SYNC',
+                entityType: 'FicoArDocument',
+                entityId: order?.id ?? null,
+                reason: 'Authorized POS payment correction',
+                newValues: {
+                    salesOrderId: input.salesOrderId,
+                    correctionId: input.correctionId,
+                    journalEntryId: input.journalEntryId,
+                    openAmount: openAmount.toString(),
+                    openItemId: openItem?.id ?? null,
+                },
+            },
+        })
+    }
+
+    /**
      * After ExtPlatformSaleApproved revenue journal posts: create marketplace AR
      * open item (subledger only — revenue journal already debited AR control).
      */
@@ -1383,6 +1757,13 @@ export class FicoAccountsReceivableService {
                         counterpartyCustomerId: true,
                     },
                 },
+                shop: {
+                    select: {
+                        id: true,
+                        companyId: true,
+                        marketplaceCustomerId: true,
+                    },
+                },
                 lines: { select: { taxAmount: true } },
             },
         })
@@ -1396,6 +1777,13 @@ export class FicoAccountsReceivableService {
         }
 
         const customerId = await this.resolveMarketplaceCustomerId(tx)
+        const customerCompanyAccount = await this.prisma.ficoCustomerCompanyAccount.findUnique({
+            where: { customerId_companyId: { customerId, companyId: input.companyId } },
+            select: { id: true, reconciliationAccountId: true, paymentTermsId: true, paymentTerms: { select: { dueDays: true } }, postingBlocked: true, status: true },
+        })
+        if (!customerCompanyAccount || customerCompanyAccount.status !== 'ACTIVE' || customerCompanyAccount.postingBlocked || !customerCompanyAccount.reconciliationAccountId) {
+            throw new BadRequestException('Marketplace counterparty needs an active, posting-enabled FICO customer company account with a reconciliation account. Configure the customer company account before retrying.')
+        }
         const journal = await this.prisma.ficoJournalEntry.findUnique({
             where: { id: input.journalEntryId },
             select: {
@@ -1457,6 +1845,11 @@ export class FicoAccountsReceivableService {
         if (!receivableGl) {
             throw new BadRequestException('Receivable G/L account was not found.')
         }
+        if (customerCompanyAccount.reconciliationAccountId !== receivableGl.id) {
+            throw new BadRequestException(
+                `Marketplace customer reconciliation account (${customerCompanyAccount.reconciliationAccountId}) does not match the already-posted revenue journal receivable account (${receivableGl.id}). Correct the customer company account or post an authorized corrective journal before retrying AR attachment.`,
+            )
+        }
 
         const taxAmount = tx.lines.reduce(
             (sum, line) => sum.plus(line.taxAmount ?? 0),
@@ -1468,7 +1861,7 @@ export class FicoAccountsReceivableService {
         )
         const documentDate = day(journal.documentDate ?? postingDate)
         const baselineDate = postingDate
-        const dueDate = this.addDays(baselineDate, 30)
+        const dueDate = this.addDays(baselineDate, customerCompanyAccount.paymentTerms?.dueDays ?? 30)
         const currencyCode = (
             input.currencyCode ||
             tx.currency ||
@@ -1482,6 +1875,7 @@ export class FicoAccountsReceivableService {
                 data: {
                     companyId: input.companyId,
                     customerId,
+                    customerCompanyAccountId: customerCompanyAccount.id,
                     sourceExtPlatformTransactionId: tx.id,
                     journalEntryId: journal.id,
                     documentType: 'MARKETPLACE_SALE',
@@ -1548,8 +1942,8 @@ export class FicoAccountsReceivableService {
         companyId: string
         transactionId: string
         clearingJournalEntryId: string
-        clearedAmount: string | number
-    }): Promise<void> {
+    clearedAmount: string | number
+  }): Promise<{ remaining: string; status: string; duplicate: boolean }> {
         const document = await this.prisma.ficoArDocument.findUnique({
             where: { sourceExtPlatformTransactionId: input.transactionId },
             include: { openItem: true },
@@ -1559,9 +1953,29 @@ export class FicoAccountsReceivableService {
                 'Marketplace AR open item not found for settlement.',
             )
         }
+
         const clearAmount = money(input.clearedAmount)
+    if (!clearAmount.gt(0)) {
+        throw new BadRequestException('Marketplace settlement amount must be greater than zero.')
+    }
         const openItem = document.openItem
-        const remaining = money(openItem.openAmount).minus(clearAmount)
+    if (document.companyId !== input.companyId) {
+        throw new BadRequestException('Marketplace settlement company does not match the AR document.')
+    }
+    if (document.clearingJournalEntryId === input.clearingJournalEntryId) {
+        return {
+            remaining: money(openItem.openAmount).toString(),
+            status: openItem.status,
+            duplicate: true,
+        }
+    }
+    const currentOpen = money(openItem.openAmount)
+    if (clearAmount.minus(currentOpen).gt(MONEY_TOLERANCE)) {
+        throw new BadRequestException(
+            `Marketplace settlement (${clearAmount}) exceeds outstanding AR (${currentOpen}).`,
+        )
+    }
+    const remaining = currentOpen.minus(clearAmount)
         const newStatus = remaining.lte(MONEY_TOLERANCE) ? 'CLEARED' : 'PARTIALLY_CLEARED'
 
         await this.prisma.$transaction(async (txPrisma) => {
@@ -1570,6 +1984,7 @@ export class FicoAccountsReceivableService {
                 where: { id: openItem.id },
                 data: {
                     openAmount: Decimal.max(remaining, new Decimal(0)),
+                    settledAmount: { increment: clearAmount },
                     status: newStatus,
                     clearedAt: newStatus === 'CLEARED' ? new Date() : openItem.clearedAt,
                 },
@@ -1594,28 +2009,317 @@ export class FicoAccountsReceivableService {
             })
         })
         await this.recalculateCreditExposure(input.companyId, document.customerId)
+        return {
+            remaining: Decimal.max(remaining, new Decimal(0)).toString(),
+            status: newStatus,
+            duplicate: false,
+        }
+    }
+
+    async applyMarketplaceFeeDeduction(input: {
+        companyId: string
+        transactionId: string
+        journalEntryId: string
+        amount: string | number
+    }): Promise<{ remaining: string; status: string; duplicate: boolean }> {
+        const amount = money(input.amount)
+        if (!amount.gt(0)) throw new BadRequestException('Marketplace fee deduction must be greater than zero.')
+        const existing = await this.prisma.ficoArMarketplaceFeeDeduction.findUnique({
+            where: { journalEntryId: input.journalEntryId },
+            select: { id: true, arDocument: { select: { openItem: { select: { openAmount: true, status: true } } } } },
+        })
+        if (existing) {
+            const item = existing.arDocument.openItem
+            return { remaining: money(item?.openAmount ?? 0).toString(), status: item?.status ?? 'CLEARED', duplicate: true }
+        }
+
+        const document = await this.prisma.ficoArDocument.findUnique({
+            where: { sourceExtPlatformTransactionId: input.transactionId },
+            include: { openItem: true },
+        })
+        if (!document?.openItem || document.companyId !== input.companyId) {
+            throw new BadRequestException('Marketplace AR open item must exist in the same company before fee deduction can be applied.')
+        }
+        const open = money(document.openItem.openAmount)
+        if (amount.minus(open).gt(MONEY_TOLERANCE)) {
+            throw new BadRequestException(`Platform fee deduction (${amount}) exceeds marketplace AR open amount (${open}).`)
+        }
+        const remaining = Decimal.max(open.minus(amount), new Decimal(0))
+        const status = remaining.lte(MONEY_TOLERANCE) ? 'CLEARED' : 'PARTIALLY_CLEARED'
+        await this.prisma.$transaction(async (tx) => {
+            const current = await tx.ficoArMarketplaceFeeDeduction.findUnique({ where: { journalEntryId: input.journalEntryId }, select: { id: true } })
+            if (current) return
+            await tx.ficoArOpenItem.update({
+                where: { id: document.openItem!.id },
+                data: {
+                    openAmount: remaining,
+                    settledAmount: money(document.openItem!.settledAmount).plus(amount),
+                    status,
+                    clearedAt: status === 'CLEARED' ? new Date() : null,
+                },
+            })
+            await tx.ficoArMarketplaceFeeDeduction.create({
+                data: { companyId: input.companyId, arDocumentId: document.id, journalEntryId: input.journalEntryId, amount },
+            })
+            await tx.ficoAccountingAuditLog.create({
+                data: { companyId: input.companyId, action: 'AR_MARKETPLACE_FEE_DEDUCTION', entityType: 'FicoArDocument', entityId: document.id, newValues: { journalEntryId: input.journalEntryId, amount: amount.toString(), remaining: remaining.toString() } },
+            })
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+        await this.recalculateCreditExposure(input.companyId, document.customerId)
+        return { remaining: remaining.toString(), status, duplicate: false }
+    }
+
+    /**
+     * Reverses one posted AT_CONFIRMATION fee event as a FICO journal and
+     * restores its marketplace AR deduction in the same accounting workflow.
+     * A fee event may contain several snapshots; they are reversed together.
+     */
+    async reverseExternalPlatformFeeJournal(input: {
+        transactionId: string
+        snapshotId: string
+        dto: ReverseJournalEntryDto
+        user: AuthRequestUser
+    }) {
+        if (!input.dto.reason?.trim() || input.dto.reason.trim().length < 3) {
+            throw new BadRequestException('Enter a reversal reason of at least 3 characters.')
+        }
+        const fee = await this.prisma.sdExternalPlatformTransactionFee.findFirst({
+            where: { id: input.snapshotId, transactionId: input.transactionId },
+            include: { transaction: { select: { companyId: true, settlementStatus: true } } },
+        })
+        if (!fee) throw new NotFoundException('External platform fee snapshot not found.')
+        if (fee.companyId && fee.companyId !== input.dto.companyId) {
+            throw new BadRequestException('Fee snapshot company does not match the reversal company.')
+        }
+        if (fee.transaction.companyId !== input.dto.companyId) {
+            throw new BadRequestException('Transaction company does not match the reversal company.')
+        }
+        await this.access.assertAccess(input.user, fee.transaction.companyId)
+        if (fee.recognitionPolicy !== 'AT_CONFIRMATION') {
+            throw new BadRequestException('Settlement-recognized fees are part of the marketplace payout journal. Reverse the payout through FICO settlement accounting.')
+        }
+        if (fee.transaction.settlementStatus !== 'PENDING') {
+            throw new BadRequestException('Fee reversals are blocked after marketplace payout clearing. Reverse the settlement through FICO before reversing its fee posting.')
+        }
+        if (fee.reversalJournalEntryId) {
+            return {
+                created: false,
+                duplicate: true,
+                originalJournalEntryId: fee.journalEntryId,
+                reversalJournalEntryId: fee.reversalJournalEntryId,
+            }
+        }
+        if (!fee.journalEntryId || fee.postingStatus !== 'POSTED') {
+            throw new BadRequestException('Only posted fee accounting can be reversed.')
+        }
+        const group = await this.prisma.sdExternalPlatformTransactionFee.findMany({
+            where: { transactionId: fee.transactionId, journalEntryId: fee.journalEntryId },
+            select: { id: true, postingStatus: true, recognitionPolicy: true },
+        })
+        if (!group.length || group.some((item) => item.postingStatus !== 'POSTED' || item.recognitionPolicy !== 'AT_CONFIRMATION')) {
+            throw new BadRequestException('All fee snapshots on the source FICO journal must be posted confirmation-recognized fees before reversing the journal.')
+        }
+
+        const originalJournalEntryId = fee.journalEntryId
+        const result = await this.journal.reverseEntry(
+            originalJournalEntryId,
+            {
+                companyId: input.dto.companyId,
+                reason: input.dto.reason.trim(),
+                postingDate: input.dto.postingDate,
+            },
+            input.user,
+            {
+                operationalSourceReversal: true,
+                arSubledgerReversal: true,
+                afterReverse: async (tx, { original, reversal }) => {
+                    await this.completeMarketplaceFeeReversal(tx, {
+                        companyId: fee.transaction.companyId,
+                        transactionId: fee.transactionId,
+                        originalJournalEntryId: original.id,
+                        reversalJournalEntryId: reversal.id,
+                        reason: input.dto.reason.trim(),
+                        actorId: input.user.id ?? null,
+                    })
+                },
+            },
+        )
+
+        // If an authorized FICO user already reversed the journal directly,
+        // recover the subledger/snapshot link idempotently from that reversal.
+        await this.prisma.$transaction(async (tx) => {
+            await this.completeMarketplaceFeeReversal(tx, {
+                companyId: fee.transaction.companyId,
+                transactionId: fee.transactionId,
+                originalJournalEntryId,
+                reversalJournalEntryId: result.reversalId,
+                reason: input.dto.reason.trim(),
+                actorId: input.user.id ?? null,
+            })
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+        const arDocument = await this.prisma.ficoArDocument.findUnique({
+            where: { sourceExtPlatformTransactionId: fee.transactionId },
+            select: { customerId: true },
+        })
+        if (arDocument) await this.recalculateCreditExposure(fee.transaction.companyId, arDocument.customerId)
+        return {
+            created: !result.originalStatus || result.originalStatus !== 'REVERSED',
+            duplicate: result.originalStatus === 'REVERSED',
+            originalJournalEntryId,
+            reversalJournalEntryId: result.reversalId,
+            reversalDocumentNumber: result.reversalDocumentNumber,
+        }
+    }
+
+    private async completeMarketplaceFeeReversal(
+        tx: Prisma.TransactionClient,
+        input: {
+            companyId: string
+            transactionId: string
+            originalJournalEntryId: string
+            reversalJournalEntryId: string
+            reason: string
+            actorId: string | null
+        },
+    ) {
+        let changed = false
+        const deduction = await tx.ficoArMarketplaceFeeDeduction.findUnique({
+            where: { journalEntryId: input.originalJournalEntryId },
+            include: { arDocument: { include: { openItem: true } } },
+        })
+        if (deduction?.status === 'APPLIED' && !deduction.arDocument.openItem) {
+            throw new BadRequestException('Marketplace fee AR deduction has no open item to restore.')
+        }
+        if (deduction?.status === 'APPLIED' && deduction.arDocument.openItem) {
+            const openItem = deduction.arDocument.openItem
+            const amount = money(deduction.amount)
+            const openAmount = money(openItem.openAmount)
+            const settledAmount = money(openItem.settledAmount)
+            const appliedFeeDeductions = await tx.ficoArMarketplaceFeeDeduction.aggregate({
+                where: { arDocumentId: deduction.arDocumentId, status: 'APPLIED' },
+                _sum: { amount: true },
+            })
+            const nonFeeClearings = Decimal.max(
+                settledAmount.minus(money(appliedFeeDeductions._sum.amount ?? 0)),
+                new Decimal(0),
+            )
+            if (nonFeeClearings.gt(MONEY_TOLERANCE)) {
+                throw new BadRequestException('This fee deduction has later AR clearings. Reverse those authorized clearings before reversing the fee journal.')
+            }
+            const restoredOpenAmount = openAmount.plus(amount)
+            if (restoredOpenAmount.minus(money(openItem.originalAmount)).gt(MONEY_TOLERANCE)) {
+                throw new BadRequestException('Reversing this fee deduction would exceed the original marketplace AR balance.')
+            }
+            const restoredSettledAmount = Decimal.max(settledAmount.minus(amount), new Decimal(0))
+            const restoredStatus = restoredSettledAmount.lte(MONEY_TOLERANCE)
+                ? 'OPEN'
+                : 'PARTIALLY_CLEARED'
+            await tx.ficoArOpenItem.update({
+                where: { id: openItem.id },
+                data: {
+                    openAmount: restoredOpenAmount,
+                    settledAmount: restoredSettledAmount,
+                    status: restoredStatus,
+                    clearedAt: null,
+                },
+            })
+            await tx.ficoArMarketplaceFeeDeduction.update({
+                where: { id: deduction.id },
+                data: {
+                    status: 'REVERSED',
+                    reversalJournalEntryId: input.reversalJournalEntryId,
+                    reversalReason: input.reason,
+                    reversedAt: new Date(),
+                    reversedBy: input.actorId,
+                },
+            })
+            changed = true
+        }
+        const snapshots = await tx.sdExternalPlatformTransactionFee.updateMany({
+            where: {
+                transactionId: input.transactionId,
+                journalEntryId: input.originalJournalEntryId,
+                postingStatus: 'POSTED',
+            },
+            data: {
+                postingStatus: 'REVERSED',
+                reversalJournalEntryId: input.reversalJournalEntryId,
+            },
+        })
+        changed = changed || snapshots.count > 0
+        if (!changed) return
+        await tx.ficoAccountingAuditLog.create({
+            data: {
+                companyId: input.companyId,
+                actorId: input.actorId,
+                action: 'AR_MARKETPLACE_FEE_REVERSAL',
+                entityType: 'FicoArMarketplaceFeeDeduction',
+                entityId: deduction?.id ?? input.originalJournalEntryId,
+                newValues: {
+                    transactionId: input.transactionId,
+                    originalJournalEntryId: input.originalJournalEntryId,
+                    reversalJournalEntryId: input.reversalJournalEntryId,
+                    reason: input.reason,
+                    subledgerRestored: deduction?.status === 'APPLIED',
+                },
+            },
+        })
     }
 
     private async resolveMarketplaceCustomerId(tx: {
-        customerId: string | null
+        companyId: string
+        shop: {
+            id: string
+            companyId: string
+            marketplaceCustomerId: string | null
+        } | null
         salesSource: {
             code: string
             name: string
             counterpartyCustomerId: string | null
         }
     }): Promise<string> {
-        if (tx.customerId) return tx.customerId
+        const customerId = tx.shop?.marketplaceCustomerId ?? tx.salesSource.counterpartyCustomerId
+        if (tx.shop && tx.shop.companyId !== tx.companyId) {
+            throw new BadRequestException(
+                'Connected shop company does not match the transaction company.',
+            )
+        }
+        if (customerId) {
+            const customer = await this.prisma.sdCustomer.findFirst({
+                where: { id: customerId, status: 'ACTIVE' },
+                select: {
+                    id: true,
+                    ficoCustomerCompanyAccounts: {
+                        where: { companyId: tx.companyId, status: 'ACTIVE' },
+                        select: { id: true, reconciliationAccountId: true },
+                    },
+                },
+            })
+            if (!customer) {
+                throw new BadRequestException(
+                    'Marketplace counterparty is inactive or does not exist. Select an active customer/business partner in the shop or sales source accounting settings.',
+                )
+            }
+            const companyAccount = customer.ficoCustomerCompanyAccounts[0]
+            if (!companyAccount?.reconciliationAccountId) {
+                throw new BadRequestException(
+                    `Marketplace counterparty ${customerId} has no active FICO company account or reconciliation account for this company. Configure its customer company account before retrying.`,
+                )
+            }
+            return customer.id
+        }
         if (tx.salesSource.counterpartyCustomerId) {
             return tx.salesSource.counterpartyCustomerId
         }
         const fallbackNumber = `MP-${tx.salesSource.code}`
         const fallback = await this.prisma.sdCustomer.findFirst({
-            where: { customerNumber: fallbackNumber },
+            where: { customerNumber: fallbackNumber, status: 'ACTIVE' },
             select: { id: true },
         })
         if (fallback) return fallback.id
         throw new BadRequestException(
-            `Assign a customer on the EPT or set counterparty customer on sales source ${tx.salesSource.name} (${tx.salesSource.code}) for AR.`,
+            `Marketplace receivable cannot use the end customer. Assign a marketplace counterparty to sales source ${tx.salesSource.name} (${tx.salesSource.code}) or create customer ${fallbackNumber}.`,
         )
     }
 
@@ -1725,6 +2429,10 @@ export class FicoAccountsReceivableService {
                 where: { id: openItem.id },
                 data: {
                     openAmount: nextOpen,
+                    settledAmount: Decimal.max(
+                        money(openItem.originalAmount).minus(nextOpen),
+                        new Decimal(0),
+                    ),
                     status: nextStatus,
                     clearedAt: cleared ? new Date() : null,
                 },
@@ -2458,6 +3166,7 @@ export class FicoAccountsReceivableService {
             salesOrderId: string
             orderNumber: string
             outstandingBalance?: string
+            advanceAppliedAmount?: string
         }
         const order = await this.prisma.sdSalesOrder.findUnique({
             where: { id: sale.salesOrderId },
@@ -2467,12 +3176,68 @@ export class FicoAccountsReceivableService {
                 totalAmount: true,
                 taxAmount: true,
                 lines: { select: { taxAmount: true } },
+                dueDate: true,
             },
         })
         if (!order?.customerId) {
             throw new BadRequestException('POS sale requires a customer for receivable posting.')
         }
         const outstanding = money(sale.outstandingBalance ?? 0)
+        const advanceApplied = money(sale.advanceAppliedAmount ?? 0)
+        const saleTotal = money(
+            (sale as { totalAmount?: string | number }).totalAmount ??
+                order.totalAmount ??
+                0,
+        )
+        if (advanceApplied.lt(0) || advanceApplied.gt(saleTotal)) {
+            throw new BadRequestException('Invalid customer advance application amount.')
+        }
+        const advanceItems = advanceApplied.gt(0)
+            ? await this.prisma.ficoArOpenItem.findMany({
+                  where: {
+                      companyId: payload.companyId,
+                      customerId: order.customerId,
+                      direction: 'CREDIT',
+                      itemType: 'ADVANCE',
+                      currencyCode: payload.currencyCode,
+                      status: { in: ['OPEN', 'PARTIALLY_CLEARED'] },
+                      openAmount: { gt: MONEY_TOLERANCE },
+                  },
+                  orderBy: [{ baselineDate: 'asc' }, { createdAt: 'asc' }],
+                  select: {
+                      id: true,
+                      openAmount: true,
+                      reconciliationAccountId: true,
+                  },
+              })
+            : []
+        let remainingAdvance = advanceApplied
+        const advanceAllocations: Array<{
+            openItemId: string
+            glAccountId: string
+            amount: string
+        }> = []
+        for (const item of advanceItems) {
+            if (!remainingAdvance.gt(0)) break
+            if (!item.reconciliationAccountId) {
+                throw new BadRequestException(
+                    'Customer advance has no reconciliation account and cannot be applied automatically.',
+                )
+            }
+            const amount = Decimal.min(money(item.openAmount), remainingAdvance)
+            if (!amount.gt(0)) continue
+            advanceAllocations.push({
+                openItemId: item.id,
+                glAccountId: item.reconciliationAccountId,
+                amount: amount.toFixed(4),
+            })
+            remainingAdvance = remainingAdvance.minus(amount)
+        }
+        if (remainingAdvance.gt(MONEY_TOLERANCE)) {
+            throw new BadRequestException(
+                `Customer advance application exceeds the available advance balance by ${remainingAdvance.toFixed(2)}.`,
+            )
+        }
         const payloadSale = sale as {
             totalAmount?: string | number
             taxAmount?: string | number
@@ -2488,7 +3253,11 @@ export class FicoAccountsReceivableService {
         const invoiceTax = headerTax.gt(0) ? headerTax : lineTaxTotal
         const invoiceNet = invoiceGross.minus(invoiceTax)
         const postingDate = day(payload.postingDate)
-        const flatLines = await this.sdPosting.resolveFlatLines(payload)
+        const flatLines = await this.sdPosting.resolveFlatLines({
+            ...payload,
+            advanceAppliedAmount: advanceApplied.toFixed(4),
+            advanceAllocations,
+        })
         const idempotencyKey =
             payload.idempotencyKey ??
             `PosSaleCompleted:${payload.documentType}:${payload.documentId}`
@@ -2526,7 +3295,7 @@ export class FicoAccountsReceivableService {
             postingSource: 'AUTOMATIC',
             subledgerPosting: 'AR',
             afterPersist: async (tx, journalEntry) => {
-                const dueDate = this.addDays(postingDate, 30)
+                const dueDate = day(order.dueDate ?? this.addDays(postingDate, 30))
                 const document = await tx.ficoArDocument.create({
                     data: {
                         companyId: payload.companyId,
@@ -2544,7 +3313,10 @@ export class FicoAccountsReceivableService {
                         netAmount: invoiceNet,
                         taxAmount: invoiceTax,
                         grossAmount: invoiceGross,
-                        receivableAmount: invoiceGross,
+                        // The invoice total remains available as grossAmount;
+                        // AR only represents the unpaid portion after a POS
+                        // down payment or partial payment.
+                        receivableAmount: outstanding,
                         reconciliationAccountId: reconciliation.glAccountId,
                         reconciliationAccountCode: reconciliation.accountCode,
                     },
@@ -2558,14 +3330,58 @@ export class FicoAccountsReceivableService {
                         reconciliationAccountId: reconciliation.glAccountId,
                         itemType: 'INVOICE',
                         direction: 'DEBIT',
-                        originalAmount: invoiceGross,
+                        originalAmount: outstanding,
                         openAmount: outstanding,
                         currencyCode: payload.currencyCode,
                         baselineDate: postingDate,
                         dueDate,
-                        status: 'OPEN',
+                        status: outstanding.gt(MONEY_TOLERANCE)
+                            ? 'OPEN'
+                            : 'CLEARED',
+                        clearedAt: outstanding.gt(MONEY_TOLERANCE)
+                            ? null
+                            : postingDate,
                     },
                 })
+                for (const allocation of advanceAllocations) {
+                    await tx.$queryRaw`
+                        SELECT id FROM fico_ar_open_items
+                        WHERE id = ${allocation.openItemId}
+                        FOR UPDATE
+                    `
+                    const advance = await tx.ficoArOpenItem.findUnique({
+                        where: { id: allocation.openItemId },
+                    })
+                    if (
+                        !advance ||
+                        advance.direction !== 'CREDIT' ||
+                        !['OPEN', 'PARTIALLY_CLEARED'].includes(advance.status)
+                    ) {
+                        throw new BadRequestException(
+                            'Customer advance is no longer available for application.',
+                        )
+                    }
+                    const applied = money(allocation.amount)
+                    const nextOpen = money(advance.openAmount).minus(applied)
+                    if (nextOpen.lt(new Decimal(0))) {
+                        throw new BadRequestException(
+                            'Customer advance application exceeds its open balance.',
+                        )
+                    }
+                    await tx.ficoArOpenItem.update({
+                        where: { id: advance.id },
+                        data: {
+                            settledAmount: money(advance.originalAmount).minus(nextOpen),
+                            openAmount: nextOpen,
+                            status: nextOpen.lte(MONEY_TOLERANCE)
+                                ? 'CLEARED'
+                                : 'PARTIALLY_CLEARED',
+                            clearedAt: nextOpen.lte(MONEY_TOLERANCE)
+                                ? postingDate
+                                : null,
+                        },
+                    })
+                }
             },
         })
         if (documentId) {
@@ -2626,6 +3442,11 @@ export class FicoAccountsReceivableService {
                 allocations.push({ openItemId: item.id, amount: apply })
                 remaining = remaining.minus(apply)
             }
+        }
+        if (remaining.gt(MONEY_TOLERANCE)) {
+            throw new BadRequestException(
+                `POS collection ${data.collectionNumber} has no matching posted POS receivable for ${remaining.toFixed(2)}. The collection was not posted; retry after the sale AR event is processed.`,
+            )
         }
 
         let paymentId: string | null = null
@@ -2730,48 +3551,14 @@ export class FicoAccountsReceivableService {
                         })
                     }
                 }
-                if (liveRemaining.gt(0)) {
-                    const reconciliation = await this.resolveCustomerReconciliation({
-                        companyId: payload.companyId,
-                        customerId,
-                        postingDate,
-                        currencyCode: payload.currencyCode,
-                    })
-                    const unappliedDoc = await tx.ficoArDocument.create({
-                        data: {
-                            companyId: payload.companyId,
-                            customerId,
-                            journalEntryId: journalEntry.id,
-                            documentType: 'UNAPPLIED_RECEIPT',
-                            status: 'POSTED',
-                            referenceNumber: data.collectionNumber,
-                            documentDate: postingDate,
-                            postingDate,
-                            baselineDate: postingDate,
-                            currencyCode: payload.currencyCode,
-                            netAmount: liveRemaining,
-                            taxAmount: new Decimal(0),
-                            grossAmount: liveRemaining,
-                            receivableAmount: liveRemaining,
-                            reconciliationAccountId: reconciliation.glAccountId,
-                            reconciliationAccountCode: reconciliation.accountCode,
-                        },
-                    })
-                    await tx.ficoArOpenItem.create({
-                        data: {
-                            companyId: payload.companyId,
-                            customerId,
-                            documentId: unappliedDoc.id,
-                            reconciliationAccountId: reconciliation.glAccountId,
-                            itemType: 'UNAPPLIED_RECEIPT',
-                            direction: 'CREDIT',
-                            originalAmount: liveRemaining,
-                            openAmount: liveRemaining,
-                            currencyCode: payload.currencyCode,
-                            baselineDate: postingDate,
-                            status: 'OPEN',
-                        },
-                    })
+                if (liveRemaining.gt(MONEY_TOLERANCE)) {
+                    // A POS collection must clear the specific POS sale AR
+                    // item. Creating an unapplied receipt here would hide a
+                    // broken SD/FICO relationship and leave the POS balance
+                    // looking settled while FICO still has open AR.
+                    throw new BadRequestException(
+                        `POS collection ${data.collectionNumber} could not allocate its full amount. The journal was rolled back; retry after AR reconciliation.`,
+                    )
                 }
             },
         })
@@ -3259,6 +4046,215 @@ export class FicoAccountsReceivableService {
         }
     }
 
+    /**
+     * Posts a marketplace payout as an AR receipt and allocates the gross
+     * receivable across one or more marketplace AR open items. The caller
+     * supplies the complete balanced journal (bank + deductions vs AR), while
+     * this service remains the owner of payment allocation and open-item state.
+     */
+    async postMarketplaceSettlementCollection(
+        input: MarketplaceSettlementCollectionInput,
+    ) {
+        const totalAmount = money(input.totalAmount)
+        const allocations = input.allocations.map((allocation) => ({
+            openItemId: allocation.openItemId,
+            amount: money(allocation.amount),
+        }))
+        const allocatedTotal = allocations.reduce(
+            (sum, allocation) => sum.plus(allocation.amount),
+            new Decimal(0),
+        )
+        if (!totalAmount.gt(0) || allocatedTotal.minus(totalAmount).abs().gt(MONEY_TOLERANCE)) {
+            throw new BadRequestException(
+                'Marketplace settlement receipt must allocate exactly the gross receivable amount.',
+            )
+        }
+        if (!input.lines.length) {
+            throw new BadRequestException('Marketplace settlement journal lines are required.')
+        }
+
+        const existing = await this.prisma.ficoArPayment.findUnique({
+            where: { idempotencyKey: input.idempotencyKey },
+            select: {
+                id: true,
+                paymentNumber: true,
+                journalEntryId: true,
+                allocatedAmount: true,
+                unallocatedAmount: true,
+            },
+        })
+        if (existing) {
+            if (input.attachment?.contentBase64) {
+                const attached = await this.prisma.ficoArPaymentAttachment.findFirst({
+                    where: { paymentId: existing.id, fileName: input.attachment.fileName, deletedAt: null },
+                    select: { id: true },
+                })
+                if (!attached) {
+                    await this.paymentAttachments.saveAttachment(
+                        existing.id,
+                        input.attachment,
+                        input.userId ?? null,
+                    )
+                }
+            }
+            return {
+                ...existing,
+                allocatedAmount: money(existing.allocatedAmount).toString(),
+                unallocatedAmount: money(existing.unallocatedAmount).toString(),
+                duplicate: true,
+                created: false,
+            }
+        }
+
+        let paymentId: string | null = null
+        let paymentNumber: string | null = null
+        const journalResult = await this.journal.postAutomaticJournal({
+            companyId: input.companyId,
+            documentType: 'SD_MARKETPLACE_SETTLEMENT',
+            documentDate: input.paymentDate,
+            postingDate: input.postingDate,
+            currencyCode: input.currencyCode,
+            sourceModule: 'AR',
+            sourceDocumentType: 'SD_MARKETPLACE_SETTLEMENT',
+            sourceDocumentId: input.settlementId,
+            customerId: input.customerId,
+            idempotencyKey: input.idempotencyKey,
+            sourcePostingKey: input.idempotencyKey,
+            description:
+                input.remarks?.trim() ||
+                `Marketplace settlement receipt${input.paymentReference ? ` ${input.paymentReference}` : ''}`,
+            reference: input.paymentReference ?? null,
+            lines: input.lines,
+            metadata: {
+                ...input.metadata,
+                marketplaceSettlementId: input.settlementId,
+                grossReceivableAmount: totalAmount.toString(),
+            },
+            postImmediately: true,
+            postingSource: 'AUTOMATIC',
+            actorUserId: input.userId ?? null,
+            subledgerPosting: 'AR',
+            afterPersist: async (tx, journal) => {
+                const openItemIds = [...new Set(allocations.map((a) => a.openItemId))]
+                const lockedItems = await this.lockAndLoadOpenItemIds(tx, openItemIds)
+                for (const allocation of allocations) {
+                    const item = lockedItems.find((row) => row.id === allocation.openItemId)
+                    if (!item) throw new BadRequestException('Marketplace AR open item not found.')
+                    if (item.companyId !== input.companyId || item.customerId !== input.customerId) {
+                        throw new BadRequestException(
+                            'Marketplace settlement allocations must stay within company and marketplace customer.',
+                        )
+                    }
+                    if (item.direction !== 'DEBIT' || !['OPEN', 'PARTIALLY_CLEARED'].includes(item.status)) {
+                        throw new BadRequestException(
+                            'Marketplace settlement target is not an open receivable item.',
+                        )
+                    }
+                    if (allocation.amount.lte(0) || allocation.amount.minus(money(item.openAmount)).gt(MONEY_TOLERANCE)) {
+                        throw new BadRequestException(
+                            'Marketplace settlement allocation exceeds the outstanding AR balance.',
+                        )
+                    }
+                }
+
+                const payment = await tx.ficoArPayment.create({
+                    data: {
+                        companyId: input.companyId,
+                        customerId: input.customerId,
+                        journalEntryId: journal.id,
+                        paymentNumber: `MPS-${journal.documentNumber ?? journal.id}`,
+                        idempotencyKey: input.idempotencyKey,
+                        paymentDate: input.paymentDate,
+                        postingDate: input.postingDate,
+                        currencyCode: input.currencyCode,
+                        totalAmount,
+                        allocatedAmount: allocatedTotal,
+                        unallocatedAmount: new Decimal(0),
+                        paymentMethodCode: 'MARKETPLACE_SETTLEMENT',
+                        treasuryAccountId: input.treasuryAccountId ?? null,
+                        paymentReference: input.paymentReference ?? null,
+                        remarks: input.remarks?.trim() || null,
+                        status: 'POSTED',
+                        createdBy: input.userId ?? null,
+                    },
+                })
+                paymentId = payment.id
+                paymentNumber = payment.paymentNumber
+                for (const allocation of allocations) {
+                    const item = lockedItems.find((row) => row.id === allocation.openItemId)!
+                    await tx.ficoArPaymentAllocation.create({
+                        data: {
+                            paymentId: payment.id,
+                            openItemId: item.id,
+                            amount: allocation.amount,
+                            status: 'CLEARED',
+                        },
+                    })
+                    await this.syncOpenItemBalanceFromSettlements(tx, {
+                        openItemId: item.id,
+                        originalAmount: item.originalAmount,
+                        clearingDate: input.paymentDate,
+                    })
+                }
+                await tx.ficoAccountingAuditLog.create({
+                    data: {
+                        companyId: input.companyId,
+                        actorId: input.userId ?? null,
+                        action: 'AR_MARKETPLACE_SETTLEMENT_POST',
+                        entityType: 'FicoArPayment',
+                        entityId: payment.id,
+                        newValues: {
+                            settlementId: input.settlementId,
+                            journalEntryId: journal.id,
+                            totalAmount: totalAmount.toString(),
+                            allocationCount: allocations.length,
+                        },
+                    },
+                })
+                await input.afterPersist?.(tx, journal, { id: payment.id })
+            },
+        })
+
+        if (journalResult.duplicate) {
+            const duplicate = await this.prisma.ficoArPayment.findUnique({
+                where: { idempotencyKey: input.idempotencyKey },
+                select: {
+                    id: true,
+                    paymentNumber: true,
+                    journalEntryId: true,
+                    allocatedAmount: true,
+                    unallocatedAmount: true,
+                },
+            })
+            if (duplicate) {
+                return {
+                    ...duplicate,
+                    allocatedAmount: money(duplicate.allocatedAmount).toString(),
+                    unallocatedAmount: money(duplicate.unallocatedAmount).toString(),
+                    duplicate: true,
+                    created: false,
+                }
+            }
+        }
+        if (paymentId && input.attachment?.contentBase64) {
+            await this.paymentAttachments.saveAttachment(
+                paymentId,
+                input.attachment,
+                input.userId ?? null,
+            )
+        }
+        await this.recalculateCreditExposure(input.companyId, input.customerId)
+        return {
+            id: paymentId,
+            paymentNumber,
+            journalEntryId: journalResult.journalEntryId,
+            allocatedAmount: allocatedTotal.toString(),
+            unallocatedAmount: '0',
+            duplicate: false,
+            created: true,
+        }
+    }
+
     private async postCustomerCollection(dto: CreateFicoArCollectionDto, user: Actor) {
         const collectionDate = day(dto.paymentDate)
         const postingDate = day(dto.postingDate ?? dto.paymentDate)
@@ -3268,6 +4264,16 @@ export class FicoAccountsReceivableService {
             amount: money(a.amount),
         }))
         const allocatedTotal = allocations.reduce((s, a) => s.plus(a.amount), new Decimal(0))
+        if (!totalAmount.gt(0)) {
+            throw new BadRequestException('Collection amount must be greater than zero.')
+        }
+        if (allocations.some((allocation) => !allocation.amount.gt(0))) {
+            throw new BadRequestException('Collection allocations must be greater than zero.')
+        }
+        // A regular collection may be left partly unapplied, but it can never
+        // clear more AR than cash actually received. Marketplace settlements
+        // use postMarketplaceSettlementCollection, which validates the gross
+        // receivable against net cash plus confirmed deductions instead.
         if (allocatedTotal.gt(totalAmount)) {
             throw new BadRequestException('Collection allocations exceed the total amount.')
         }
@@ -5220,6 +6226,7 @@ export class FicoAccountsReceivableService {
             where: { id: input.openItemId },
             data: {
                 openAmount: safeAmount,
+                settledAmount: Decimal.max(original.minus(safeAmount), new Decimal(0)),
                 status,
                 clearedAt:
                     status === 'CLEARED'

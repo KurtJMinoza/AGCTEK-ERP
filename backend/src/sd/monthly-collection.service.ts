@@ -158,6 +158,7 @@ export class MonthlyCollectionService {
         const payments = await this.prisma.sdSalesOrderPayment.findMany({
             where: {
                 status: { in: COLLECTED_STATUSES },
+                NOT: { status: 'Corrected' },
                 verificationStatus: 'VERIFIED',
                 amount: { gt: 0 },
                 salesOrder: {
@@ -251,72 +252,6 @@ export class MonthlyCollectionService {
                         order.customerName ?? 'Walk-in',
                         line.description?.trim() || order.orderNumber,
                         order.orderNumber,
-                        bucket,
-                        allocated,
-                    ),
-                )
-            }
-        }
-
-        const external = await this.prisma.sdExtPlatformTransaction.findMany({
-            where: {
-                status: { in: ['CONFIRMED', 'APPROVED'] },
-                grandTotal: { gt: 0 },
-                transactionDate: {
-                    gte: new Date(`${dto.year}-01-01`),
-                    lte: new Date(`${dto.year}-12-31`),
-                },
-            },
-            include: {
-                lines: {
-                    select: {
-                        description: true,
-                        grossAmount: true,
-                        lineSubtotal: true,
-                    },
-                    orderBy: { lineNumber: 'asc' },
-                },
-            },
-            orderBy: { transactionDate: 'asc' },
-        })
-
-        for (const txn of external) {
-            const paidAt = new Date(txn.transactionDate)
-            paidAt.setUTCHours(12, 0, 0, 0)
-            const month = monthFromManilaDate(paidAt)
-            const bucket = collectionPaymentBucket(txn.paymentMethod ?? 'OTHERS')
-            const arNumber =
-                txn.externalOrderRef?.trim() || txn.transactionNumber
-            const customer = txn.customerName?.trim() || 'External platform'
-            const txnTotal = txn.lines.reduce(
-                (sum, l) =>
-                    sum +
-                    Number(
-                        l.grossAmount ??
-                            l.lineSubtotal ??
-                            0,
-                    ),
-                0,
-            )
-
-            for (const line of txn.lines) {
-                const lineAmount = Number(
-                    line.grossAmount ?? line.lineSubtotal ?? 0,
-                )
-                if (lineAmount <= 0) continue
-                const allocated =
-                    txnTotal > 0
-                        ? roundMoney(
-                              Number(txn.grandTotal) * (lineAmount / txnTotal),
-                          )
-                        : lineAmount
-                rowsByMonth.get(month)!.push(
-                    buildRow(
-                        paidAt,
-                        arNumber,
-                        customer,
-                        line.description?.trim() || txn.transactionNumber,
-                        txn.transactionNumber,
                         bucket,
                         allocated,
                     ),
