@@ -416,6 +416,7 @@ export class SdExtPlatformFinanceService {
                         include: {
                             treasuryAccount: { select: { accountCode: true, accountName: true, glAccountId: true } },
                             deductions: true,
+                            bankStatementLine: { select: { reference: true, externalId: true, statementDate: true } },
                         },
                     },
                 },
@@ -452,6 +453,7 @@ export class SdExtPlatformFinanceService {
                   include: {
                       treasuryAccount: { select: { accountCode: true, accountName: true, glAccountId: true } },
                       deductions: true,
+                      bankStatementLine: { select: { reference: true, externalId: true, statementDate: true } },
                   },
               })
             : []
@@ -788,6 +790,11 @@ export class SdExtPlatformFinanceService {
                 matchedGrossAmount: settlement.matchedGrossAmount.toString(),
                 unmatchedAmount: settlement.unmatchedAmount.toString(),
                 status: settlement.status,
+                bankReconciliationStatus: settlement.bankReconciliationStatus,
+                bankStatementLineId: settlement.bankStatementLineId,
+                bankStatementReference: settlement.bankStatementLine?.reference ?? settlement.bankStatementLine?.externalId ?? null,
+                bankStatementDate: settlement.bankStatementLine?.statementDate?.toISOString().slice(0, 10) ?? null,
+                bankReconciledAt: settlement.bankReconciledAt?.toISOString() ?? null,
                 journalEntryId: settlement.journalEntryId,
                 reversalJournalEntryId: settlement.reversalJournalEntryId,
                 journalDocumentNumber: settlement.journalEntryId ? journalDocumentNumbers.get(settlement.journalEntryId) ?? null : null,
@@ -821,6 +828,11 @@ export class SdExtPlatformFinanceService {
                         matchedGrossAmount: settlement.matchedGrossAmount.toString(),
                         unmatchedAmount: settlement.unmatchedAmount.toString(),
                         status: settlement.status,
+                        bankReconciliationStatus: settlement.bankReconciliationStatus,
+                        bankStatementLineId: settlement.bankStatementLineId,
+                        bankStatementReference: settlement.bankStatementLine?.reference ?? settlement.bankStatementLine?.externalId ?? null,
+                        bankStatementDate: settlement.bankStatementLine?.statementDate?.toISOString().slice(0, 10) ?? null,
+                        bankReconciledAt: settlement.bankReconciledAt?.toISOString() ?? null,
                         journalEntryId: payment.journalEntryId,
                         reversalJournalEntryId: settlement.reversalJournalEntryId,
                         journalDocumentNumber: payment.journalEntry?.documentNumber ?? null,

@@ -185,6 +185,16 @@ export class ImportBankStatementDto {
     lines!: ImportBankStatementLineDto[]
 }
 
+export class MatchMarketplacePayoutBankStatementDto {
+    @IsString()
+    @IsNotEmpty()
+    companyId!: string
+
+    @IsString()
+    @IsNotEmpty()
+    bankStatementLineId!: string
+}
+
 export class FicoTaxReconciliationQueryDto {
     @IsString()
     companyId!: string

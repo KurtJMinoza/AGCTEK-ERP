@@ -813,11 +813,12 @@ export class FicoAccountsReceivableService {
         })
 
         return items.map((item) => {
-            const aging = this.agingDayMetrics(
-                asOfDate,
-                item.dueDate,
-                item.baselineDate,
-            )
+            const outstanding =
+                ['OPEN', 'PARTIALLY_CLEARED'].includes(item.status) &&
+                money(item.openAmount).gt(MONEY_TOLERANCE)
+            const aging = outstanding
+                ? this.agingDayMetrics(asOfDate, item.dueDate, item.baselineDate)
+                : { overdueDays: 0, daysUntilDue: 0 }
             return {
                 ...item,
                 originalAmount: money(item.originalAmount).toString(),
@@ -1070,6 +1071,7 @@ export class FicoAccountsReceivableService {
             where: {
                 companyId,
                 status: { in: ['OPEN', 'PARTIALLY_CLEARED'] },
+                openAmount: { gt: MONEY_TOLERANCE },
             },
             include: {
                 customer: {
@@ -6081,6 +6083,18 @@ export class FicoAccountsReceivableService {
                         reasonDetail: true,
                         receivableAmount: true,
                         status: true,
+                        sourceExtPlatformTransaction: {
+                            select: {
+                                id: true,
+                                transactionNumber: true,
+                                settlementReference: true,
+                                actualPayout: true,
+                                actualPlatformFees: true,
+                                settlementJournalEntry: {
+                                    select: { id: true, documentNumber: true, status: true, postedAt: true },
+                                },
+                            },
+                        },
                     },
                 },
                 paymentAllocations: {
@@ -6090,6 +6104,13 @@ export class FicoAccountsReceivableService {
                                 id: true,
                                 paymentNumber: true,
                                 paymentDate: true,
+                                postingDate: true,
+                                currencyCode: true,
+                                cashAmount: true,
+                                totalAmount: true,
+                                allocatedAmount: true,
+                                paymentReference: true,
+                                treasuryAccountId: true,
                                 status: true,
                                 journalEntryId: true,
                                 journalEntry: { select: { documentNumber: true, postedAt: true } },
@@ -6100,6 +6121,17 @@ export class FicoAccountsReceivableService {
                                 createdAt: true,
                                 reversedBy: true,
                                 reversalReason: true,
+                            },
+                        },
+                    },
+                    orderBy: { createdAt: 'asc' },
+                },
+                marketplaceSettlementAllocations: {
+                    include: {
+                        settlement: {
+                            include: {
+                                bankStatementLine: { select: { id: true, externalId: true, reference: true, statementDate: true, status: true } },
+                                treasuryAccount: { select: { accountCode: true, accountName: true } },
                             },
                         },
                     },
@@ -6153,6 +6185,24 @@ export class FicoAccountsReceivableService {
         })
         if (!item) throw new NotFoundException('AR open item not found.')
 
+        const settlementJournalIds = [...new Set(item.marketplaceSettlementAllocations.flatMap(({ settlement }) => [
+            settlement.journalEntryId,
+            settlement.reversalJournalEntryId,
+        ]).filter((id): id is string => Boolean(id)))]
+        const settlementJournals = settlementJournalIds.length
+            ? await this.prisma.ficoJournalEntry.findMany({
+                  where: { id: { in: settlementJournalIds }, companyId },
+                  select: { id: true, documentNumber: true, status: true, postedAt: true },
+              })
+            : []
+        const settlementJournalById = new Map(settlementJournals.map((journal) => [journal.id, journal]))
+
+        const settlementByPaymentId = new Map(
+            item.marketplaceSettlementAllocations
+                .filter((allocation) => allocation.settlement.arPaymentId)
+                .map((allocation) => [allocation.settlement.arPaymentId!, allocation.settlement]),
+        )
+
         const events = [
             ...item.paymentAllocations.map((row) => ({
                 kind: 'PAYMENT' as const,
@@ -6176,6 +6226,50 @@ export class FicoAccountsReceivableService {
                 triggerEvent: row.payment?.paymentMethodCode === 'MARKETPLACE_SETTLEMENT'
                     ? 'ExtPlatformMarketplaceSettlement'
                     : 'ARCollectionPosted',
+                cashReceived: row.payment?.paymentMethodCode === 'MARKETPLACE_SETTLEMENT'
+                    ? (() => {
+                          const allocated = money(row.payment?.allocatedAmount)
+                          return allocated.gt(0)
+                              ? money(row.payment?.cashAmount).mul(money(row.amount)).div(allocated).toString()
+                              : '0'
+                      })()
+                    : money(row.payment?.cashAmount ?? row.amount).toString(),
+                grossClearedAmount: money(row.amount).toString(),
+                settlement: row.payment?.paymentMethodCode === 'MARKETPLACE_SETTLEMENT'
+                    ? (() => {
+                          const settlement = settlementByPaymentId.get(row.payment.id)
+                          if (!settlement) return null
+                          const allocationAmount = money(row.amount)
+                          const totalGross = money(settlement.grossReceivableAmount)
+                          const totalAllocated = money(row.payment.allocatedAmount)
+                          const cash = totalAllocated.gt(0)
+                              ? money(row.payment.cashAmount).mul(allocationAmount).div(totalAllocated)
+                              : new Decimal(0)
+                          const deductions = totalGross.gt(0)
+                              ? money(settlement.deductionTotal).mul(allocationAmount).div(totalGross)
+                              : Decimal.max(allocationAmount.minus(cash), new Decimal(0))
+                          return {
+                              settlementNumber: settlement.settlementNumber,
+                              settlementReference: settlement.referenceNumber,
+                              settlementDate: settlement.settlementDate,
+                              bankReconciliationStatus: settlement.bankReconciliationStatus,
+                              bankStatementReference: settlement.bankStatementLine?.reference ?? settlement.bankStatementLine?.externalId ?? null,
+                              bankStatementDate: settlement.bankStatementLine?.statementDate ?? null,
+                              bankAccountCode: settlement.treasuryAccount.accountCode,
+                              journalEntryId: settlement.journalEntryId,
+                                    journalDocumentNumber: settlement.journalEntryId
+                                        ? settlementJournalById.get(settlement.journalEntryId)?.documentNumber ?? null
+                                        : null,
+                              reversalJournalEntryId: settlement.reversalJournalEntryId,
+                                    reversalJournalDocumentNumber: settlement.reversalJournalEntryId
+                                        ? settlementJournalById.get(settlement.reversalJournalEntryId)?.documentNumber ?? null
+                                        : null,
+                              actualCashReceived: cash.toString(),
+                              marketplaceDeductions: deductions.toString(),
+                              totalClearedAmount: allocationAmount.toString(),
+                          }
+                      })()
+                    : null,
             })),
             ...item.debitClearingLines.map((row) => ({
                 kind: 'CLEARING' as const,
@@ -6287,11 +6381,41 @@ export class FicoAccountsReceivableService {
                 direction: item.direction,
                 status: item.status,
                 currencyCode: item.currencyCode,
+                dueDate: item.dueDate,
+                clearedAt: item.clearedAt,
                 originalAmount: money(item.originalAmount).toString(),
                 openAmount: money(item.openAmount).toString(),
                 customer: item.customer,
                 document: item.document,
             },
+            traceability: {
+                transactionNumber: item.document.sourceExtPlatformTransaction?.transactionNumber ?? null,
+                revenueJournal: item.document.journalEntry,
+                settlementJournals: item.marketplaceSettlementAllocations.map(({ settlement }) => ({
+                    settlementId: settlement.id,
+                    settlementNumber: settlement.settlementNumber,
+                    settlementReference: settlement.referenceNumber,
+                    settlementDate: settlement.settlementDate,
+                    status: settlement.status,
+                    journalEntryId: settlement.journalEntryId,
+                    journalDocumentNumber: settlement.journalEntryId
+                        ? settlementJournalById.get(settlement.journalEntryId)?.documentNumber ?? null
+                        : null,
+                    reversalJournalEntryId: settlement.reversalJournalEntryId,
+                    reversalJournalDocumentNumber: settlement.reversalJournalEntryId
+                        ? settlementJournalById.get(settlement.reversalJournalEntryId)?.documentNumber ?? null
+                        : null,
+                    bankReconciliationStatus: settlement.bankReconciliationStatus,
+                    bankStatementReference: settlement.bankStatementLine?.reference ?? settlement.bankStatementLine?.externalId ?? null,
+                    bankAccountCode: settlement.treasuryAccount.accountCode,
+                    grossReceivableAmount: money(settlement.grossReceivableAmount).toString(),
+                    actualCashReceived: money(settlement.netPayout).toString(),
+                    marketplaceDeductions: money(settlement.deductionTotal).toString(),
+                })),
+                reversalJournal: item.document.reversalJournalEntry,
+            },
+            clearingDate: item.clearedAt,
+            clearingReason: events.filter((event) => event.status === 'CLEARED').at(-1)?.reasonCode ?? item.document.reasonCode ?? null,
             balances: {
                 originalReceivableAmount: money(item.originalAmount).toString(),
                 outstandingReceivableAmount: money(item.openAmount).toString(),

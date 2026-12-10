@@ -48,6 +48,18 @@ export type TreasurySettlement = {
     journalEntry?: { documentNumber: string | null } | null
 }
 
+export type TreasuryBankStatementLine = {
+    id: string
+    statementDate: string
+    amount: string
+    direction: 'DEBIT' | 'CREDIT'
+    reference: string | null
+    externalId: string
+    status: string
+    treasuryAccountId: string
+    treasuryAccount: { accountCode: string; accountName: string }
+}
+
 export type TaxReconciliationResponse = {
     companyId: string
     summary: {
@@ -115,6 +127,31 @@ export const treasuryService = {
             return data
         } catch (e) {
             throw toApiError(e, 'Unable to create treasury settlement.')
+        }
+    },
+
+    async listBankStatementLines(companyId: string, treasuryAccountId?: string) {
+        try {
+            const params = new URLSearchParams({ companyId })
+            if (treasuryAccountId) params.set('treasuryAccountId', treasuryAccountId)
+            const { data } = await ErpAxiosBase.get<TreasuryBankStatementLine[]>(
+                `${BASE}/bank-statements?${params.toString()}`,
+            )
+            return data
+        } catch (e) {
+            throw toApiError(e, 'Unable to load bank statement lines.')
+        }
+    },
+
+    async matchMarketplacePayout(settlementId: string, input: { companyId: string; bankStatementLineId: string }) {
+        try {
+            const { data } = await ErpAxiosBase.post(
+                `${BASE}/marketplace-settlements/${settlementId}/bank-reconciliation`,
+                input,
+            )
+            return data
+        } catch (e) {
+            throw toApiError(e, 'Unable to reconcile the marketplace bank payout.')
         }
     },
 

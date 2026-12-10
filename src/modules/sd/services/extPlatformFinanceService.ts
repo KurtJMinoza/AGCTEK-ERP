@@ -94,6 +94,11 @@ export type ExtPlatformAccountingSnapshot = {
         matchedGrossAmount: string
         unmatchedAmount: string
         status: string
+        bankReconciliationStatus: string
+        bankStatementLineId: string | null
+        bankStatementReference: string | null
+        bankStatementDate: string | null
+        bankReconciledAt: string | null
         journalEntryId: string | null
         reversalJournalEntryId: string | null
         journalDocumentNumber: string | null

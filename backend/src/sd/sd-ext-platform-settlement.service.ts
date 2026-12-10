@@ -290,6 +290,7 @@ export class SdExtPlatformSettlementService {
             },
             select: {
                 id: true, glAccountId: true, accountCode: true, accountName: true, accountKind: true,
+                currencyCode: true,
                 glAccount: {
                     select: {
                         taxCategory: true,
@@ -310,6 +311,9 @@ export class SdExtPlatformSettlementService {
         )
         if (!treasury || prohibitedTreasuryGl) {
             throw new BadRequestException('Choose an active company bank treasury account linked to a posting-enabled asset account in the company chart of accounts.')
+        }
+        if (treasury.currencyCode !== currencyCode) {
+            throw new BadRequestException(`Receiving bank currency ${treasury.currencyCode} does not match payout currency ${currencyCode}.`)
         }
 
         const receivableGlId =
@@ -396,6 +400,31 @@ export class SdExtPlatformSettlementService {
             },
             update: {},
         })
+        // Recheck the persisted fingerprint after the upsert. Two requests
+        // with the same payout reference can arrive concurrently, so the
+        // earlier preflight read is not sufficient to protect the immutable
+        // amounts/bank details attached to that idempotency key.
+        if (
+            money(settlementRecord.grossReceivableAmount).minus(settlementGross).abs().gt(MONEY_TOLERANCE) ||
+            money(settlementRecord.deductionTotal).minus(fee).abs().gt(MONEY_TOLERANCE) ||
+            money(settlementRecord.netPayout).minus(net).abs().gt(MONEY_TOLERANCE) ||
+            settlementRecord.treasuryAccountId !== treasury.id ||
+            day(settlementRecord.settlementDate).getTime() !== day(settlementDate).getTime()
+        ) {
+            throw new ConflictException('This payout reference is already reserved with different settlement amounts or bank details.')
+        }
+        if (settlementRecord.status === 'POSTED') {
+            return {
+                created: false,
+                duplicate: true,
+                journalEntryId: settlementRecord.journalEntryId,
+                paymentNumber: settlementRecord.arPaymentId,
+                settlementStatus: tx.settlementStatus,
+            }
+        }
+        if (settlementRecord.status !== 'DRAFT') {
+            throw new ConflictException(`Marketplace payout is ${settlementRecord.status.toLowerCase()} and cannot be confirmed.`)
+        }
         const offsetClearingLines = await Promise.all(Array.from(actualBySnapshot.entries()).map(async ([snapshotId, amount]) => {
                 const snapshot = feeSnapshots.find((item) => item.id === snapshotId)
                 if (!snapshot || snapshot.offsetDeterminationKey === 'CUSTOMER_RECON' || !amount.gt(0)) return []

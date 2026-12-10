@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { Prisma } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import type { AuthRequestUser } from '../auth/auth.decorator'
@@ -229,6 +229,94 @@ export class FicoTreasurySettlementService {
             documentNumber: journalResult.documentNumber,
             duplicate: journalResult.duplicate,
             created: journalResult.created,
+        }
+    }
+
+    /**
+     * Link an imported bank credit to an already-posted marketplace payout.
+     * The payout journal is authoritative and already records cash received;
+     * this operation only reconciles the imported statement line and does not
+     * post another journal or AR receipt.
+     */
+    async matchMarketplacePayoutBankStatement(
+        input: { companyId: string; settlementId: string; bankStatementLineId: string },
+        user: Actor,
+    ) {
+        await this.access.assertAccess(user, input.companyId)
+        const settlement = await this.prisma.sdMarketplaceSettlement.findFirst({
+            where: { id: input.settlementId, companyId: input.companyId },
+            include: { treasuryAccount: true },
+        })
+        if (!settlement) throw new NotFoundException('Marketplace payout not found.')
+        const payoutJournal = settlement.journalEntryId
+            ? await this.prisma.ficoJournalEntry.findFirst({
+                  where: { id: settlement.journalEntryId, companyId: input.companyId },
+                  select: { id: true, documentNumber: true, status: true },
+              })
+            : null
+        if (settlement.status !== 'POSTED' || !payoutJournal || payoutJournal.status !== 'POSTED') {
+            throw new BadRequestException('Only a posted marketplace payout can be reconciled to a bank statement.')
+        }
+        if (settlement.bankReconciliationStatus === 'RECONCILED') {
+            if (settlement.bankStatementLineId === input.bankStatementLineId) {
+                return {
+                    settlementId: settlement.id,
+                    bankStatementLineId: settlement.bankStatementLineId,
+                    journalDocumentNumber: payoutJournal.documentNumber,
+                    duplicate: true,
+                }
+            }
+            throw new ConflictException('This payout is already reconciled to a different bank statement line.')
+        }
+
+        const line = await this.prisma.ficoTreasuryBankStatementLine.findFirst({
+            where: { id: input.bankStatementLineId, companyId: input.companyId },
+            include: { treasuryAccount: true },
+        })
+        if (!line) throw new NotFoundException('Bank statement line not found.')
+        if (line.status !== 'UNMATCHED') throw new ConflictException('Bank statement line is already matched.')
+        if (line.direction !== 'CREDIT') throw new BadRequestException('Marketplace payout reconciliation requires a bank credit statement line.')
+        if (line.treasuryAccountId !== settlement.treasuryAccountId) {
+            throw new BadRequestException('Statement line must belong to the receiving bank account selected for this payout.')
+        }
+        if (!money(line.amount).minus(money(settlement.netPayout)).abs().lte(new Decimal('0.01'))) {
+            throw new BadRequestException('Bank statement credit must match the actual marketplace cash payout.')
+        }
+        if (day(line.statementDate).getTime() < day(settlement.settlementDate).getTime()) {
+            throw new BadRequestException('Bank statement date cannot be earlier than the marketplace settlement date.')
+        }
+        const journalLine = await this.prisma.ficoTreasuryBankStatementLine.findFirst({
+            where: { journalEntryId: settlement.journalEntryId, id: { not: line.id } },
+            select: { id: true },
+        })
+        if (journalLine) throw new ConflictException('The payout journal is already matched to another bank statement line.')
+
+        const matchedAt = new Date()
+        await this.prisma.$transaction(async (tx) => {
+            const claim = await tx.sdMarketplaceSettlement.updateMany({
+                where: { id: settlement.id, status: 'POSTED', bankReconciliationStatus: 'PENDING' },
+                data: {
+                    bankStatementLineId: line.id,
+                    bankReconciliationStatus: 'RECONCILED',
+                    bankReconciledAt: matchedAt,
+                    bankReconciledBy: user?.id ?? null,
+                },
+            })
+            if (!claim.count) throw new ConflictException('Payout reconciliation changed while processing; reload the settlement.')
+            const lineClaim = await tx.ficoTreasuryBankStatementLine.updateMany({
+                where: { id: line.id, companyId: input.companyId, status: 'UNMATCHED' },
+                data: { status: 'MATCHED', journalEntryId: settlement.journalEntryId },
+            })
+            if (!lineClaim.count) throw new ConflictException('Bank statement line was matched by another reconciliation.')
+        }, { isolationLevel: 'Serializable' })
+
+        return {
+            settlementId: settlement.id,
+            bankStatementLineId: line.id,
+            journalEntryId: settlement.journalEntryId,
+            journalDocumentNumber: payoutJournal.documentNumber,
+            reconciledAt: matchedAt,
+            duplicate: false,
         }
     }
 

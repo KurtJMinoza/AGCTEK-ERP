@@ -7,6 +7,7 @@ import {
     FicoTaxReconciliationQueryDto,
     FicoTreasuryAccountQueryDto,
     ImportBankStatementDto,
+    MatchMarketplacePayoutBankStatementDto,
     ResolvePaymentAccountQueryDto,
     UpsertFicoTreasuryAccountDto,
 } from './dto/fico-treasury.dto'
@@ -89,6 +90,19 @@ export class FicoTreasuryController {
         @CurrentUser() user: AuthRequestUser,
     ) {
         return this.settlements.listBankStatement(companyId, treasuryAccountId, user)
+    }
+
+    @Post('marketplace-settlements/:settlementId/bank-reconciliation')
+    @RequirePermission('fico.treasury', 'update')
+    matchMarketplacePayoutBankStatement(
+        @Param('settlementId') settlementId: string,
+        @Body() dto: MatchMarketplacePayoutBankStatementDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.settlements.matchMarketplacePayoutBankStatement(
+            { ...dto, settlementId },
+            user,
+        )
     }
 
     @Get('payment-resolution')

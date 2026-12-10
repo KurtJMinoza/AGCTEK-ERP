@@ -242,7 +242,7 @@ describe('SdExtPlatformSettlementService', () => {
             ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1' }) },
             ficoTreasuryAccount: {
                 findFirst: jest.fn().mockResolvedValue({
-                    id: 'bank-26', glAccountId: 'bank-gl', accountKind: 'BANK',
+                    id: 'bank-26', glAccountId: 'bank-gl', accountKind: 'BANK', currencyCode: 'PHP',
                 }),
             },
             ficoGlAccount: { findFirst: jest.fn(), findUnique: jest.fn() },
@@ -347,7 +347,7 @@ describe('SdExtPlatformSettlementService', () => {
             paymentReference: string
         }> = []
         const updateFee = jest.fn().mockResolvedValue({})
-        const createSettlement = jest.fn().mockResolvedValue({ id: 'settlement-24', referenceNumber: 'MPS-EPT-000024-A1B2C3D4' })
+        const createSettlement = jest.fn(({ create }: { create: Record<string, unknown> }) => Promise.resolve({ ...create, id: 'settlement-24' }))
         const prisma: Record<string, unknown> = {
             sdExtPlatformTransaction: { findUnique: jest.fn().mockResolvedValue(tx), update: jest.fn().mockResolvedValue({}) },
             sdExternalPlatformTransactionFee: { update: updateFee },
@@ -365,7 +365,7 @@ describe('SdExtPlatformSettlementService', () => {
                     : { id: 'commission-expense', accountCode: 'MKT-COMM', accountName: 'Marketplace Commission Expense', accountType: 'EXPENSE', isReconciliationAccount: false, accountGroup: { name: 'Marketplace Expense', code: 'MKT_EXP' } }),
                 findUnique: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, accountCode: where.id })),
             },
-            ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank-24', glAccountId: 'bank-gl', accountCode: 'BANK-01', accountName: 'Operating Bank', accountKind: 'BANK' }) },
+            ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank-24', glAccountId: 'bank-gl', accountCode: 'BANK-01', accountName: 'Operating Bank', accountKind: 'BANK', currencyCode: 'PHP' }) },
             ficoTaxCode: { findFirst: jest.fn() },
             $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
         }
@@ -400,7 +400,7 @@ describe('SdExtPlatformSettlementService', () => {
         const posting = journalCalls[0]
         expect(posting.allocations).toEqual([{ openItemId: 'open-item-24', amount: expect.objectContaining({ s: 1 }) }])
         expect(posting.totalAmount.toString()).toBe('20000')
-        expect(posting.paymentReference).toBe('MPS-EPT-000024-A1B2C3D4')
+        expect(posting.paymentReference).toMatch(/^MPS-EPT-000024-[A-F0-9]{8}$/)
         expect(createSettlement.mock.calls[0][0].create).toEqual(expect.objectContaining({
             externalStatementId: null,
             referenceNumber: expect.stringMatching(/^MPS-EPT-000024-/),
@@ -434,12 +434,12 @@ describe('SdExtPlatformSettlementService', () => {
         const prisma: Record<string, unknown> = {
             sdExtPlatformTransaction: { findUnique: jest.fn().mockResolvedValue(tx), update: transactionUpdate },
             sdExternalPlatformTransactionFee: { update: jest.fn().mockResolvedValue({}) },
-            sdMarketplaceSettlement: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn().mockResolvedValue({ id: 'settlement-partial', referenceNumber: 'MPS-EPT-000026-ABC12345' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            sdMarketplaceSettlement: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn(({ create }: { create: Record<string, unknown> }) => Promise.resolve({ ...create, id: 'settlement-partial' })), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
             sdMarketplaceSettlementAllocation: { upsert: allocation },
             sdMarketplaceSettlementDeduction: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
             ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa' }) },
             ficoGlAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'expense', accountCode: 'EXP', accountName: 'Marketplace fee', accountType: 'EXPENSE', isReconciliationAccount: false, accountGroup: { name: 'Marketplace Expense', code: 'MKT_EXP' } }), findUnique: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, accountCode: where.id })) },
-            ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank', glAccountId: 'bank-gl', accountCode: 'BANK', accountName: 'Bank', accountKind: 'BANK' }) },
+            ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank', glAccountId: 'bank-gl', accountCode: 'BANK', accountName: 'Bank', accountKind: 'BANK', currencyCode: 'PHP' }) },
             ficoTaxCode: { findFirst: jest.fn() },
             $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
         }
@@ -540,7 +540,7 @@ describe('SdExtPlatformSettlementService', () => {
             sdExternalPlatformTransactionFee: { update: updateFee },
             sdMarketplaceSettlement: {
                 findUnique: jest.fn().mockResolvedValue(null),
-                upsert: jest.fn().mockResolvedValue({ id: 'settlement-22' }),
+                upsert: jest.fn(({ create }: { create: Record<string, unknown> }) => Promise.resolve({ ...create, id: 'settlement-22' })),
                 updateMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             sdMarketplaceSettlementAllocation: { upsert: jest.fn().mockResolvedValue({}) },
@@ -566,6 +566,7 @@ describe('SdExtPlatformSettlementService', () => {
                     id: 'bank-1',
                     glAccountId: 'bank-gl',
                     accountCode: 'BANK-1',
+                    currencyCode: 'PHP',
                 }),
             },
             $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),

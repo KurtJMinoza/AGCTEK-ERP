@@ -86,6 +86,12 @@ const ArClearingHistoryDialog = ({
                         </span>
                         <Tag>{history.openItem.status}</Tag>
                     </div>
+                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
+                        {history.openItem.dueDate ? <span>Original due date {formatFicoDate(history.openItem.dueDate)}</span> : null}
+                        {history.clearingDate ? <span>Cleared {new Date(history.clearingDate).toLocaleString()}</span> : null}
+                        {history.clearingReason ? <span>Reason {history.clearingReason}</span> : null}
+                        {history.traceability.transactionNumber ? <span>External sale {history.traceability.transactionNumber}</span> : null}
+                    </div>
                     <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 border-t border-gray-100 pt-2 text-xs dark:border-gray-700 sm:grid-cols-4">
                         <span>Original {history.balances.originalReceivableAmount}</span>
                         <span>Outstanding {history.balances.outstandingReceivableAmount}</span>
@@ -95,6 +101,40 @@ const ArClearingHistoryDialog = ({
                         <span>Reversed {history.balances.reversedAmount}</span>
                         <span>Adjusted {history.balances.adjustedAmount}</span>
                         <span>Total cleared {history.balances.totalClearedAmount}</span>
+                    </div>
+                </div>
+            ) : null}
+            {history ? (
+                <div className="mb-4 rounded-md border border-gray-200 p-3 text-sm dark:border-gray-700">
+                    <p className="mb-2 text-xs font-semibold heading-text">Financial document flow</p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+                        <span>
+                            Revenue journal:{' '}
+                            {history.openItem.document.journalEntry?.documentNumber ? (
+                                <a className="text-primary underline" href={`/modules/fico/journal-entries/${history.openItem.document.journalEntryId}`}>
+                                    {history.openItem.document.journalEntry.documentNumber}
+                                </a>
+                            ) : 'Not available'}
+                        </span>
+                        {history.traceability.settlementJournals.map((settlement) => (
+                            <span key={settlement.settlementId}>
+                                Settlement {settlement.settlementReference ?? settlement.settlementNumber}:{' '}
+                                {settlement.journalDocumentNumber && settlement.journalEntryId ? (
+                                    <a className="text-primary underline" href={`/modules/fico/journal-entries/${settlement.journalEntryId}`}>
+                                        {settlement.journalDocumentNumber}
+                                    </a>
+                                ) : 'Not posted'}
+                                {' · '}{settlement.bankReconciliationStatus === 'RECONCILED' ? 'Bank reconciled' : 'Bank reconciliation pending'}
+                            </span>
+                        ))}
+                        {history.openItem.document.reversalJournalEntryId ? (
+                            <span>
+                                Reversal journal:{' '}
+                                <a className="text-primary underline" href={`/modules/fico/journal-entries/${history.openItem.document.reversalJournalEntryId}`}>
+                                    {history.traceability.reversalJournal?.documentNumber ?? 'View reversal'}
+                                </a>
+                            </span>
+                        ) : null}
                     </div>
                 </div>
             ) : null}
@@ -126,17 +166,31 @@ const ArClearingHistoryDialog = ({
                             {event.reference ? (
                                 <span className="font-mono">{event.reference}</span>
                             ) : null}
-                            {event.journalDocumentNumber ? <span>Journal {event.journalDocumentNumber}</span> : null}
-                            {event.reversalJournalDocumentNumber ? (
-                                <span>
+                            {event.journalDocumentNumber && event.journalEntryId ? (
+                                <a className="text-primary underline" href={`/modules/fico/journal-entries/${event.journalEntryId}`}>
+                                    Journal {event.journalDocumentNumber}
+                                </a>
+                            ) : null}
+                            {event.reversalJournalDocumentNumber && event.reversalJournalEntryId ? (
+                                <a className="text-primary underline" href={`/modules/fico/journal-entries/${event.reversalJournalEntryId}`}>
                                     Reversal {event.reversalJournalDocumentNumber}
-                                </span>
+                                </a>
                             ) : null}
                             {event.reasonDetail ? <span>{event.reasonDetail}</span> : null}
                             {event.triggerEvent ? <span>Event {event.triggerEvent}</span> : null}
                             <span>{event.responsible === 'SYSTEM' ? 'System' : 'User'}{event.reversedBy ? ` · reversed by ${event.reversedBy}` : ''}</span>
                             {event.systemTimestamp ? <span>Posted {new Date(event.systemTimestamp).toLocaleString()}</span> : null}
                         </div>
+                        {event.settlement ? (
+                            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-600 dark:text-gray-300">
+                                <span>Settlement {event.settlement.settlementReference ?? event.settlement.settlementNumber}</span>
+                                <span>Cash received {event.settlement.actualCashReceived}</span>
+                                <span>Deductions {event.settlement.marketplaceDeductions}</span>
+                                <span>Total cleared {event.settlement.totalClearedAmount}</span>
+                                <span>Bank {event.settlement.bankAccountCode}</span>
+                                {event.settlement.bankStatementReference ? <span>Statement {event.settlement.bankStatementReference}</span> : null}
+                            </div>
+                        ) : null}
                     </div>
                 ))}
             </div>

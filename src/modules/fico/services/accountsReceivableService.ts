@@ -11,6 +11,7 @@ export type ArOpenItemRow = {
     originalAmount?: string | number
     currencyCode: string
     dueDate: string | null
+    clearedAt?: string | null
     baselineDate?: string | null
     status: string
     itemType: string
@@ -190,6 +191,8 @@ export type ArOpenItemClearingHistory = {
         direction: string
         status: string
         currencyCode: string
+        dueDate: string | null
+        clearedAt: string | null
         originalAmount: string
         openAmount: string
         document: {
@@ -215,6 +218,30 @@ export type ArOpenItemClearingHistory = {
         adjustedAmount: string
         totalClearedAmount: string
     }
+    traceability: {
+        transactionNumber: string | null
+        revenueJournal: { documentNumber: string | null; postedAt: string | null } | null
+        settlementJournals: Array<{
+            settlementId: string
+            settlementNumber: string
+            settlementReference: string | null
+            settlementDate: string
+            status: string
+            journalEntryId: string | null
+            journalDocumentNumber: string | null
+            reversalJournalEntryId: string | null
+            reversalJournalDocumentNumber: string | null
+            bankReconciliationStatus: string
+            bankStatementReference: string | null
+            bankAccountCode: string
+            grossReceivableAmount: string
+            actualCashReceived: string
+            marketplaceDeductions: string
+        }>
+        reversalJournal: { documentNumber: string | null } | null
+    }
+    clearingDate: string | null
+    clearingReason: string | null
     events: Array<{
         kind: 'PAYMENT' | 'CLEARING'
         role?: 'DEBIT' | 'CREDIT'
@@ -234,6 +261,24 @@ export type ArOpenItemClearingHistory = {
         triggerEvent?: string
         reversedBy?: string | null
         createdBy?: string | null
+        cashReceived?: string
+        grossClearedAmount?: string
+        settlement?: {
+            settlementNumber: string
+            settlementReference: string | null
+            settlementDate: string
+            bankReconciliationStatus: string
+            bankStatementReference: string | null
+            bankStatementDate: string | null
+            bankAccountCode: string
+            journalEntryId: string | null
+            journalDocumentNumber: string | null
+            reversalJournalEntryId: string | null
+            reversalJournalDocumentNumber: string | null
+            actualCashReceived: string
+            marketplaceDeductions: string
+            totalClearedAmount: string
+        } | null
     }>
 }
 

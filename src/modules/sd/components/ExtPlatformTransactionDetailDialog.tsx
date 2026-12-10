@@ -149,7 +149,7 @@ const TRANSPORT_NEXT: Record<string, string[]> = {
         'RETURNED',
     ],
     IN_TRANSIT: ['OUT_FOR_DELIVERY', 'DELIVERED', 'EXCEPTION', 'RETURNED'],
-    OUT_FOR_DELIVERY: ['IN_TRANSIT', 'DELIVERED', 'EXCEPTION', 'RETURNED'],
+    OUT_FOR_DELIVERY: ['DELIVERED', 'EXCEPTION', 'RETURNED'],
     EXCEPTION: [
         'PICKED_UP',
         'IN_TRANSIT',
@@ -548,6 +548,22 @@ function TransportationPanel({
     const shipment = pkg?.shipment ?? null
     const consignment = shipment?.courierConsignment ?? null
     const events = consignment?.events ?? []
+    const regressiveEventIds = new Set<string>()
+    let outForDeliveryRecorded = false
+    let exceptionSinceOutForDelivery = false
+    for (const event of events) {
+        if (event.status === 'EXCEPTION') {
+            exceptionSinceOutForDelivery = true
+            outForDeliveryRecorded = false
+        } else if (event.status === 'OUT_FOR_DELIVERY') {
+            outForDeliveryRecorded = true
+            exceptionSinceOutForDelivery = false
+        } else if (event.status === 'IN_TRANSIT') {
+            if (outForDeliveryRecorded && !exceptionSinceOutForDelivery) {
+                regressiveEventIds.add(event.id)
+            }
+        }
+    }
     const currentStatus =
         consignment?.status ??
         (shipment?.status === 'DELIVERED' ? 'DELIVERED' : null)
@@ -715,8 +731,9 @@ function TransportationPanel({
                 <Field label="Goods Issue">
                     {tx.goodsIssues?.find((issue) => issue.status === 'POSTED')
                         ?.documentNumber ??
-                        shipment?.goodsIssueId ??
-                        'Not posted'}
+                        (shipment?.goodsIssueId
+                            ? 'Posted · document number unavailable'
+                            : 'Not posted')}
                 </Field>
                 <Field label="Accounting">
                     {tx.accountingPostingStatus ?? tx.accountingStatus ?? 'Not posted'}
@@ -899,6 +916,7 @@ function TransportationPanel({
                                 <span className="font-medium">
                                     {TRANSPORT_LABEL[event.status] ??
                                         event.status}
+                                    {regressiveEventIds.has(event.id) ? ' · recorded after Out for Delivery' : ''}
                                 </span>
                                 <span className="text-gray-500">
                                     {event.source} ·{' '}
@@ -907,6 +925,11 @@ function TransportationPanel({
                                 {event.note ? (
                                     <span className="w-full text-gray-500">
                                         {event.note}
+                                    </span>
+                                ) : null}
+                                {regressiveEventIds.has(event.id) ? (
+                                    <span className="w-full text-amber-700 dark:text-amber-300">
+                                        Historical carrier status regression retained for audit. New SCM updates now reject this transition.
                                     </span>
                                 ) : null}
                             </li>
@@ -1929,16 +1952,6 @@ export default function ExtPlatformTransactionDetailDialog({
                                         {tx.customer.customerNumber}
                                     </span>
                                 ) : null}
-                            </Field>
-                            <Field label="Courier / Tracking">
-                                {[tx.courierName, tx.trackingNumber]
-                                    .filter(Boolean)
-                                    .join(' · ') || null}
-                            </Field>
-                            <Field label="Package / POD Ref">
-                                {[tx.packageReference, tx.proofOfDeliveryRef]
-                                    .filter(Boolean)
-                                    .join(' · ') || null}
                             </Field>
                         </dl>
                     </Panel>

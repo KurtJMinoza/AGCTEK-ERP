@@ -10,6 +10,7 @@ import Dialog from '@/components/ui/Dialog'
 import {
     treasuryService,
     type TreasuryAccount,
+    type TreasuryBankStatementLine,
 } from '@/modules/fico/services/treasuryService'
 import {
     fetchExtPlatformAccounting,
@@ -23,6 +24,7 @@ import { updateExternalPlatformShop } from '../services/extPlatformService'
 import AutomaticJournalSection from './AutomaticJournalSection'
 import type { ExternalPlatformFeeSnapshot } from '../types/extPlatform'
 import { accountsReceivableService } from '@/modules/fico/services/accountsReceivableService'
+import usePermissions from '@/utils/hooks/usePermissions'
 
 const manilaBusinessDate = () =>
     new Intl.DateTimeFormat('en-CA', {
@@ -89,6 +91,10 @@ export default function ExtPlatformAccountingPanel({
     grossAmount,
     shopId,
 }: Props) {
+    const { can } = usePermissions()
+    const canConfirmPayout = can('fico.accounts-receivable', 'create')
+    const canReconcileBank = can('fico.treasury', 'update')
+    const canReversePayout = can('fico.journal-reversal', 'create')
     const [loading, setLoading] = useState(true)
     const [snapshot, setSnapshot] =
         useState<ExtPlatformAccountingSnapshot | null>(null)
@@ -125,6 +131,12 @@ export default function ExtPlatformAccountingPanel({
     const [settlementReversalError, setSettlementReversalError] = useState<string | null>(null)
     const [salesReversalReconSaving, setSalesReversalReconSaving] = useState(false)
     const [salesReversalReconError, setSalesReversalReconError] = useState<string | null>(null)
+    const [bankReconSettlementId, setBankReconSettlementId] = useState('')
+    const [bankStatementLines, setBankStatementLines] = useState<TreasuryBankStatementLine[]>([])
+    const [bankStatementLineId, setBankStatementLineId] = useState('')
+    const [bankReconLoading, setBankReconLoading] = useState(false)
+    const [bankReconSaving, setBankReconSaving] = useState(false)
+    const [bankReconError, setBankReconError] = useState<string | null>(null)
 
     useEffect(() => {
         let active = true
@@ -259,6 +271,45 @@ export default function ExtPlatformAccountingPanel({
             setSettlementReversalError(err instanceof Error ? err.message : 'Unable to reverse marketplace payout.')
         } finally {
             setSettlementReversalSaving(false)
+        }
+    }
+
+    const findBankStatementLines = async (settlementId: string, bankAccountCode: string, netPayout: string) => {
+        setBankReconSettlementId(settlementId)
+        setBankStatementLineId('')
+        setBankReconError(null)
+        setBankReconLoading(true)
+        try {
+            const lines = await treasuryService.listBankStatementLines(companyId)
+            setBankStatementLines(lines.filter((line) =>
+                line.status === 'UNMATCHED' &&
+                line.direction === 'CREDIT' &&
+                line.treasuryAccount.accountCode === bankAccountCode &&
+                Math.abs(Number(line.amount) - Number(netPayout)) <= 0.01,
+            ))
+        } catch (err) {
+            setBankReconError(err instanceof Error ? err.message : 'Unable to load bank statement lines.')
+        } finally {
+            setBankReconLoading(false)
+        }
+    }
+
+    const reconcileMarketplacePayout = async () => {
+        if (!bankReconSettlementId || !bankStatementLineId) return
+        setBankReconSaving(true)
+        setBankReconError(null)
+        try {
+            await treasuryService.matchMarketplacePayout(bankReconSettlementId, {
+                companyId,
+                bankStatementLineId,
+            })
+            setBankReconSettlementId('')
+            setBankStatementLineId('')
+            setSnapshot(await fetchExtPlatformAccounting(transactionId, companyId))
+        } catch (err) {
+            setBankReconError(err instanceof Error ? err.message : 'Unable to reconcile the bank payout.')
+        } finally {
+            setBankReconSaving(false)
         }
     }
 
@@ -784,9 +835,7 @@ export default function ExtPlatformAccountingPanel({
                                                 >
                                                     {deduction.description ??
                                                         deduction.classification}
-                                                    : {deduction.amount} · G/L{' '}
-                                                    {deduction.glAccountCode ??
-                                                        deduction.glAccountId}
+                                                    : {deduction.amount}{deduction.glAccountCode ? ` · G/L ${deduction.glAccountCode}` : ''}
                                                 </p>
                                             ),
                                         )}
@@ -797,6 +846,39 @@ export default function ExtPlatformAccountingPanel({
                                         Journal {settlement.journalDocumentNumber ?? 'posted'}
                                     </p>
                                 )}
+                                <p className="mt-1 text-[11px] text-gray-500">
+                                    Bank reconciliation · {settlement.bankReconciliationStatus === 'RECONCILED'
+                                        ? `Matched${settlement.bankStatementReference ? ` to ${settlement.bankStatementReference}` : ''}${settlement.bankStatementDate ? ` on ${settlement.bankStatementDate}` : ''}`
+                                        : 'Pending statement match'}
+                                </p>
+                                {canReconcileBank && settlement.status === 'POSTED' && settlement.bankReconciliationStatus !== 'RECONCILED' ? (
+                                    <div className="mt-2 space-y-2">
+                                        {bankReconSettlementId === settlement.id ? (
+                                            <>
+                                                <Select
+                                                    aria-label="Matching bank deposit statement line"
+                                                    placeholder={bankReconLoading ? 'Loading bank credits…' : 'Select matching bank credit'}
+                                                    options={bankStatementLines.map((line) => ({
+                                                        value: line.id,
+                                                        label: `${line.statementDate.slice(0, 10)} · ${line.reference ?? line.externalId} · ${line.amount}`,
+                                                    }))}
+                                                    value={bankStatementLines
+                                                        .map((line) => ({ value: line.id, label: `${line.statementDate.slice(0, 10)} · ${line.reference ?? line.externalId} · ${line.amount}` }))
+                                                        .find((option) => option.value === bankStatementLineId) ?? null}
+                                                    onChange={(option) => setBankStatementLineId((option as { value?: string } | null)?.value ?? '')}
+                                                />
+                                                {!bankReconLoading && bankStatementLines.length === 0 ? <p className="text-[11px] text-gray-500">No unmatched bank credit matches this account and payout amount. Import the statement line in FICO Treasury, then try again.</p> : null}
+                                                {bankReconError ? <p role="alert" className="text-xs text-red-600">{bankReconError}</p> : null}
+                                                <div className="flex gap-2">
+                                                    <Button size="sm" variant="solid" loading={bankReconSaving} disabled={!bankStatementLineId || bankReconLoading || bankReconSaving} onClick={() => void reconcileMarketplacePayout()}>Match deposit</Button>
+                                                    <Button size="sm" variant="plain" disabled={bankReconSaving} onClick={() => { setBankReconSettlementId(''); setBankReconError(null) }}>Cancel</Button>
+                                                </div>
+                                            </>
+                                        ) : (
+                                            <Button size="sm" variant="plain" loading={bankReconLoading} onClick={() => void findBankStatementLines(settlement.id, settlement.bankAccountCode, settlement.netPayout)}>Reconcile bank deposit</Button>
+                                        )}
+                                    </div>
+                                ) : null}
                                 {snapshot.settlementJournalReview?.filter((item) => item.settlementId === settlement.id).map((item) => (
                                     <div key={item.settlementId} className="mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                                         <p className="font-semibold">Reconciliation review · {item.journalDocumentNumber ?? 'journal'}</p>
@@ -815,7 +897,7 @@ export default function ExtPlatformAccountingPanel({
                                         Reversal journal {settlement.reversalJournalDocumentNumber ?? 'posted'}
                                     </p>
                                 )}
-                                {['POSTED', 'DRAFT'].includes(settlement.status) && settlement.journalEntryId && snapshot.settlementJournalReview?.some((item) => item.settlementId === settlement.id) && (
+                                {canReversePayout && ['POSTED', 'DRAFT'].includes(settlement.status) && settlement.journalEntryId && snapshot.settlementJournalReview?.some((item) => item.settlementId === settlement.id) && (
                                     <div className="mt-2">
                                         {settlementReversalId === settlement.id ? (
                                             <div className="space-y-2">
@@ -839,7 +921,7 @@ export default function ExtPlatformAccountingPanel({
                     </div>
                 </div>
             ) : null}
-            {receivable &&
+            {canConfirmPayout && receivable &&
             snapshot?.settlementStatus !== 'SETTLED' &&
             ['SHIPPED', 'DELIVERED', 'COMPLETED', 'APPROVED'].includes(
                 status,

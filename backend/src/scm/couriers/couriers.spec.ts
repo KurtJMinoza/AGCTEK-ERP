@@ -53,6 +53,9 @@ describe('couriers.rules', () => {
         expect(() => assertCourierTransition('DELIVERED', 'IN_TRANSIT', true)).toThrow(
             BadRequestException,
         )
+        expect(() => assertCourierTransition('OUT_FOR_DELIVERY', 'IN_TRANSIT', true)).toThrow(
+            BadRequestException,
+        )
         expect(() => assertCourierTransition('PICKED_UP', 'CANCELLED', true)).toThrow(
             BadRequestException,
         )

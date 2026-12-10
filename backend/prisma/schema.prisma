@@ -6120,6 +6120,7 @@ model FicoTreasuryBankStatementLine {
   journalEntryId    String?             @unique
   journalEntry      FicoJournalEntry?   @relation("FicoBankStatementJournal", fields: [journalEntryId], references: [id], onDelete: SetNull)
   apPayment         FicoApPayment?
+  marketplaceSettlement SdMarketplaceSettlement?
   createdAt         DateTime            @default(now())
 
   @@unique([treasuryAccountId, externalId])
@@ -11816,6 +11817,11 @@ model SdMarketplaceSettlement {
   journalEntryId         String?                             @unique
   reversalJournalEntryId String?                             @unique
   arPaymentId            String?                             @unique
+  bankStatementLineId    String?                             @unique
+  bankStatementLine      FicoTreasuryBankStatementLine?      @relation(fields: [bankStatementLineId], references: [id], onDelete: SetNull)
+  bankReconciliationStatus String                            @default("PENDING") // PENDING | RECONCILED
+  bankReconciledAt        DateTime?
+  bankReconciledBy        String?
   disputeReason          String?
   exceptionCode          String?
   exceptionMessage       String?

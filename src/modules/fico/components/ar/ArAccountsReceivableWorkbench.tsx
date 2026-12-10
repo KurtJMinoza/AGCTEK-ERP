@@ -151,13 +151,17 @@ function buildOpenItemColumns(options?: {
                     <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
                         {formatFicoDate(row.original.dueDate)}
                     </span>
-                    <span className="text-[11px] text-gray-400">
-                        {Number(row.original.daysUntilDue ?? 0) > 0
-                            ? `Due in ${row.original.daysUntilDue}d`
-                            : Number(row.original.overdueDays ?? 0) > 0
-                              ? `${row.original.overdueDays}d overdue`
-                              : 'Due today'}
-                    </span>
+                    {['OPEN', 'PARTIALLY_CLEARED'].includes(row.original.status) && Number(row.original.openAmount) > 0 ? (
+                        <span className="text-[11px] text-gray-400">
+                            {Number(row.original.daysUntilDue ?? 0) > 0
+                                ? `Due in ${row.original.daysUntilDue}d`
+                                : Number(row.original.overdueDays ?? 0) > 0
+                                  ? `${row.original.overdueDays}d overdue`
+                                  : 'Due today'}
+                        </span>
+                    ) : row.original.clearedAt ? (
+                        <span className="text-[11px] text-gray-400">Cleared {formatFicoDate(row.original.clearedAt)}</span>
+                    ) : null}
                 </div>
             ),
         },

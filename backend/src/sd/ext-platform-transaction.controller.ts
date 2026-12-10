@@ -344,10 +344,7 @@ export class ExtPlatformTransactionController {
     }
 
     @Post('transactions/:id/settlement')
-    @RequirePermission(
-        ['sd.ext-platform-sales', 'fico.journal-entries'],
-        'update',
-    )
+    @RequirePermission('fico.accounts-receivable', 'create')
     recordSettlement(
         @Param('id') id: string,
         @Body() dto: RecordExtPlatformSettlementDto,
