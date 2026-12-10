@@ -394,6 +394,20 @@ export default function ExtPlatformSalesDashboard() {
                 ),
             },
             {
+                header: 'Financial status',
+                id: 'financialStatuses',
+                size: 190,
+                minSize: 170,
+                enableSorting: false,
+                cell: ({ row }) => {
+                    const tx = row.original
+                    const accounting = tx.accountingPostingStatus ?? tx.accountingStatus ?? 'NOT_POSTED'
+                    const settlement = tx.financialSettlementStatus ?? (tx.settlementStatus === 'PARTIAL' ? 'PARTIALLY_SETTLED' : tx.settlementStatus ?? 'PENDING')
+                    const canRecordPayout = settlement === 'PENDING' && ['SHIPPED', 'DELIVERED', 'COMPLETED', 'APPROVED'].includes(tx.status)
+                    return <div className="space-y-1 text-[11px]"><div><span className="text-gray-500">Accounting </span><span className="font-medium">{accounting.replaceAll('_', ' ')}</span></div><div><span className="text-gray-500">Settlement </span><span className="font-medium">{settlement.replaceAll('_', ' ')}</span></div>{canRecordPayout ? <div className="pt-0.5"><p className="text-gray-500">Awaiting actual marketplace payout.</p><Button size="xs" variant="plain" className="!h-6 !px-0 !text-blue-600" onClick={() => void openDetail(tx)}>Open transaction</Button></div> : null}</div>
+                },
+            },
+            {
                 header: '',
                 id: 'actions',
                 size: 148,

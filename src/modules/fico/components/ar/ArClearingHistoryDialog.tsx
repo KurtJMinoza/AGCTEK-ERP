@@ -32,16 +32,28 @@ const ArClearingHistoryDialog = ({
 
     useEffect(() => {
         if (!open || !openItemId) return
-        setLoading(true)
-        setError('')
-        void accountsReceivableService
-            .fetchOpenItemClearingHistory(openItemId, companyId)
-            .then(setHistory)
-            .catch((err) => {
-                setHistory(null)
-                setError(err instanceof Error ? err.message : 'Unable to load history.')
-            })
-            .finally(() => setLoading(false))
+        let active = true
+        void Promise.resolve().then(() => {
+            if (!active) return
+            setLoading(true)
+            setError('')
+            return accountsReceivableService
+                .fetchOpenItemClearingHistory(openItemId, companyId)
+                .then((result) => {
+                    if (active) setHistory(result)
+                })
+                .catch((err) => {
+                    if (!active) return
+                    setHistory(null)
+                    setError(err instanceof Error ? err.message : 'Unable to load history.')
+                })
+                .finally(() => {
+                    if (active) setLoading(false)
+                })
+        })
+        return () => {
+            active = false
+        }
     }, [open, openItemId, companyId])
 
     return (
@@ -63,9 +75,8 @@ const ArClearingHistoryDialog = ({
                         <span>
                             {history.openItem.itemType} · {history.openItem.direction}
                         </span>
-                        <span className="font-mono text-xs">
-                            {history.openItem.id.slice(-10)}
-                        </span>
+                        <span>{history.openItem.document.referenceNumber || history.openItem.document.journalEntry?.documentNumber || 'AR item'}</span>
+                        {history.openItem.document.reasonCode ? <Tag>{history.openItem.document.reasonCode}</Tag> : null}
                         <span>
                             Open{' '}
                             {formatMoney(
@@ -74,6 +85,16 @@ const ArClearingHistoryDialog = ({
                             )}
                         </span>
                         <Tag>{history.openItem.status}</Tag>
+                    </div>
+                    <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 border-t border-gray-100 pt-2 text-xs dark:border-gray-700 sm:grid-cols-4">
+                        <span>Original {history.balances.originalReceivableAmount}</span>
+                        <span>Outstanding {history.balances.outstandingReceivableAmount}</span>
+                        <span>Customer collections {history.balances.actualCollectedAmount}</span>
+                        <span>Marketplace payout {history.balances.marketplacePayoutAmount}</span>
+                        <span>Marketplace fees {history.balances.marketplaceFeeAmount}</span>
+                        <span>Reversed {history.balances.reversedAmount}</span>
+                        <span>Adjusted {history.balances.adjustedAmount}</span>
+                        <span>Total cleared {history.balances.totalClearedAmount}</span>
                     </div>
                 </div>
             ) : null}
@@ -90,6 +111,7 @@ const ArClearingHistoryDialog = ({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
                                 <Tag>{event.kind}</Tag>
+                                {event.reasonCode ? <Tag>{event.reasonCode}</Tag> : null}
                                 {event.role ? (
                                     <Tag className="bg-gray-100">{event.role}</Tag>
                                 ) : null}
@@ -104,11 +126,16 @@ const ArClearingHistoryDialog = ({
                             {event.reference ? (
                                 <span className="font-mono">{event.reference}</span>
                             ) : null}
-                            {event.reversalJournalEntryId ? (
+                            {event.journalDocumentNumber ? <span>Journal {event.journalDocumentNumber}</span> : null}
+                            {event.reversalJournalDocumentNumber ? (
                                 <span>
-                                    Reversal JE {event.reversalJournalEntryId.slice(-8)}
+                                    Reversal {event.reversalJournalDocumentNumber}
                                 </span>
                             ) : null}
+                            {event.reasonDetail ? <span>{event.reasonDetail}</span> : null}
+                            {event.triggerEvent ? <span>Event {event.triggerEvent}</span> : null}
+                            <span>{event.responsible === 'SYSTEM' ? 'System' : 'User'}{event.reversedBy ? ` · reversed by ${event.reversedBy}` : ''}</span>
+                            {event.systemTimestamp ? <span>Posted {new Date(event.systemTimestamp).toLocaleString()}</span> : null}
                         </div>
                     </div>
                 ))}

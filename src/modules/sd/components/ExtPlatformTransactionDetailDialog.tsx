@@ -163,7 +163,17 @@ const TRANSPORT_NEXT: Record<string, string[]> = {
 const money = (value: number | string | null | undefined) =>
     formatSdMoney(Number(value ?? 0))
 const dateTime = (value?: string | null) =>
-    value ? dayjs(value).format('MMM D, YYYY · h:mm A') : '—'
+    value
+        ? new Intl.DateTimeFormat('en-PH', {
+              dateStyle: 'medium',
+              timeStyle: 'short',
+              timeZone: 'Asia/Manila',
+          }).format(new Date(value))
+        : '—'
+const dateOnly = (value?: string | null) =>
+    value
+        ? new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeZone: 'Asia/Manila' }).format(new Date(value))
+        : '—'
 
 /** 9-step fulfillment tracker; a voided transaction shows a single red state with its reason. */
 function StatusTracker({ tx }: { tx: ExtPlatformTransaction }) {
@@ -483,16 +493,6 @@ function MmWarehousePanel({
                         : null}
                 </Field>
             </dl>
-            {pkg ? (
-                <p className="mt-2 text-xs text-gray-500">
-                    {pkg.packingListNumber
-                        ? `Packing list ${pkg.packingListNumber} · `
-                        : ''}
-                    {pkg.shipment?.reference
-                        ? `SCM shipment ${pkg.shipment.reference}`
-                        : 'SCM shipment pending package release'}
-                </p>
-            ) : null}
             {needsRelease ? (
                 <p className="mt-2 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
                     The package is packed but not released to SCM yet — use Mark
@@ -695,10 +695,8 @@ function TransportationPanel({
                         'Not provided'}
                 </Field>
                 <Field label="Package reference">{pkg?.packageNumber}</Field>
-                <Field label="Warehouse">
-                    {pkg?.warehouse
-                        ? `${pkg.warehouse.code} · ${pkg.warehouse.name}`
-                        : null}
+                <Field label="Packing list">
+                    {pkg?.packingListNumber ?? 'Not recorded'}
                 </Field>
                 <Field label="Delivery address">
                     {pkg?.shipToAddress ?? shipment?.destAddress}
@@ -721,7 +719,7 @@ function TransportationPanel({
                         'Not posted'}
                 </Field>
                 <Field label="Accounting">
-                    {tx.accountingStatus ?? 'Not posted'}
+                    {tx.accountingPostingStatus ?? tx.accountingStatus ?? 'Not posted'}
                 </Field>
                 <Field label="Shipping label">
                     {consignment?.labelUrl ? (
@@ -1217,9 +1215,10 @@ export default function ExtPlatformTransactionDetailDialog({
                             Fulfillment: {tx.fulfillmentStatus}
                         </StatusBadge>
                     ) : null}
-                    {tx.accountingStatus ? (
-                        <span className="inline-flex items-center gap-1 text-xs text-gray-500">Accounting: <AccountingStatusBadge status={tx.accountingStatus} /></span>
+                    {tx.accountingPostingStatus || tx.accountingStatus ? (
+                        <span className="inline-flex items-center gap-1 text-xs text-gray-500">Accounting Posting: <AccountingStatusBadge status={tx.accountingPostingStatus ?? tx.accountingStatus} /></span>
                     ) : null}
+                    <span className="inline-flex items-center gap-1 text-xs text-gray-500">Financial Settlement: <StatusBadge tone={tx.financialSettlementStatus === 'SETTLED' ? 'success' : tx.financialSettlementStatus === 'PARTIALLY_SETTLED' || tx.settlementStatus === 'PARTIAL' ? 'warning' : 'info'}>{(tx.financialSettlementStatus ?? (tx.settlementStatus === 'PARTIAL' ? 'PARTIALLY_SETTLED' : tx.settlementStatus ?? 'PENDING')).replaceAll('_', ' ')}</StatusBadge></span>
                 </span>
             }
             description={`${tx.salesSource.name} sale · ${dayjs(tx.transactionDate).format('MMMM D, YYYY')} · ${tx.company?.name ?? ''} · Revenue Policy: ${tx.salesSource?.revenueRecognitionPolicy ?? 'ON_DELIVERY'}`}
@@ -1310,12 +1309,7 @@ export default function ExtPlatformTransactionDetailDialog({
                         </div>
                     ) : null}
                     {tx.status === 'COMPLETED' &&
-                    tx.accountingStatus === 'AWAITING_SETTLEMENT' ? (
-                        <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
-                            Awaiting marketplace settlement. Revenue and inventory journals have been successfully posted. Marketplace fees and settlement entries will be posted upon payout.
-                        </div>
-                    ) : tx.status === 'COMPLETED' &&
-                    ['POSTING_FAILED', 'PARTIALLY_POSTED'].includes(tx.accountingStatus ?? '') ? (
+                    ['FAILED', 'POSTING_FAILED', 'PARTIALLY_POSTED'].includes(tx.accountingPostingStatus ?? tx.accountingStatus ?? '') ? (
                         <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
                             FICO journals are incomplete. Review the accounting
                             events below for the posting error.
@@ -2238,7 +2232,11 @@ export default function ExtPlatformTransactionDetailDialog({
                                                         ? ` · line ${fee.lineNumber}`
                                                         : ''}
                                                     <span className="mt-0.5 block text-[10px] text-gray-400">
-                                                        {fee.recognitionMode === 'ESTIMATED' ? 'Estimated' : 'Confirmed'}
+                                                        {fee.recognitionPolicy === 'AT_SETTLEMENT' && ['SETTLED', 'PARTIALLY_SETTLED'].includes(tx.settlementStatus ?? '')
+                                                            ? 'Actual'
+                                                            : fee.actualAmount != null
+                                                              ? 'Confirmed'
+                                                              : 'Estimated'}
                                                         {' · '}
                                                         {fee.recognitionPolicy === 'AT_SETTLEMENT' ? 'Recognize at payout' : 'Recognize when incurred'}
                                                         {' · '}
@@ -2251,7 +2249,7 @@ export default function ExtPlatformTransactionDetailDialog({
                                                                 : fee.actualAmount != null
                                                                   ? 'Confirmed'
                                                                   : 'Estimated'}
-                                                        {fee.journalEntryId ? ` · Journal ${fee.journalEntryId}` : ''}
+                                                        {fee.journalEntryId ? ' · Journal posted' : ''}
                                                     </span>
                                                 </span>
                                                 <span className="shrink-0 tabular-nums">
@@ -2296,14 +2294,12 @@ export default function ExtPlatformTransactionDetailDialog({
                                         ? paymentMethodLabel(tx.paymentMethod)
                                         : null}
                                 </Field>
-                                <Field label="Settlement status">
-                                    {tx.settlementStatus ?? 'PENDING'}
-                                    {tx.settledAt
-                                        ? ` · ${dateTime(tx.settledAt)}`
-                                        : null}
+                                <Field label="Financial settlement">
+                                    {tx.financialSettlementStatus ?? (tx.settlementStatus === 'PARTIAL' ? 'PARTIALLY_SETTLED' : tx.settlementStatus ?? 'PENDING')}
+                                    {tx.settledAt ? ` · Settlement date ${dateOnly(tx.settledAt)}` : null}
                                 </Field>
-                                <Field label="Accounting status">
-                                    {tx.accountingStatus ?? 'NOT_POSTED'}
+                                <Field label="Accounting posting">
+                                    {tx.accountingPostingStatus ?? tx.accountingStatus ?? 'NOT_POSTED'}
                                 </Field>
                                 <Field label="Settlement / payout ref.">
                                     {tx.settlementReference ? (
@@ -2338,6 +2334,7 @@ export default function ExtPlatformTransactionDetailDialog({
                     status={tx.status}
                     feeSnapshots={tx.feeSnapshots ?? []}
                     grossAmount={String(tx.grandTotal)}
+                    shopId={tx.shopId}
                 />
             </div>
         </FormDialog>

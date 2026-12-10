@@ -15,7 +15,19 @@ export type TreasuryAccount = {
     providerCode: string | null
     bankName: string | null
     accountNumberMask: string | null
-    glAccount: { id: string; accountCode: string; accountName: string }
+    glAccount: {
+        id: string
+        accountCode: string
+        accountName: string
+        accountType?: string
+        status?: string
+        isPostingAccount?: boolean
+        allowAutomaticPosting?: boolean
+        isReconciliationAccount?: boolean
+        taxCategory?: string | null
+        chartOfAccountsId?: string
+        accountGroup?: { code: string; name: string }
+    }
     branch?: { id: string; code: string; name: string } | null
 }
 
@@ -63,18 +75,23 @@ export const treasuryService = {
             )
             return data
         } catch (e) {
-            throw toApiError(e)
+            throw toApiError(e, 'Unable to load treasury accounts.')
         }
     },
 
     async saveAccount(body: Record<string, unknown>, accountId?: string) {
         try {
-            const url = accountId ? `${BASE}/accounts/${accountId}` : `${BASE}/accounts`
+            const url = accountId
+                ? `${BASE}/accounts/${accountId}`
+                : `${BASE}/accounts`
             const method = accountId ? 'put' : 'post'
-            const { data } = await ErpAxiosBase[method]<TreasuryAccount>(url, body)
+            const { data } = await ErpAxiosBase[method]<TreasuryAccount>(
+                url,
+                body,
+            )
             return data
         } catch (e) {
-            throw toApiError(e)
+            throw toApiError(e, 'Unable to save treasury account.')
         }
     },
 
@@ -85,16 +102,19 @@ export const treasuryService = {
             )
             return data
         } catch (e) {
-            throw toApiError(e)
+            throw toApiError(e, 'Unable to load treasury settlements.')
         }
     },
 
     async createSettlement(body: Record<string, unknown>) {
         try {
-            const { data } = await ErpAxiosBase.post(`${BASE}/settlements`, body)
+            const { data } = await ErpAxiosBase.post(
+                `${BASE}/settlements`,
+                body,
+            )
             return data
         } catch (e) {
-            throw toApiError(e)
+            throw toApiError(e, 'Unable to create treasury settlement.')
         }
     },
 
@@ -113,7 +133,7 @@ export const treasuryService = {
             )
             return data
         } catch (e) {
-            throw toApiError(e)
+            throw toApiError(e, 'Unable to load tax reconciliation.')
         }
     },
 }

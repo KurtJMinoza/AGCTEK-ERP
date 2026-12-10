@@ -335,6 +335,86 @@ describe('External platform pricing and fee configuration', () => {
         expect(include).toHaveProperty('taxCode')
     })
 
+    it('saves fee account IDs without writing an offset account code column that is not on the fee-rule model', async () => {
+        const create = jest.fn().mockImplementation(({ data }) =>
+            Promise.resolve({ id: 'fee-rule-1', ...data }),
+        )
+        const db = {
+            sdExternalPlatformFeeRule: {
+                findFirst: jest.fn().mockResolvedValue(null),
+                create,
+            },
+            ficoCompanyAccountingSettings: {
+                findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'chart-1' }),
+            },
+            ficoGlAccount: {
+                findFirst: jest.fn().mockImplementation(({ where }) =>
+                    Promise.resolve(
+                        where.id === 'fee-expense'
+                            ? {
+                                  accountCode: '6100',
+                                  accountName: 'Marketplace Fees and Commissions Expense',
+                                  accountType: 'EXPENSE',
+                                  isReconciliationAccount: false,
+                                  reconciliationType: null,
+                                  accountGroup: { code: 'OPEX', name: 'Operating Expenses' },
+                              }
+                            : {
+                                  accountCode: '110300',
+                                  accountName: 'Marketplace Clearing',
+                                  accountType: 'ASSET',
+                                  isReconciliationAccount: false,
+                                  reconciliationType: null,
+                                  accountGroup: { code: 'ASSET', name: 'Current Assets' },
+                              },
+                    ),
+                ),
+            },
+            sdExternalPlatformFeeAuditLog: { create: jest.fn() },
+        }
+        const service = new ExternalPlatformConfigurationService({
+            sdSalesSource: {
+                findUnique: jest.fn().mockResolvedValue({
+                    id: 'ss_shopee',
+                    code: 'SHOPEE',
+                    isActive: true,
+                }),
+            },
+            sdExternalPlatformShop: { findMany: jest.fn().mockResolvedValue([]) },
+            $transaction: jest
+                .fn()
+                .mockImplementation((callback: (tx: unknown) => Promise<unknown>) => callback(db)),
+        } as never)
+
+        await service.bulkSaveFeeRules({
+            salesSourceId: 'ss_shopee',
+            companyId: 'company-1',
+            items: [
+                {
+                    name: 'Commission Fee',
+                    classification: 'COMMISSION',
+                    calculationMethod: 'PERCENTAGE',
+                    rate: 5,
+                    glAccountId: 'fee-expense',
+                    offsetAccountId: 'marketplace-clearing',
+                    validFrom: '2026-12-09',
+                    productId: 'product-1',
+                },
+            ],
+        } as never)
+
+        expect(create).toHaveBeenCalledTimes(1)
+        const createData = create.mock.calls[0][0].data
+        expect(createData).toEqual(
+            expect.objectContaining({
+                glAccountId: 'fee-expense',
+                glAccountCode: '6100',
+                offsetAccountId: 'marketplace-clearing',
+            }),
+        )
+        expect(createData).not.toHaveProperty('offsetAccountCode')
+    })
+
     it('hard deletes a fee rule and records the previous configuration in audit', async () => {
         const rule = {
             id: 'fee-1',

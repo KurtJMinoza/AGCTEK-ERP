@@ -1311,7 +1311,7 @@ describe('ExtPlatformTransactionService stock movement on approval', () => {
 
         const result = await service.findById('tx-1')
 
-        expect(result.accountingStatus).toBe('FULLY_POSTED')
+        expect(result.accountingStatus).toBe('POSTED')
         expect(result.goodsIssues).toEqual([
             { documentNumber: 'GI-1', status: 'POSTED' },
         ])

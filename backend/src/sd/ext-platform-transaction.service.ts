@@ -62,11 +62,12 @@ import { parseCalendarDateString } from '../mm/common/calendar-date.util'
 import { resolveSellableProductExpiry } from './sd-product-expiry.util'
 import { FicoSdAccountingBridgeService } from '../fico/fico-sd-accounting-bridge.service'
 import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
-import { extPlatformAccountingStatus } from './ext-platform-accounting-status'
+import { extPlatformAccountingStatus, extPlatformFeeRecognitionStatus } from './ext-platform-accounting-status'
 import type { AuthRequestUser } from '../auth/auth.decorator'
 import { FicoAccountingEventsService } from '../fico/fico-accounting-events.service'
 import { ExternalPlatformPricingService } from './external-platform-pricing.service'
 import { PermissionsService } from '../permissions/permissions.service'
+import { resolveSdActors } from './sd-user-actor.util'
 import {
     ExternalPlatformConfigurationService,
     type ResolvedExternalPlatformFees,
@@ -202,7 +203,32 @@ const TX_INCLUDE = {
         orderBy: { lineNumber: 'asc' as const },
     },
     feeSnapshots: { orderBy: { createdAt: 'asc' as const } },
+    ficoArDocument: { select: { openItem: { select: { status: true, originalAmount: true, openAmount: true } } } },
 } satisfies Prisma.SdExtPlatformTransactionInclude
+
+const financialSettlementStatusFor = (tx: {
+    salesSource?: { code?: string | null } | null
+    paymentMethod?: string | null
+    settlementStatus?: string | null
+    ficoArDocument?: { openItem?: { status: string; originalAmount: Prisma.Decimal; openAmount: Prisma.Decimal } | null } | null
+}) => {
+    const sourceCode = tx.salesSource?.code?.trim().toUpperCase()
+    const paymentMethod = tx.paymentMethod?.trim().toUpperCase()
+    const required = sourceCode !== 'POS' && (
+        Boolean(tx.ficoArDocument) || ['PLATFORM_PAYOUT', 'COD'].includes(paymentMethod ?? '')
+    )
+    if (!required) return 'NOT_REQUIRED'
+    if (tx.settlementStatus === 'PARTIAL' || tx.settlementStatus === 'PARTIALLY_SETTLED') return 'PARTIALLY_SETTLED'
+    return tx.settlementStatus ?? 'PENDING'
+}
+
+const arClearingStatusFor = (ar: { openItem?: { status: string; originalAmount: Prisma.Decimal; openAmount: Prisma.Decimal } | null } | null | undefined) => {
+    if (!ar) return 'NOT_REQUIRED'
+    if (!ar.openItem) return 'OPEN'
+    if (ar.openItem.openAmount.lte(0.01) || ar.openItem.status === 'CLEARED') return 'CLEARED'
+    if (ar.openItem.originalAmount.minus(ar.openItem.openAmount).gt(0) || ['PARTIAL', 'PARTIALLY_CLEARED'].includes(ar.openItem.status)) return 'PARTIALLY_CLEARED'
+    return 'OPEN'
+}
 
 /**
  * Manages manually-entered external platform sales transactions.
@@ -386,6 +412,12 @@ export class ExtPlatformTransactionService {
                 ...tx,
                 paymentStatus: tx.paymentStatus === 'UNPAID' ? 'UNKNOWN' : tx.paymentStatus,
                 accountingStatus: accounting.get(tx.id) ?? tx.accountingStatus,
+                accountingPostingStatus: accounting.get(tx.id) ?? tx.accountingStatus,
+                financialSettlementStatus: financialSettlementStatusFor(tx),
+                settlementStatus: financialSettlementStatusFor(tx),
+                buyerPaymentStatus: tx.paymentStatus === 'UNPAID' ? 'UNKNOWN' : tx.paymentStatus,
+                marketplaceFeeRecognitionStatus: extPlatformFeeRecognitionStatus(tx.feeSnapshots ?? []),
+                arClearingStatus: arClearingStatusFor(tx.ficoArDocument),
                 goodsIssues: issues.get(tx.id) ?? [],
             })),
             total,
@@ -504,8 +536,14 @@ export class ExtPlatformTransactionService {
             ...tx,
             paymentStatus: tx.paymentStatus === 'UNPAID' ? 'UNKNOWN' : tx.paymentStatus,
             accountingStatus: accounting.get(tx.id) ?? tx.accountingStatus,
+            accountingPostingStatus: accounting.get(tx.id) ?? tx.accountingStatus,
+            financialSettlementStatus: financialSettlementStatusFor(tx),
+            settlementStatus: financialSettlementStatusFor(tx),
+            buyerPaymentStatus: tx.paymentStatus === 'UNPAID' ? 'UNKNOWN' : tx.paymentStatus,
+            marketplaceFeeRecognitionStatus: extPlatformFeeRecognitionStatus(tx.feeSnapshots ?? []),
+            arClearingStatus: arClearingStatusFor(tx.ficoArDocument),
             goodsIssues: issues.get(tx.id) ?? [],
-            statusHistory,
+            statusHistory: await this.withReadableHistoryActors(statusHistory),
             mmFulfillment: { pickingTasks, package: warehousePackage },
         }
     }
@@ -517,9 +555,21 @@ export class ExtPlatformTransactionService {
         })
         if (!existing) throw new NotFoundException('Transaction not found.')
         if (!this.prisma.sdExtPlatformStatusHistory?.findMany) return []
-        return this.prisma.sdExtPlatformStatusHistory.findMany({
+        const history = await this.prisma.sdExtPlatformStatusHistory.findMany({
             where: { transactionId: id },
             orderBy: { createdAt: 'asc' },
+        })
+        return this.withReadableHistoryActors(history)
+    }
+
+    private async withReadableHistoryActors<T extends { actorId?: string | null; actorName?: string | null }>(history: T[]): Promise<T[]> {
+        const actorRefs = history.map((entry) => entry.actorName || entry.actorId)
+        if (!this.prisma.user?.findUnique || !actorRefs.some(Boolean)) return history
+        const actors = await resolveSdActors(this.prisma, actorRefs)
+        return history.map((entry) => {
+            const ref = entry.actorName || entry.actorId
+            const actorName = ref ? actors.get(ref)?.fullName ?? ref : 'System'
+            return { ...entry, actorName }
         })
     }
 
@@ -1645,7 +1695,7 @@ export class ExtPlatformTransactionService {
                         existing.packageId,
                     )
                 }
-                nextAccountingStatus = 'COGS_POSTED'
+                nextAccountingStatus = 'PARTIALLY_POSTED'
             }
 
             for (const line of existing.lines) {
@@ -1660,9 +1710,7 @@ export class ExtPlatformTransactionService {
             if (policy === 'ON_SHIPMENT') {
                 try {
                     await this.postRevenue(existing.id, actor)
-                    nextAccountingStatus = existing.isCompanyInventory
-                        ? 'FULLY_POSTED'
-                        : 'REVENUE_POSTED'
+                    nextAccountingStatus = 'POSTED'
                 } catch (revenueErr) {
                     if (existing.isCompanyInventory) {
                         await this.reverseStock(existing.id, actor)
@@ -1814,9 +1862,7 @@ export class ExtPlatformTransactionService {
                 await this.prisma.sdExtPlatformTransaction.update({
                     where: { id },
                     data: {
-                        accountingStatus: existing.isCompanyInventory
-                            ? 'FULLY_POSTED'
-                            : 'REVENUE_POSTED',
+                        accountingStatus: 'POSTED',
                     },
                 })
             } catch (err) {
@@ -2093,7 +2139,7 @@ export class ExtPlatformTransactionService {
             await this.postRevenue(existing.id, 'SCM_COURIER')
             await this.prisma.sdExtPlatformTransaction.update({
                 where: { id: existing.id },
-                data: { accountingStatus: 'REVENUE_POSTED' },
+                data: { accountingStatus: 'POSTED' },
             })
         }
 
@@ -2330,9 +2376,7 @@ export class ExtPlatformTransactionService {
                 await this.prisma.sdExtPlatformTransaction.update({
                     where: { id },
                     data: {
-                        accountingStatus: existing.isCompanyInventory
-                            ? 'FULLY_POSTED'
-                            : 'REVENUE_POSTED',
+                        accountingStatus: 'POSTED',
                     },
                 })
             } catch (err) {
@@ -2902,9 +2946,36 @@ export class ExtPlatformTransactionService {
                 'Draft transactions cannot be voided. Delete a draft instead.',
             )
         }
-        if (existing.settlementStatus === 'SETTLED') {
+        if (['PARTIALLY_SETTLED', 'SETTLED'].includes(existing.settlementStatus ?? '')) {
             throw new BadRequestException(
-                'Settled transactions cannot be voided.',
+                'Reverse or reconcile the marketplace payout before voiding this sale.',
+            )
+        }
+        const [postedPayoutAllocation, activeMarketplaceFee] = await Promise.all([
+            this.prisma.ficoArPaymentAllocation.findFirst({
+                where: {
+                    status: 'CLEARED',
+                    payment: { status: 'POSTED' },
+                    openItem: { document: { sourceExtPlatformTransactionId: id } },
+                },
+                select: { id: true },
+            }),
+            this.prisma.ficoArMarketplaceFeeDeduction.findFirst({
+                where: {
+                    status: 'APPLIED',
+                    arDocument: { sourceExtPlatformTransactionId: id },
+                },
+                select: { id: true },
+            }),
+        ])
+        if (postedPayoutAllocation) {
+            throw new BadRequestException(
+                'Reverse the posted customer receipt or marketplace payout through FICO before voiding this sale.',
+            )
+        }
+        if (activeMarketplaceFee) {
+            throw new BadRequestException(
+                'Reverse the posted marketplace fee deduction through FICO before voiding this sale.',
             )
         }
         if (
@@ -4281,7 +4352,7 @@ export class ExtPlatformTransactionService {
                       settlementJournalEntryId: true,
                       ficoArDocument: { select: { id: true } },
                       salesSource: { select: { code: true, revenueRecognitionPolicy: true, paymentEntitlementPolicy: true } },
-                      feeSnapshots: { select: { estimatedAmount: true, recognitionPolicy: true, postingStatus: true } },
+                      feeSnapshots: { select: { estimatedAmount: true, recognitionPolicy: true, postingStatus: true, accountingEventId: true } },
                   },
               })
             : []
@@ -4334,6 +4405,7 @@ export class ExtPlatformTransactionService {
                 },
             },
             select: {
+                id: true,
                 documentId: true,
                 eventType: true,
                 status: true,
@@ -4365,35 +4437,24 @@ export class ExtPlatformTransactionService {
         }
         for (const transaction of transactionRefs) {
             const group = byOrder.get(transaction.id) ?? []
-            if (transaction.settlementJournalEntryId) {
-                group.push({
-                    documentId: transaction.id,
-                    eventType: 'ExtPlatformMarketplaceSettlement',
-                    status: transaction.settlementStatus === 'SETTLED' ? 'CONSUMED' : 'PENDING',
-                    journalEntryId: transaction.settlementStatus === 'SETTLED' ? transaction.settlementJournalEntryId : null,
-                    journalStatus: journalStatus.get(transaction.settlementJournalEntryId) ?? null,
-                })
-            }
+            const confirmationFeeEventIds = new Set((transaction.feeSnapshots ?? [])
+                .filter((fee) => fee.recognitionPolicy === 'AT_CONFIRMATION')
+                .map((fee) => fee.accountingEventId)
+                .filter((id): id is string => Boolean(id)))
+            const requiredEvents = group.filter((event) =>
+                !['ExtPlatformFeesIncurred', 'ExtPlatformFeeAccrued'].includes(event.eventType) || confirmationFeeEventIds.has(event.id),
+            )
             const stage = ['SHIPPED', 'DELIVERED', 'COMPLETED'].includes(transaction.status)
             const policy = transaction.salesSource?.revenueRecognitionPolicy ?? 'ON_DELIVERY'
-            const settlementStatus = transaction.settlementStatus ?? 'NOT_APPLICABLE'
-            const marketplaceSettlementRequired = transaction.salesSource?.code?.trim().toUpperCase() !== 'POS' &&
-                ['PLATFORM_PAYOUT', 'COD'].includes((transaction.paymentMethod ?? '').trim().toUpperCase()) &&
-                (transaction.paymentEntitlementPolicy ?? transaction.salesSource?.paymentEntitlementPolicy) !== 'NOT_APPLICABLE' &&
-                (Boolean(transaction.ficoArDocument) || settlementStatus !== 'NOT_APPLICABLE')
             const revenue =
                 (policy === 'ON_SHIPMENT' && stage) ||
                 (policy === 'ON_DELIVERY' && ['DELIVERED', 'COMPLETED'].includes(transaction.status)) ||
                 (policy === 'ON_COMPLETION' && transaction.status === 'COMPLETED')
-            const resolvedStatus = transaction.accountingStatus === 'REVERSED'
-                ? 'REVERSED'
-                : extPlatformAccountingStatus('NOT_POSTED', group, {
-                          revenue,
-                          cogs: transaction.isCompanyInventory && stage,
-                          fees: revenue && (transaction.feeSnapshots ?? []).some((fee) => fee.estimatedAmount.gt(0) && (fee.recognitionPolicy === 'AT_CONFIRMATION' || settlementStatus !== 'PENDING')),
-                          settlement: revenue && marketplaceSettlementRequired && settlementStatus !== 'PENDING' && settlementStatus !== 'NOT_APPLICABLE',
-                          awaitingSettlement: revenue && marketplaceSettlementRequired && settlementStatus === 'PENDING',
-                      })
+            const resolvedStatus = extPlatformAccountingStatus('NOT_POSTED', requiredEvents, {
+                revenue,
+                cogs: transaction.isCompanyInventory && stage,
+                fees: revenue && (transaction.feeSnapshots ?? []).some((fee) => fee.estimatedAmount.gt(0) && fee.recognitionPolicy === 'AT_CONFIRMATION'),
+            })
             statuses.set(transaction.id, resolvedStatus)
             if (transaction.accountingStatus && transaction.companyId && transaction.accountingStatus !== resolvedStatus && this.prisma.sdExtPlatformTransaction?.updateMany) {
                 await this.prisma.sdExtPlatformTransaction.updateMany({
@@ -4410,7 +4471,7 @@ export class ExtPlatformTransactionService {
             where: { id: transactionId },
             select: { accountingStatus: true },
         })
-        if (!tx || tx.accountingStatus === 'REVERSED') return false
+        if (!tx) return false
         const statuses = await this.accountingStatusesFor([transactionId])
         const actual = statuses.get(transactionId)
         if (!actual || actual === tx.accountingStatus) return false

@@ -11,6 +11,14 @@ export const isReceivableOpenItem = (item: ArOpenItemRow) =>
     ['OPEN', 'PARTIALLY_CLEARED'].includes(item.status) &&
     arAmount(item.openAmount) > 0
 
+/** Marketplace AR is cleared only by the marketplace payout workflow. */
+export const isMarketplaceReceivableOpenItem = (item: ArOpenItemRow) =>
+    isReceivableOpenItem(item) && item.itemType === 'MARKETPLACE_RECEIVABLE'
+
+/** Receivables eligible for ordinary customer collections and AR clearing. */
+export const isOrdinaryReceivableOpenItem = (item: ArOpenItemRow) =>
+    isReceivableOpenItem(item) && item.itemType !== 'MARKETPLACE_RECEIVABLE'
+
 /** Credit memos, advances, unapplied receipts available for clearing. */
 export const isCustomerCreditOpenItem = (item: ArOpenItemRow) =>
     item.direction === 'CREDIT' &&

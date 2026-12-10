@@ -8,7 +8,7 @@ import { FicoAccountsReceivableService } from '../fico/fico-accounts-receivable.
 import type { ReverseJournalEntryDto } from '../fico/dto/fico.dto'
 import type { AuthRequestUser } from '../auth/auth.decorator'
 import { resolveSdActor } from './sd-user-actor.util'
-import { extPlatformAccountingStatus, extPlatformSettlementPostingStatus } from './ext-platform-accounting-status'
+import { extPlatformAccountingStatus, extPlatformFeeRecognitionStatus, extPlatformFinancialSettlementStatus, extPlatformSettlementPostingStatus } from './ext-platform-accounting-status'
 import { ExternalPlatformConfigurationService } from './external-platform-configuration.service'
 import type {
     SalesOrderAccountingSnapshot,
@@ -20,6 +20,9 @@ const EXT_GI_SOURCE = 'EXT_PLATFORM_SALE'
 
 export type ExtPlatformReceivableSnapshot = {
     arDocumentId: string | null
+    arDocumentStatus: string | null
+    reversalJournalEntryId: string | null
+    reversalJournalDocumentNumber: string | null
     invoiceReference: string | null
     platformCode: string | null
     platformName: string | null
@@ -34,7 +37,13 @@ export type ExtPlatformReceivableSnapshot = {
     openItemStatus: string | null
     customerId: string | null
     customerName: string | null
+    receivableAccountCode: string | null
+    receivableAccountName: string | null
     dueDate: string | null
+    shopId: string | null
+    defaultSettlementTreasuryAccountId: string | null
+    defaultSettlementTreasuryAccountCode: string | null
+    defaultSettlementTreasuryAccountName: string | null
 }
 
 export type ExtPlatformAccountingSnapshot = {
@@ -44,7 +53,12 @@ export type ExtPlatformAccountingSnapshot = {
     status: string
     fulfillmentStatus: string
     paymentStatus: string
+    buyerPaymentStatus: string
     accountingStatus: string
+    accountingPostingStatus: string
+    financialSettlementStatus: string
+    marketplaceFeeRecognitionStatus: string
+    arClearingStatus: string
     revenuePostingStatus: string
     inventoryPostingStatus: string
     feePostingStatus: string
@@ -65,6 +79,9 @@ export type ExtPlatformAccountingSnapshot = {
     settledAt: string | null
     settlementJournalEntryId: string | null
     settlementEvidenceReference: string | null
+    marketplaceReceivableIssue: string | null
+    salesReversalNeedsArReconciliation: boolean
+    salesReversalJournalDocumentNumber: string | null
     feeAccounting: Array<{
         snapshotId: string
         code: string
@@ -77,6 +94,8 @@ export type ExtPlatformAccountingSnapshot = {
         postingStatus: string
         journalEntryId: string | null
         reversalJournalEntryId: string | null
+        journalDocumentNumber: string | null
+        reversalJournalDocumentNumber: string | null
         glAccountCode: string | null
         offsetAccountCode: string | null
         accountingEventId: string | null
@@ -95,9 +114,22 @@ export type ExtPlatformAccountingSnapshot = {
         unmatchedAmount: string
         status: string
         journalEntryId: string | null
+        reversalJournalEntryId: string | null
+        journalDocumentNumber: string | null
+        reversalJournalDocumentNumber: string | null
+        postingDate: string | null
+        postedAt: string | null
         bankAccountCode: string
         bankAccountName: string
         deductions: Array<{ classification: string; amount: string; glAccountId: string; glAccountCode: string | null; description: string | null }>
+    }>
+    settlementJournalReview: Array<{
+        settlementId: string
+        journalDocumentNumber: string | null
+        finding: string
+        excessBankDebit: string
+        bankOffsetCredit: string
+        directFeeAmount: string
     }>
     recordedByUserId: string | null
     recordedByName: string | null
@@ -277,7 +309,13 @@ export class SdExtPlatformFinanceService {
                 transactionNumber: true,
                 companyId: true,
                 company: { select: { name: true } },
-                shop: { select: { name: true } },
+                shop: {
+                    select: {
+                        id: true,
+                        name: true,
+                        defaultSettlementTreasuryAccount: { select: { id: true, companyId: true, accountCode: true, accountName: true, accountKind: true, status: true, postingBlocked: true } },
+                    },
+                },
                 status: true,
                 fulfillmentStatus: true,
                 paymentStatus: true,
@@ -309,6 +347,7 @@ export class SdExtPlatformFinanceService {
                         actualAmount: true,
                         recognitionPolicy: true,
                         recognitionMode: true,
+                        settlementDeductible: true,
                         postingStatus: true,
                         journalEntryId: true,
                         reversalJournalEntryId: true,
@@ -322,7 +361,11 @@ export class SdExtPlatformFinanceService {
                         id: true,
                         referenceNumber: true,
                         customerId: true,
+                        status: true,
+                        journalEntryId: true,
+                        reversalJournalEntryId: true,
                         receivableAmount: true,
+                        reconciliationAccount: { select: { accountCode: true, accountName: true } },
                         dueDate: true,
                         sourceExtPlatformTransaction: {
                             select: {
@@ -337,6 +380,20 @@ export class SdExtPlatformFinanceService {
                                 originalAmount: true,
                                 openAmount: true,
                                 status: true,
+                                paymentAllocations: {
+                                    where: { status: { not: 'REVERSED' } },
+                                    select: {
+                                        amount: true,
+                                        payment: {
+                                            select: {
+                                                paymentNumber: true,
+                                                paymentMethodCode: true,
+                                                paymentReference: true,
+                                                status: true,
+                                            },
+                                        },
+                                    },
+                                },
                             },
                         },
                     },
@@ -357,13 +414,48 @@ export class SdExtPlatformFinanceService {
                 include: {
                     settlement: {
                         include: {
-                            treasuryAccount: { select: { accountCode: true, accountName: true } },
+                            treasuryAccount: { select: { accountCode: true, accountName: true, glAccountId: true } },
                             deductions: true,
                         },
                     },
                 },
             }),
         ])
+
+        const legacyMarketplacePayments = await this.prisma.ficoArPayment.findMany({
+                  where: {
+                      companyId: tx.companyId,
+                      status: { in: ['POSTED', 'REVERSED'] },
+                      paymentMethodCode: 'MARKETPLACE_SETTLEMENT',
+                      allocations: {
+                          some: {
+                              status: { in: ['CLEARED', 'REVERSED'] },
+                              openItem: { document: { sourceExtPlatformTransactionId: tx.id } },
+                          },
+                      },
+                  },
+                  select: {
+                      journalEntryId: true,
+                      status: true,
+                      journalEntry: {
+                          select: { sourceDocumentId: true, documentNumber: true, postingDate: true, postedAt: true },
+                      },
+                  },
+              })
+        const attachedSettlementIds = new Set(settlements.map(({ settlement }) => settlement.id))
+        const legacySettlementIds = [...new Set(legacyMarketplacePayments
+            .map((payment) => payment.journalEntry?.sourceDocumentId)
+            .filter((id): id is string => id !== null && !attachedSettlementIds.has(id)))]
+        const orphanSettlementRows = legacySettlementIds.length
+            ? await this.prisma.sdMarketplaceSettlement.findMany({
+                  where: { id: { in: legacySettlementIds }, companyId: tx.companyId },
+                  include: {
+                      treasuryAccount: { select: { accountCode: true, accountName: true, glAccountId: true } },
+                      deductions: true,
+                  },
+              })
+            : []
+        const legacySettlementById = new Map(orphanSettlementRows.map((settlement) => [settlement.id, settlement]))
 
         const goodsIssues = await this.goodsIssuesForTransaction(
             tx.id,
@@ -398,6 +490,8 @@ export class SdExtPlatformFinanceService {
         const eventJournalIds = events
             .map((row) => row.journalEntryId)
             .filter((id): id is string => Boolean(id))
+            .concat(legacyMarketplacePayments.map((payment) => payment.journalEntryId))
+            .concat(orphanSettlementRows.map((settlement) => settlement.reversalJournalEntryId).filter((id): id is string => Boolean(id)))
             .concat(settlements.flatMap((row) => [row.settlement.journalEntryId, row.settlement.reversalJournalEntryId]).filter((id): id is string => Boolean(id)))
 
         const journals = await this.prisma.ficoJournalEntry.findMany({
@@ -431,6 +525,44 @@ export class SdExtPlatformFinanceService {
             },
         })
         const journalStatuses = new Map(journals.map((journal) => [journal.id, journal.status]))
+        const journalDocumentNumbers = new Map(journals.map((journal) => [journal.id, journal.documentNumber]))
+        const settlementJournalReview = [...new Map(settlements.map(({ settlement }) => [settlement.id, settlement])).values()]
+            .flatMap((settlement) => {
+                if (settlement.status !== 'POSTED' || !settlement.journalEntryId) return []
+                const directFeeAmount = tx.feeSnapshots.reduce((sum, fee) =>
+                    fee.settlementDeductible && fee.recognitionPolicy === 'AT_SETTLEMENT' && fee.postingStatus === 'POSTED' && fee.journalEntryId === settlement.journalEntryId
+                        ? sum.plus(fee.actualAmount ?? 0)
+                        : sum, new Prisma.Decimal(0))
+                if (!directFeeAmount.gt(0)) return []
+                const journal = journals.find((item) => item.id === settlement.journalEntryId)
+                if (!journal) return []
+                const bankLines = journal.lines.filter((line) => line.glAccountId === settlement.treasuryAccount.glAccountId)
+                const bankDebit = bankLines.reduce((sum, line) => sum.plus(line.debitAmount), new Prisma.Decimal(0))
+                const bankCredit = bankLines.reduce((sum, line) => sum.plus(line.creditAmount), new Prisma.Decimal(0))
+                const excessBankDebit = bankDebit.minus(settlement.netPayout)
+                if (excessBankDebit.lt(directFeeAmount) || bankCredit.lt(directFeeAmount)) return []
+                return [{
+                    settlementId: settlement.id,
+                    journalDocumentNumber: journal.documentNumber,
+                    finding: 'The settlement journal includes receiving-bank offset movements in addition to the net payout for fees recognized at settlement. Review through FICO reversal and reposting.',
+                    excessBankDebit: excessBankDebit.toString(),
+                    bankOffsetCredit: bankCredit.toString(),
+                    directFeeAmount: directFeeAmount.toString(),
+                }]
+            })
+        const legacySettlementReview = legacyMarketplacePayments.flatMap((payment) => {
+            const settlementId = payment.journalEntry?.sourceDocumentId
+            const settlement = settlementId ? legacySettlementById.get(settlementId) : null
+            if (!settlement || settlement.status === 'REVERSED' || payment.status !== 'POSTED') return []
+            return [{
+                settlementId: settlement.id,
+                journalDocumentNumber: payment.journalEntry?.documentNumber ?? null,
+                finding: 'A posted FICO marketplace receipt is linked to this receivable, but its SD settlement summary is not posted. Reverse or reconcile the payout through FICO before completing a sales reversal.',
+                excessBankDebit: '0',
+                bankOffsetCredit: '0',
+                directFeeAmount: '0',
+            }]
+        })
         const statusEvents = events.map((event) => ({
             ...event,
             journalStatus: event.journalEntryId
@@ -444,9 +576,24 @@ export class SdExtPlatformFinanceService {
             (tx.salesSource.revenueRecognitionPolicy === 'ON_COMPLETION' && tx.status === 'COMPLETED')
 
         const ar = tx.ficoArDocument
+        const arReversalJournal = ar
+            ? await this.prisma.ficoJournalEntry.findFirst({
+                  where: {
+                      companyId: tx.companyId,
+                      reversalOfId: ar.journalEntryId,
+                      status: 'POSTED',
+                  },
+                  select: { id: true, documentNumber: true, reversalOfId: true },
+              })
+            : null
         const receivable: ExtPlatformReceivableSnapshot | null = ar
             ? {
                   arDocumentId: ar.id,
+                  arDocumentStatus: ar.status,
+                  reversalJournalEntryId: ar.reversalJournalEntryId ?? arReversalJournal?.id ?? null,
+                  reversalJournalDocumentNumber: ar.reversalJournalEntryId
+                      ? journalDocumentNumbers.get(ar.reversalJournalEntryId) ?? null
+                      : arReversalJournal?.documentNumber ?? null,
                   invoiceReference: ar.referenceNumber,
                   companyName: tx.company.name,
                   shopName: tx.shop?.name ?? null,
@@ -471,7 +618,13 @@ export class SdExtPlatformFinanceService {
                   openItemStatus: ar.openItem?.status ?? null,
                   customerId: ar.customerId,
                   customerName: ar.customer.companyName,
+                  receivableAccountCode: ar.reconciliationAccount?.accountCode ?? null,
+                  receivableAccountName: ar.reconciliationAccount?.accountName ?? null,
                   dueDate: ar.dueDate?.toISOString().slice(0, 10) ?? null,
+                  shopId: tx.shop?.id ?? null,
+                  defaultSettlementTreasuryAccountId: tx.shop?.defaultSettlementTreasuryAccount?.companyId === tx.companyId && tx.shop.defaultSettlementTreasuryAccount.accountKind === 'BANK' && tx.shop.defaultSettlementTreasuryAccount.status === 'ACTIVE' && !tx.shop.defaultSettlementTreasuryAccount.postingBlocked ? tx.shop.defaultSettlementTreasuryAccount.id : null,
+                  defaultSettlementTreasuryAccountCode: tx.shop?.defaultSettlementTreasuryAccount?.accountCode ?? null,
+                  defaultSettlementTreasuryAccountName: tx.shop?.defaultSettlementTreasuryAccount?.accountName ?? null,
               }
             : null
         const settlementEvents = settlements.map(({ settlement }) => ({
@@ -483,55 +636,45 @@ export class SdExtPlatformFinanceService {
             lastError: settlement.exceptionMessage,
             idempotencyKey: settlement.importFingerprint,
         }))
-        const settlementCompletionEvent = {
-            eventType: 'ExtPlatformMarketplaceSettlement',
-            status: tx.settlementStatus === 'SETTLED' ? 'CONSUMED' : tx.settlementStatus === 'EXCEPTION' ? 'FAILED' : 'PENDING',
-            journalEntryId: tx.settlementStatus === 'SETTLED' ? tx.settlementJournalEntryId : null,
-            journalStatus: tx.settlementJournalEntryId ? journalStatuses.get(tx.settlementJournalEntryId) ?? null : null,
-        }
-        // A settlement-recognized fee is evidenced by its snapshot's link to
-        // the posted settlement journal. No separate fee journal/event is
-        // expected when both are posted atomically as one composite AR journal.
-        const settlementFeeEvents = tx.feeSnapshots
-            .filter((fee) => fee.recognitionPolicy === 'AT_SETTLEMENT' && fee.postingStatus === 'POSTED' && fee.journalEntryId)
-            .map((fee) => ({
-                eventType: 'ExtPlatformFeesIncurred',
-                status: 'CONSUMED',
-                journalEntryId: fee.journalEntryId,
-                journalStatus: journalStatuses.get(fee.journalEntryId!) ?? null,
-            }))
-        const accountingEventsForStatus = [...statusEvents, ...settlementEvents, settlementCompletionEvent, ...settlementFeeEvents]
+        const requiredFeeEventIds = new Set(tx.feeSnapshots
+            .filter((fee) => fee.recognitionPolicy === 'AT_CONFIRMATION')
+            .map((fee) => fee.accountingEventId)
+            .filter((id): id is string => Boolean(id)))
+        const accountingEventsForStatus = statusEvents.filter((event) =>
+            !['ExtPlatformFeesIncurred', 'ExtPlatformFeeAccrued'].includes(event.eventType) || requiredFeeEventIds.has(event.id),
+        )
         const marketplaceSettlementRequired = tx.salesSource.code.trim().toUpperCase() !== 'POS' &&
-            ['PLATFORM_PAYOUT', 'COD'].includes((tx.paymentMethod ?? '').trim().toUpperCase()) &&
-            (tx.paymentEntitlementPolicy ?? tx.salesSource.paymentEntitlementPolicy) !== 'NOT_APPLICABLE' &&
-            (Boolean(ar) || settlements.length > 0 || tx.settlementStatus !== 'NOT_APPLICABLE')
+            (Boolean(ar) || ['PLATFORM_PAYOUT', 'COD'].includes((tx.paymentMethod ?? '').trim().toUpperCase()))
         const settlementTriggered = (tx.settlementStatus !== 'PENDING' && tx.settlementStatus !== 'NOT_APPLICABLE') || settlements.length > 0
+        const unrecognizedMarketplaceCollections = ar?.openItem?.paymentAllocations?.filter(
+            (allocation) =>
+                allocation.payment.status === 'POSTED' &&
+                allocation.payment.paymentMethodCode !== 'MARKETPLACE_SETTLEMENT',
+        ) ?? []
+        const marketplaceReceivableIssue =
+            marketplaceSettlementRequired &&
+            tx.settlementStatus === 'PENDING' &&
+            (ar?.openItem?.status === 'CLEARED' || unrecognizedMarketplaceCollections.length > 0)
+                ? `Marketplace AR has ${unrecognizedMarketplaceCollections.length} ordinary collection allocation(s) while no marketplace payout is recorded. Reverse any incorrect collection through FICO AR, then record the actual payout through Marketplace Settlement.`
+                : null
+        // Fees accrued at confirmation are part of the current sales posting
+        // requirements. AT_SETTLEMENT fees belong to the settlement lifecycle.
         const feesRequired = revenueRequired && tx.feeSnapshots.some((fee) =>
-            fee.estimatedAmount.gt(0) && (
-                fee.recognitionPolicy === 'AT_CONFIRMATION' ||
-                (settlementTriggered && (fee.actualAmount === null || fee.actualAmount.gt(0)))
-            ),
+            fee.estimatedAmount.gt(0) && fee.recognitionPolicy === 'AT_CONFIRMATION',
         )
         const inventoryRequired = tx.isCompanyInventory && stage
-        const settlementRequired = revenueRequired && marketplaceSettlementRequired && settlementTriggered
-        const awaitingSettlement = revenueRequired && marketplaceSettlementRequired && !settlementTriggered
         const revenuePosted = statusEvents.some((event) => event.eventType === 'ExtPlatformSaleApproved' && event.status === 'CONSUMED' && event.journalStatus === 'POSTED')
         const inventoryPosted = statusEvents.some((event) => event.eventType === 'GoodsIssuePosted' && event.status === 'CONSUMED' && event.journalStatus === 'POSTED')
-        const feePosted = tx.feeSnapshots.length > 0 && tx.feeSnapshots.every((fee) => fee.estimatedAmount.lte(0) || fee.postingStatus === 'POSTED')
         const cogsAmount = journals.flatMap((journal) => journal.sourceDocumentId && giIds.includes(journal.sourceDocumentId)
             ? journal.lines.filter((line) => line.debitAmount.gt(0) && /cost.of.goods|cogs/i.test(line.glAccount.accountName)).map((line) => line.debitAmount)
             : []).reduce((total, amount) => total.plus(amount), new Prisma.Decimal(0))
-        const resolvedAccountingStatus = tx.accountingStatus === 'REVERSED'
-            ? 'REVERSED'
-            : extPlatformAccountingStatus(tx.accountingStatus, accountingEventsForStatus, {
-                  revenue: revenueRequired,
-                  cogs: inventoryRequired,
-                  fees: feesRequired,
-                  settlement: settlementRequired,
-                  awaitingSettlement,
-              })
+        const resolvedAccountingStatus = extPlatformAccountingStatus(tx.accountingStatus, accountingEventsForStatus, {
+            revenue: revenueRequired,
+            cogs: inventoryRequired,
+            fees: feesRequired,
+        })
         const settlementPostingStatus = extPlatformSettlementPostingStatus({
-            required: revenueRequired && marketplaceSettlementRequired,
+            required: marketplaceSettlementRequired,
             transactionStatus: tx.status,
             transactionSettlementStatus: tx.settlementStatus,
             hasMarketplaceReceivable: Boolean(ar),
@@ -543,6 +686,26 @@ export class SdExtPlatformFinanceService {
                 reversalJournalStatus: settlement.reversalJournalEntryId ? journalStatuses.get(settlement.reversalJournalEntryId) ?? null : null,
             })),
         })
+        const financialSettlementStatus = extPlatformFinancialSettlementStatus({
+            required: marketplaceSettlementRequired,
+            transactionStatus: tx.status,
+            transactionSettlementStatus: tx.settlementStatus,
+            hasMarketplaceReceivable: Boolean(ar),
+            receivableOpenAmount: ar?.openItem?.openAmount.toString() ?? null,
+            settlements: settlements.map(({ settlement }) => ({
+                status: settlement.status,
+                journalStatus: settlement.journalEntryId ? journalStatuses.get(settlement.journalEntryId) ?? null : null,
+                reversalJournalStatus: settlement.reversalJournalEntryId ? journalStatuses.get(settlement.reversalJournalEntryId) ?? null : null,
+            })),
+        })
+        const marketplaceFeeRecognitionStatus = extPlatformFeeRecognitionStatus(tx.feeSnapshots ?? [])
+        const arClearingStatus = !ar?.openItem
+            ? ar ? 'OPEN' : 'NOT_REQUIRED'
+            : ar.openItem.status === 'CLEARED' || ar.openItem.openAmount.lte(0.01)
+              ? 'CLEARED'
+              : ar.openItem.originalAmount.minus(ar.openItem.openAmount).gt(0)
+                ? 'PARTIALLY_CLEARED'
+                : 'OPEN'
         if (resolvedAccountingStatus !== tx.accountingStatus) {
             await this.prisma.sdExtPlatformTransaction.updateMany({
                 where: { id: tx.id, companyId: tx.companyId, accountingStatus: tx.accountingStatus },
@@ -557,10 +720,15 @@ export class SdExtPlatformFinanceService {
             status: tx.status,
             fulfillmentStatus: tx.fulfillmentStatus,
             paymentStatus: tx.paymentStatus === 'UNPAID' ? 'UNKNOWN' : tx.paymentStatus,
+            buyerPaymentStatus: tx.paymentStatus === 'UNPAID' ? 'UNKNOWN' : tx.paymentStatus,
             accountingStatus: resolvedAccountingStatus,
+            accountingPostingStatus: resolvedAccountingStatus,
+            financialSettlementStatus,
+            marketplaceFeeRecognitionStatus,
+            arClearingStatus,
             revenuePostingStatus: !revenueRequired ? 'NOT_REQUIRED' : revenuePosted ? 'POSTED' : 'PENDING',
             inventoryPostingStatus: !inventoryRequired ? 'NOT_REQUIRED' : inventoryPosted ? 'POSTED' : 'PENDING',
-            feePostingStatus: !tx.feeSnapshots.length ? 'NOT_REQUIRED' : feePosted ? 'POSTED' : tx.feeSnapshots.some((fee) => fee.postingStatus === 'FAILED') ? 'POSTING_FAILED' : tx.feeSnapshots.some((fee) => fee.postingStatus === 'PARTIALLY_POSTED') ? 'PARTIALLY_POSTED' : !settlementTriggered && tx.feeSnapshots.every((fee) => fee.recognitionPolicy === 'AT_SETTLEMENT' || fee.estimatedAmount.lte(0)) ? 'AWAITING_SETTLEMENT' : tx.feeSnapshots.some((fee) => fee.postingStatus === 'PENDING') ? 'POSTING' : 'ESTIMATED',
+            feePostingStatus: marketplaceFeeRecognitionStatus,
             settlementPostingStatus,
             grossSales: tx.subtotal.toString(),
             discounts: tx.discountTotal.toString(),
@@ -571,13 +739,16 @@ export class SdExtPlatformFinanceService {
             grossProfit: tx.grandTotal.minus(cogsAmount).toString(),
             profitAfterMarketplaceFees: tx.grandTotal.minus(cogsAmount).minus(tx.actualPlatformFees ?? tx.platformFees).toString(),
             profitAfterMarketplaceFeesIsEstimated: tx.actualPlatformFees === null,
-            settlementStatus: tx.settlementStatus,
+            settlementStatus: financialSettlementStatus,
             platformFees: tx.platformFees.toString(),
             actualPlatformFees: tx.actualPlatformFees?.toString() ?? null,
             actualPayout: tx.actualPayout?.toString() ?? null,
             settledAt: tx.settledAt?.toISOString() ?? null,
             settlementJournalEntryId: tx.settlementJournalEntryId,
             settlementEvidenceReference: tx.settlementEvidenceReference,
+            marketplaceReceivableIssue,
+            salesReversalNeedsArReconciliation: Boolean(ar && ar.status === 'POSTED' && arReversalJournal),
+            salesReversalJournalDocumentNumber: arReversalJournal?.documentNumber ?? null,
             feeAccounting: tx.feeSnapshots.map((fee) => ({
                 snapshotId: fee.id,
                 code: fee.code,
@@ -587,20 +758,24 @@ export class SdExtPlatformFinanceService {
                 actualAmount: fee.actualAmount?.toString() ?? null,
                 recognitionPolicy: fee.recognitionPolicy,
                 recognitionMode: fee.recognitionMode,
+                settlementDeductible: fee.settlementDeductible,
                 postingStatus: fee.postingStatus === 'POSTED' ? 'POSTED' :
                     fee.postingStatus === 'FAILED' ? 'POSTING_FAILED' :
                     fee.postingStatus === 'REVERSED' ? 'REVERSED' :
                     fee.postingStatus === 'PENDING' ? 'POSTING' :
                     fee.actualAmount !== null ? 'CONFIRMED' :
-                    fee.recognitionPolicy === 'AT_SETTLEMENT' && !settlementTriggered ? 'AWAITING_SETTLEMENT' :
+                    fee.recognitionPolicy === 'AT_SETTLEMENT' && !settlementTriggered ? 'PENDING_RECOGNITION' :
                     'ESTIMATED',
                 journalEntryId: fee.journalEntryId,
                 reversalJournalEntryId: fee.reversalJournalEntryId,
+                journalDocumentNumber: fee.journalEntryId ? journalDocumentNumbers.get(fee.journalEntryId) ?? null : null,
+                reversalJournalDocumentNumber: fee.reversalJournalEntryId ? journalDocumentNumbers.get(fee.reversalJournalEntryId) ?? null : null,
                 glAccountCode: fee.glAccountCode,
                 offsetAccountCode: fee.offsetAccountCode,
                 accountingEventId: fee.accountingEventId,
             })),
-            settlementRecords: settlements.map(({ settlement }) => ({
+            settlementRecords: [
+                ...settlements.map(({ settlement }) => ({
                 id: settlement.id,
                 settlementNumber: settlement.settlementNumber,
                 referenceNumber: settlement.referenceNumber,
@@ -614,6 +789,11 @@ export class SdExtPlatformFinanceService {
                 unmatchedAmount: settlement.unmatchedAmount.toString(),
                 status: settlement.status,
                 journalEntryId: settlement.journalEntryId,
+                reversalJournalEntryId: settlement.reversalJournalEntryId,
+                journalDocumentNumber: settlement.journalEntryId ? journalDocumentNumbers.get(settlement.journalEntryId) ?? null : null,
+                reversalJournalDocumentNumber: settlement.reversalJournalEntryId ? journalDocumentNumbers.get(settlement.reversalJournalEntryId) ?? null : null,
+                postingDate: settlement.postingDate.toISOString().slice(0, 10),
+                postedAt: settlement.postedAt?.toISOString() ?? null,
                 bankAccountCode: settlement.treasuryAccount.accountCode,
                 bankAccountName: settlement.treasuryAccount.accountName,
                 deductions: settlement.deductions.map((item) => ({
@@ -623,7 +803,43 @@ export class SdExtPlatformFinanceService {
                     glAccountCode: item.glAccountCode,
                     description: item.description,
                 })),
-            })),
+                })),
+                ...legacyMarketplacePayments.flatMap((payment) => {
+                    const settlementId = payment.journalEntry?.sourceDocumentId
+                    const settlement = settlementId ? legacySettlementById.get(settlementId) : null
+                    if (!settlement || attachedSettlementIds.has(settlement.id)) return []
+                    return [{
+                        id: settlement.id,
+                        settlementNumber: settlement.settlementNumber,
+                        referenceNumber: settlement.referenceNumber,
+                        externalStatementId: settlement.externalStatementId,
+                        evidenceReference: settlement.evidenceReference,
+                        settlementDate: settlement.settlementDate.toISOString().slice(0, 10),
+                        grossReceivableAmount: settlement.grossReceivableAmount.toString(),
+                        deductionTotal: settlement.deductionTotal.toString(),
+                        netPayout: settlement.netPayout.toString(),
+                        matchedGrossAmount: settlement.matchedGrossAmount.toString(),
+                        unmatchedAmount: settlement.unmatchedAmount.toString(),
+                        status: settlement.status,
+                        journalEntryId: payment.journalEntryId,
+                        reversalJournalEntryId: settlement.reversalJournalEntryId,
+                        journalDocumentNumber: payment.journalEntry?.documentNumber ?? null,
+                        reversalJournalDocumentNumber: settlement.reversalJournalEntryId ? journalDocumentNumbers.get(settlement.reversalJournalEntryId) ?? null : null,
+                        postingDate: payment.journalEntry?.postingDate?.toISOString().slice(0, 10) ?? null,
+                        postedAt: payment.journalEntry?.postedAt?.toISOString() ?? null,
+                        bankAccountCode: settlement.treasuryAccount.accountCode,
+                        bankAccountName: settlement.treasuryAccount.accountName,
+                        deductions: settlement.deductions.map((item) => ({
+                            classification: item.classification,
+                            amount: item.amount.toString(),
+                            glAccountId: item.glAccountId,
+                            glAccountCode: item.glAccountCode,
+                            description: item.description,
+                        })),
+                    }]
+                }),
+            ],
+            settlementJournalReview: [...settlementJournalReview, ...legacySettlementReview],
             recordedByUserId: recorded.userId,
             recordedByName: recorded.fullName,
             recordedByEmployeeCode: recorded.employeeCode,

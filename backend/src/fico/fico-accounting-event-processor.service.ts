@@ -212,6 +212,18 @@ export class FicoAccountingEventProcessorService {
                 result.journalEntryId &&
                 this.accountsReceivable
             ) {
+                if (payload.eventType === 'ExtPlatformSaleVoided') {
+                    const reversalPayload = payload as MmAccountingDispatchPayload & {
+                        transactionId?: string
+                        reversalReason?: string
+                    }
+                    await this.accountsReceivable.reconcileExternalPlatformSalesReversal({
+                        companyId: payload.companyId,
+                        transactionId: reversalPayload.transactionId ?? payload.documentId,
+                        reversalJournalEntryId: result.journalEntryId,
+                        reason: reversalPayload.reversalReason,
+                    })
+                }
                 await this.syncPosArSubledger(payload, result.journalEntryId)
             }
             if (

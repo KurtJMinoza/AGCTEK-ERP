@@ -1,5 +1,6 @@
 import ErpAxiosBase from '@/services/axios/ErpAxiosBase'
 import type { SalesOrderAccountingSnapshot } from './salesOrderFinanceService'
+import { toApiError } from './apiError'
 
 export type ExtPlatformReceivableSnapshot = {
     arDocumentId: string | null
@@ -17,7 +18,13 @@ export type ExtPlatformReceivableSnapshot = {
     openItemStatus: string | null
     customerId: string | null
     customerName: string | null
+    receivableAccountCode: string | null
+    receivableAccountName: string | null
     dueDate: string | null
+    shopId: string | null
+    defaultSettlementTreasuryAccountId: string | null
+    defaultSettlementTreasuryAccountCode: string | null
+    defaultSettlementTreasuryAccountName: string | null
 }
 
 export type ExtPlatformAccountingSnapshot = {
@@ -26,7 +33,12 @@ export type ExtPlatformAccountingSnapshot = {
     companyId: string
     status: string
     paymentStatus: string
+    buyerPaymentStatus: string
     accountingStatus: string
+    accountingPostingStatus: string
+    financialSettlementStatus: string
+    marketplaceFeeRecognitionStatus: string
+    arClearingStatus: string
     settlementStatus: string
     revenuePostingStatus: string
     inventoryPostingStatus: string
@@ -47,6 +59,9 @@ export type ExtPlatformAccountingSnapshot = {
     settledAt: string | null
     settlementJournalEntryId: string | null
     settlementEvidenceReference: string | null
+    marketplaceReceivableIssue: string | null
+    salesReversalNeedsArReconciliation: boolean
+    salesReversalJournalDocumentNumber: string | null
     feeAccounting: Array<{
         snapshotId: string
         code: string
@@ -56,9 +71,12 @@ export type ExtPlatformAccountingSnapshot = {
         actualAmount: string | null
         recognitionPolicy: string
         recognitionMode: string
+        settlementDeductible: boolean
         postingStatus: string
         journalEntryId: string | null
         reversalJournalEntryId: string | null
+        journalDocumentNumber: string | null
+        reversalJournalDocumentNumber: string | null
         glAccountCode: string | null
         offsetAccountCode: string | null
         accountingEventId: string | null
@@ -77,9 +95,28 @@ export type ExtPlatformAccountingSnapshot = {
         unmatchedAmount: string
         status: string
         journalEntryId: string | null
+        reversalJournalEntryId: string | null
+        journalDocumentNumber: string | null
+        reversalJournalDocumentNumber: string | null
+        postingDate: string | null
+        postedAt: string | null
         bankAccountCode: string
         bankAccountName: string
-        deductions: Array<{ classification: string; amount: string; glAccountId: string; glAccountCode: string | null; description: string | null }>
+        deductions: Array<{
+            classification: string
+            amount: string
+            glAccountId: string
+            glAccountCode: string | null
+            description: string | null
+        }>
+    }>
+    settlementJournalReview: Array<{
+        settlementId: string
+        journalDocumentNumber: string | null
+        finding: string
+        excessBankDebit: string
+        bankOffsetCredit: string
+        directFeeAmount: string
     }>
     recordedByUserId: string | null
     recordedByName: string | null
@@ -106,7 +143,7 @@ export type RecordExtPlatformSettlementInput = {
         amount: number
         description?: string
     }>
-    settlementReference: string
+    settlementReference?: string
     settlementEvidenceReference?: string
     remarks?: string
     attachment?: {
@@ -115,17 +152,22 @@ export type RecordExtPlatformSettlementInput = {
         documentType?: string
         mimeType?: string
     }
+    idempotencyKey?: string
 }
 
 export async function recordExtPlatformSettlement(
     transactionId: string,
     input: RecordExtPlatformSettlementInput,
 ) {
-    const { data } = await ErpAxiosBase.post(
-        `/sd/ext-platform/transactions/${transactionId}/settlement`,
-        input,
-    )
-    return data
+    try {
+        const { data } = await ErpAxiosBase.post(
+            `/sd/ext-platform/transactions/${transactionId}/settlement`,
+            input,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to record marketplace payout.')
+    }
 }
 
 export async function fetchExtPlatformAccounting(
@@ -158,4 +200,20 @@ export async function reverseExtPlatformFeeAccounting(
         input,
     )
     return data
+}
+
+export async function reverseExtPlatformSettlement(
+    transactionId: string,
+    settlementId: string,
+    input: { companyId: string; reason: string; postingDate?: string },
+) {
+    try {
+        const { data } = await ErpAxiosBase.post(
+            `/sd/ext-platform/transactions/${transactionId}/settlements/${settlementId}/reverse`,
+            input,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to reverse marketplace settlement.')
+    }
 }

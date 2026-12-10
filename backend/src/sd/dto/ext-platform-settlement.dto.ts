@@ -29,16 +29,15 @@ export class ActualExternalPlatformDeductionDto {
     @IsString()
     description?: string
 }
-
 /** Record marketplace payout (settlement policy A — fees at payout). */
 export class RecordExtPlatformSettlementDto {
     @IsString()
     @IsNotEmpty()
     companyId!: string
 
+    @IsOptional()
     @IsString()
-    @IsNotEmpty()
-    treasuryAccountId!: string
+    treasuryAccountId?: string
 
     @IsDateString()
     settlementDate!: string
@@ -70,10 +69,10 @@ export class RecordExtPlatformSettlementDto {
     @Type(() => ActualExternalPlatformDeductionDto)
     actualDeductions?: ActualExternalPlatformDeductionDto[]
 
+    @IsOptional()
     @IsString()
-    @IsNotEmpty()
     @MaxLength(120)
-    settlementReference!: string
+    settlementReference?: string
 
     @IsOptional()
     @IsString()

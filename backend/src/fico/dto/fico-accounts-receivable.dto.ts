@@ -542,6 +542,15 @@ export class CreateFicoArClearingDto extends FicoArCompanyQueryDto {
     currencyCode!: string
 
     @IsOptional()
+    @IsIn(['CUSTOMER_PAYMENT', 'MARKETPLACE_SETTLEMENT', 'CREDIT_MEMO', 'WRITE_OFF', 'AUTHORIZED_ADJUSTMENT'])
+    reasonCode?: 'CUSTOMER_PAYMENT' | 'MARKETPLACE_SETTLEMENT' | 'CREDIT_MEMO' | 'WRITE_OFF' | 'AUTHORIZED_ADJUSTMENT'
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    reasonDetail?: string
+
+    @IsOptional()
     @IsString()
     @MaxLength(160)
     reference?: string

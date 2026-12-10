@@ -172,17 +172,21 @@ export class FicoSdPostingService {
                       ? 'MARKETPLACE_FEES_PAYABLE'
                       : null
                 if (!offsetTransactionKey) throw new BadRequestException(`Fee ${fee.code} has an unsupported offset determination.`)
-                const resolvedOffset = await this.accountResolution.resolveDetermination({
-                    companyId: payload.companyId,
-                    sourceModule: 'SD',
-                    postingDate: payload.postingDate,
-                    currencyCode: source?.currency ?? payload.currencyCode,
-                    transactionKey: offsetTransactionKey,
-                    dimensions: { salesChannelCode: source?.salesSource.code },
-                })
-                offsetAccountId = (offsetKey === 'FEES_PAYABLE'
-                    ? resolvedOffset.resolution.creditLines[0]?.glAccountId
-                    : resolvedOffset.resolution.debitLines[0]?.glAccountId) ?? resolvedOffset.glAccountId
+                if (fee.offsetAccountId) {
+                    offsetAccountId = fee.offsetAccountId
+                } else {
+                    const resolvedOffset = await this.accountResolution.resolveDetermination({
+                        companyId: payload.companyId,
+                        sourceModule: 'SD',
+                        postingDate: payload.postingDate,
+                        currencyCode: source?.currency ?? payload.currencyCode,
+                        transactionKey: offsetTransactionKey,
+                        dimensions: { salesChannelCode: source?.salesSource.code },
+                    })
+                    offsetAccountId = (offsetKey === 'FEES_PAYABLE'
+                        ? resolvedOffset.resolution.creditLines[0]?.glAccountId
+                        : resolvedOffset.resolution.debitLines[0]?.glAccountId) ?? resolvedOffset.glAccountId
+                }
                 if (!offsetAccountId) throw new BadRequestException(`No FICO ${offsetKey} account is determined for fee ${fee.code}.`)
             }
             const offset = offsetAccountId ? await this.prisma.ficoGlAccount.findFirst({
@@ -206,7 +210,7 @@ export class FicoSdPostingService {
             const inputTaxDeduction = fee.classification === 'VAT_ON_PLATFORM_FEE'
             const prepaidAdvertising = fee.classification === 'PREPAID_ADVERTISING'
             const taxCode = fee.taxCodeId ? await this.prisma.ficoTaxCode.findFirst({ where: { id: fee.taxCodeId, status: 'ACTIVE', OR: [{ companyId: payload.companyId }, { companyId: null }] }, select: { inputTaxGlAccountId: true, withholdingReceivableGlAccountId: true } }) : null
-            const resolved = withholdingDebit || inputTaxDeduction ? null : await this.accountResolution.resolveDetermination({
+            const resolved = withholdingDebit || inputTaxDeduction || fee.debitAccountId ? null : await this.accountResolution.resolveDetermination({
                 companyId: payload.companyId,
                 sourceModule: 'SD',
                 postingDate: payload.postingDate,
@@ -214,9 +218,13 @@ export class FicoSdPostingService {
                 transactionKey: externalPlatformFeeDeterminationKey(fee.classification),
                 dimensions: { salesChannelCode: source?.salesSource.code },
             })
+            const taxAssetAccountId = withholdingDebit ? taxCode?.withholdingReceivableGlAccountId : taxCode?.inputTaxGlAccountId
+            if ((withholdingDebit || inputTaxDeduction) && fee.debitAccountId && taxAssetAccountId && fee.debitAccountId !== taxAssetAccountId) {
+                throw new BadRequestException(`Fee ${fee.code} debit assignment must match its FICO tax asset account.`)
+            }
             const accountId = withholdingDebit || inputTaxDeduction
-                ? (withholdingDebit ? taxCode?.withholdingReceivableGlAccountId : taxCode?.inputTaxGlAccountId)
-                : resolved?.resolution.debitLines[0]?.glAccountId ?? resolved?.glAccountId
+                ? taxAssetAccountId ?? fee.debitAccountId
+                : fee.debitAccountId ?? resolved?.resolution.debitLines[0]?.glAccountId ?? resolved?.glAccountId
             if (!accountId) throw new BadRequestException(`No FICO ${withholdingDebit ? 'withholding tax asset' : 'marketplace fee expense'} account is determined for ${fee.code}. Configure the account through FICO Centralized Account Determination.`)
             const debit = await this.prisma.ficoGlAccount.findFirst({
                 where: { id: accountId, chartOfAccountsId: settings.chartOfAccountsId, status: 'ACTIVE', isPostingAccount: true, allowAutomaticPosting: true, companyAssignments: { some: { companyId: payload.companyId, postingEnabled: true } } },

@@ -15,7 +15,7 @@ import {
 import {
     arAmount,
     isCustomerCreditOpenItem,
-    isReceivableOpenItem,
+    isOrdinaryReceivableOpenItem,
 } from './arUtils'
 
 export type ArClearingCustomerOption = {
@@ -53,6 +53,8 @@ const ArClearingDialog = ({
 }: Props) => {
     const [clearingDate, setClearingDate] = useState<Date | null>(new Date())
     const [reference, setReference] = useState('')
+    const [reasonCode, setReasonCode] = useState<'CREDIT_MEMO' | 'WRITE_OFF' | 'AUTHORIZED_ADJUSTMENT'>('AUTHORIZED_ADJUSTMENT')
+    const [reasonDetail, setReasonDetail] = useState('')
     const [customerId, setCustomerId] = useState(initialCustomerId ?? '')
     const [debitItemId, setDebitItemId] = useState(initialDebitId ?? '')
     const [creditItemId, setCreditItemId] = useState(initialCreditId ?? '')
@@ -78,6 +80,8 @@ const ArClearingDialog = ({
         setCreditItemId(initialCreditId ?? '')
         setAmount('')
         setReference('')
+        setReasonCode('AUTHORIZED_ADJUSTMENT')
+        setReasonDetail('')
         setError('')
         setClearingDate(new Date())
     }, [open, initialCustomerId, initialDebitId, initialCreditId])
@@ -98,7 +102,7 @@ const ArClearingDialog = ({
     }, [open, companyId, customerId, openItemsProp])
 
     const debitOptions = useMemo(
-        () => openItems.filter(isReceivableOpenItem),
+        () => openItems.filter(isOrdinaryReceivableOpenItem),
         [openItems],
     )
     const creditOptions = useMemo(
@@ -149,6 +153,10 @@ const ArClearingDialog = ({
             )
             return
         }
+        if (reasonCode !== 'CREDIT_MEMO' && !reasonDetail.trim()) {
+            setError('Enter the approved adjustment or write-off reason.')
+            return
+        }
         setLoading(true)
         setError('')
         try {
@@ -157,6 +165,8 @@ const ArClearingDialog = ({
                 customerId,
                 clearingDate: dayjs(clearingDate).format('YYYY-MM-DD'),
                 currencyCode,
+                reasonCode,
+                reasonDetail: reasonDetail.trim() || undefined,
                 reference: reference.trim() || undefined,
                 allocations: [
                     {
@@ -225,6 +235,20 @@ const ArClearingDialog = ({
                         value={reference}
                         onChange={(e) => setReference(e.target.value)}
                     />
+                </FormItem>
+                <FormItem label="Clearing reason" asterisk>
+                    <select
+                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800"
+                        value={reasonCode}
+                        onChange={(event) => setReasonCode(event.target.value as typeof reasonCode)}
+                    >
+                        <option value="CREDIT_MEMO">Credit memo</option>
+                        <option value="WRITE_OFF">Write off</option>
+                        <option value="AUTHORIZED_ADJUSTMENT">Authorized adjustment</option>
+                    </select>
+                </FormItem>
+                <FormItem label="Reason details" asterisk={reasonCode !== 'CREDIT_MEMO'}>
+                    <Input size="sm" value={reasonDetail} onChange={(event) => setReasonDetail(event.target.value)} />
                 </FormItem>
                 <FormItem label="Debit item (invoice / receivable)" asterisk>
                     <select

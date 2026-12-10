@@ -226,11 +226,17 @@ const ExtPlatformFulfillmentPage = () => {
                 cell: ({ row }) => row.original.fulfillmentStatus ?? '—',
             },
             {
-                header: 'Accounting',
+                header: 'Accounting posting',
                 accessorKey: 'accountingStatus',
                 size: 130,
                 cell: ({ row }) =>
                     <AccountingStatusBadge status={row.original.accountingStatus} />,
+            },
+            {
+                header: 'Financial settlement',
+                accessorKey: 'financialSettlementStatus',
+                size: 160,
+                cell: ({ row }) => (row.original.financialSettlementStatus ?? row.original.settlementStatus ?? 'PENDING').replaceAll('_', ' '),
             },
             {
                 header: 'Total',
@@ -325,9 +331,10 @@ const ExtPlatformFulfillmentPage = () => {
                                 {selected.fulfillmentStatus ?? '—'}
                             </span>
                             <span>
-                                <b>Accounting:</b>{' '}
-                                <AccountingStatusBadge status={selected.accountingStatus} />
+                                <b>Accounting posting:</b>{' '}
+                                <AccountingStatusBadge status={selected.accountingPostingStatus ?? selected.accountingStatus} />
                             </span>
+                            <span><b>Financial settlement:</b> {selected.financialSettlementStatus ?? selected.settlementStatus ?? 'PENDING'}</span>
                             <span>
                                 <b>Revenue policy:</b>{' '}
                                 {selected.salesSource

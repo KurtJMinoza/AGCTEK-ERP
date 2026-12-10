@@ -53,6 +53,9 @@ export type ArDashboard = {
     totalOutstanding: string
     totalOverdue: string
     collectionsInPeriod: string
+    marketplacePayoutsInPeriod?: string
+    marketplacePayoutsCount?: number
+    actualCashReceiptsInPeriod?: string
     creditLimit: string
     creditExposure: string
     availableCredit?: string
@@ -73,6 +76,8 @@ export type ArClearingRow = {
     totalAmount: string
     status: string
     reference?: string | null
+    reasonCode?: string
+    reasonDetail?: string | null
     journalEntryId?: string | null
     reversalJournalEntryId?: string | null
     customer?: {
@@ -187,6 +192,28 @@ export type ArOpenItemClearingHistory = {
         currencyCode: string
         originalAmount: string
         openAmount: string
+        document: {
+            id: string
+            documentType: string
+            referenceNumber: string | null
+            journalEntryId: string
+            journalEntry?: { documentNumber: string | null } | null
+            reversalJournalEntryId?: string | null
+            reversalJournalEntry?: { documentNumber: string | null } | null
+            reasonCode?: string | null
+            reasonDetail?: string | null
+            status: string
+        }
+    }
+    balances: {
+        originalReceivableAmount: string
+        outstandingReceivableAmount: string
+        actualCollectedAmount: string
+        marketplacePayoutAmount: string
+        marketplaceFeeAmount: string
+        reversedAmount: string
+        adjustedAmount: string
+        totalClearedAmount: string
     }
     events: Array<{
         kind: 'PAYMENT' | 'CLEARING'
@@ -198,6 +225,14 @@ export type ArOpenItemClearingHistory = {
         reference?: string | null
         journalEntryId?: string | null
         reversalJournalEntryId?: string | null
+        journalDocumentNumber?: string | null
+        reversalJournalDocumentNumber?: string | null
+        reasonCode?: string | null
+        reasonDetail?: string | null
+        responsible?: string
+        systemTimestamp?: string
+        triggerEvent?: string
+        reversedBy?: string | null
         createdBy?: string | null
     }>
 }
@@ -207,6 +242,8 @@ export type CreateArClearingInput = {
     customerId: string
     clearingDate: string
     currencyCode: string
+    reasonCode?: 'CUSTOMER_PAYMENT' | 'MARKETPLACE_SETTLEMENT' | 'CREDIT_MEMO' | 'WRITE_OFF' | 'AUTHORIZED_ADJUSTMENT'
+    reasonDetail?: string
     reference?: string
     idempotencyKey?: string
     allocations: Array<{
@@ -242,12 +279,14 @@ export const accountsReceivableService = {
         overdueOnly?: boolean,
         asOfDate?: string,
         customerId?: string,
+        status?: string,
     ) {
         try {
             const params = new URLSearchParams({ companyId })
             if (overdueOnly) params.set('overdueOnly', 'true')
             if (asOfDate) params.set('asOfDate', asOfDate)
             if (customerId) params.set('customerId', customerId)
+            if (status) params.set('status', status)
             const { data } = await ErpAxiosBase.get<ArOpenItemRow[]>(
                 `${BASE}/open-items?${params}`,
             )
@@ -307,6 +346,18 @@ export const accountsReceivableService = {
             return data
         } catch (error) {
             throw toApiError(error, 'Unable to load AR clearing history')
+        }
+    },
+
+    async reconcileExternalPlatformReversal(transactionId: string, companyId: string) {
+        try {
+            const { data } = await ErpAxiosBase.post(
+                `${BASE}/external-platform/${transactionId}/reconcile-reversal`,
+                { companyId },
+            )
+            return data
+        } catch (error) {
+            throw toApiError(error, 'Unable to reconcile the marketplace sales reversal')
         }
     },
 
@@ -754,6 +805,7 @@ export type ArPaymentRow = {
     postingDate?: string
     currencyCode: string
     totalAmount: string
+    cashAmount: string
     allocatedAmount: string
     unallocatedAmount: string
     paymentMethodCode?: string | null
@@ -781,6 +833,7 @@ export type ArPaymentDetail = ArPaymentRow & {
         openItemId: string
         amount: string
         status: string
+        cashAmount?: string
         openItem?: {
             id: string
             itemType: string

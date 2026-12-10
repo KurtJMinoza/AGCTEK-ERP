@@ -115,6 +115,7 @@ export class ExternalPlatformConfigurationService {
             include: {
                 salesSource: { select: { id: true, code: true, name: true } },
                 company: { select: { id: true, code: true, name: true } },
+                defaultSettlementTreasuryAccount: { select: { id: true, accountCode: true, accountName: true, accountKind: true, status: true, postingBlocked: true } },
                 marketplaceCustomer: {
                     select: {
                         id: true,
@@ -153,6 +154,9 @@ export class ExternalPlatformConfigurationService {
             select: { id: true },
         })
         if (!company) throw new NotFoundException('Company not found.')
+        if (dto.defaultSettlementTreasuryAccountId) {
+            await this.assertSettlementTreasuryAccount(dto.defaultSettlementTreasuryAccountId, dto.companyId)
+        }
         const duplicate = await this.prisma.sdExternalPlatformShop.findFirst({
             where: { salesSourceId, code: dto.code.trim().toUpperCase() },
             select: { id: true },
@@ -174,6 +178,7 @@ export class ExternalPlatformConfigurationService {
                     defaultPricingValue: new Decimal(
                         dto.defaultPricingValue ?? 0,
                     ),
+                    defaultSettlementTreasuryAccountId: dto.defaultSettlementTreasuryAccountId || null,
                     isActive: dto.isActive ?? true,
                     createdBy: performedBy ?? null,
                     updatedBy: performedBy ?? null,
@@ -455,6 +460,12 @@ export class ExternalPlatformConfigurationService {
             })
             if (!customer) throw new BadRequestException('Choose an active marketplace customer from the customer master.')
         }
+        const nextDefaultTreasuryId = dto.defaultSettlementTreasuryAccountId === undefined
+            ? existing.defaultSettlementTreasuryAccountId
+            : dto.defaultSettlementTreasuryAccountId
+        if (nextDefaultTreasuryId) {
+            await this.assertSettlementTreasuryAccount(nextDefaultTreasuryId, dto.companyId ?? existing.companyId)
+        }
         const updated = await this.prisma.$transaction(async (db) => {
             const row = await db.sdExternalPlatformShop.update({
                 where: { id },
@@ -475,6 +486,10 @@ export class ExternalPlatformConfigurationService {
                         dto.marketplaceCustomerId === undefined
                             ? undefined
                             : dto.marketplaceCustomerId || null,
+                    defaultSettlementTreasuryAccountId:
+                        dto.defaultSettlementTreasuryAccountId === undefined
+                            ? undefined
+                            : dto.defaultSettlementTreasuryAccountId || null,
                     updatedBy: performedBy ?? undefined,
                 },
                 include: this.shopInclude,
@@ -809,6 +824,9 @@ export class ExternalPlatformConfigurationService {
                 for (const item of normalizedItems) {
                     const companyId =
                         shopCompanyId ?? item.companyId ?? dto.companyId ?? inferredPlatformCompanyId
+                    if (!companyId) {
+                        throw new BadRequestException('Choose a company before assigning marketplace fee accounts.')
+                    }
                     if (
                         shopCompanyId &&
                         (item.companyId ?? dto.companyId) &&
@@ -841,9 +859,9 @@ export class ExternalPlatformConfigurationService {
                         productCategory: item.productCategory?.trim() || null,
                         code: item.code.trim().toUpperCase(),
                     }
-                    // Fee rules describe deductions only. Posting accounts are
-                    // resolved by FICO at recognition/settlement time. Retain
-                    // legacy mappings on edits for audit/history compatibility.
+                    // Fee rules carry company-compatible account references;
+                    // FICO validates them again at posting time. Preserve the
+                    // immutable snapshots already attached to historical sales.
                     const existing =
                         await db.sdExternalPlatformFeeRule.findFirst({
                             where: { ...where, validFrom },
@@ -871,6 +889,18 @@ export class ExternalPlatformConfigurationService {
                         throw new ConflictException(
                             `Fee ${item.code} has an overlapping active effective period.`,
                         )
+                    const accountAssignments = await this.assertFeeAccountAssignments(
+                        db,
+                        companyId,
+                        {
+                            classification: item.classification ?? 'OTHER',
+                            glAccountId: item.glAccountId,
+                            offsetDeterminationKey: 'PAYMENT_CLEARING',
+                            offsetAccountId: item.offsetAccountId,
+                            taxCodeId: existing?.taxCodeId ?? null,
+                            taxTreatment: existing?.taxTreatment,
+                        },
+                    )
                     const data = {
                         salesSourceId: dto.salesSourceId,
                         companyId,
@@ -893,21 +923,19 @@ export class ExternalPlatformConfigurationService {
                                 : new Decimal(item.maximumAmount),
                         productId: item.productId || null,
                         productCategory: item.productCategory?.trim() || null,
-                        taxTreatment: 'NONE',
-                        taxRate: new Decimal(item.taxRate ?? 0),
-                        glAccountId: item.glAccountId ?? existing?.glAccountId ?? null,
-                        offsetDeterminationKey: item.offsetDeterminationKey ?? existing?.offsetDeterminationKey ?? 'CUSTOMER_RECON',
-                        offsetAccountId: item.offsetAccountId ?? existing?.offsetAccountId ?? null,
-                        taxCodeId: null,
-                        taxCalculationMethod:
-                            item.taxCalculationMethod ?? 'TAX_EXCLUSIVE',
-                        recognitionPolicy:
-                            item.recognitionPolicy ?? 'AT_SETTLEMENT',
-                        // Rate-derived fees remain estimates until actual marketplace
-                        // settlement data confirms the deduction.
+                        taxTreatment: existing?.taxTreatment ?? 'NONE',
+                        taxRate: existing?.taxRate ?? new Decimal(0),
+                        glAccountId: item.glAccountId,
+                        glAccountCode: accountAssignments.glAccountCode,
+                        offsetDeterminationKey: 'PAYMENT_CLEARING',
+                        offsetAccountId: item.offsetAccountId,
+                        taxCodeId: existing?.taxCodeId ?? null,
+                        taxCalculationMethod: existing?.taxCalculationMethod ?? 'TAX_EXCLUSIVE',
+                        recognitionPolicy: existing?.recognitionPolicy ?? 'AT_SETTLEMENT',
+                        // New calculated deductions remain estimates. Existing
+                        // policy snapshots remain available for historical rules.
                         recognitionMode: 'ESTIMATED',
-                        settlementDeductible:
-                            item.settlementDeductible ?? true,
+                        settlementDeductible: existing?.settlementDeductible ?? true,
                         configurationVersion: existing
                             ? existing.configurationVersion + 1
                             : 1,
@@ -1327,7 +1355,7 @@ export class ExternalPlatformConfigurationService {
             offsetAccountId?: string | null
             taxCodeId?: string | null
         },
-    ) {
+    ): Promise<{ glAccountCode: string; offsetAccountCode: string }> {
         const settings = await db.ficoCompanyAccountingSettings.findFirst({
             where: { companyId, status: 'ACTIVE' },
             select: { chartOfAccountsId: true },
@@ -1342,8 +1370,12 @@ export class ExternalPlatformConfigurationService {
         const assertAccount = async (
             accountId: string | null | undefined,
             purpose: 'FEE_EXPENSE' | 'FEE_OFFSET',
-        ) => {
-            if (!accountId) return
+        ): Promise<{ accountCode: string; accountName: string; accountGroup: { code: string; name: string } } | null> => {
+            if (!accountId) {
+                throw new BadRequestException(
+                    `${purpose === 'FEE_EXPENSE' ? 'Fee debit' : 'Fee credit'} G/L account is required.`,
+                )
+            }
             const account = await db.ficoGlAccount.findFirst({
                 where: {
                     id: accountId,
@@ -1356,9 +1388,12 @@ export class ExternalPlatformConfigurationService {
                     },
                 },
                 select: {
+                    accountCode: true,
+                    accountName: true,
                     accountType: true,
                     isReconciliationAccount: true,
                     reconciliationType: true,
+                    accountGroup: { select: { code: true, name: true } },
                 },
             })
             if (!account) {
@@ -1368,7 +1403,7 @@ export class ExternalPlatformConfigurationService {
             }
             const expectedType =
                 purpose === 'FEE_EXPENSE'
-                    ? input.classification === 'WITHHOLDING_TAX' ||
+                    ? input.classification === 'WITHHOLDING_TAX' || input.classification === 'VAT_ON_PLATFORM_FEE' ||
                       input.taxTreatment === 'CREDITABLE_WITHHOLDING_TAX'
                         ? ['ASSET']
                         : ['EXPENSE']
@@ -1382,12 +1417,23 @@ export class ExternalPlatformConfigurationService {
                     `${purpose === 'FEE_EXPENSE' ? 'Fee debit' : 'Fee offset'} account type is not valid for the selected accounting purpose.`,
                 )
             }
+            if (purpose === 'FEE_EXPENSE' && account.isReconciliationAccount) {
+                throw new BadRequestException('Fee debit must use an ordinary posting account, not a reconciliation account.')
+            }
+            const accountPurpose = `${account.accountName} ${account.accountGroup.name} ${account.accountGroup.code}`
+            if (purpose === 'FEE_EXPENSE' && account.accountType.toUpperCase() === 'EXPENSE' &&
+                /cost.of.goods|inventory|shrinkage|write.off/i.test(accountPurpose)) {
+                throw new BadRequestException('Marketplace fee debit account cannot be a COGS or inventory account.')
+            }
             if (
                 purpose === 'FEE_OFFSET' &&
                 input.offsetDeterminationKey === 'CUSTOMER_RECON' &&
                 (!account.isReconciliationAccount || !['AR', 'CUSTOMER'].includes(account.reconciliationType ?? ''))
             ) {
                 throw new BadRequestException('Marketplace receivable is resolved from the marketplace customer company account; use its customer reconciliation account.')
+            }
+            if (purpose === 'FEE_OFFSET' && input.offsetDeterminationKey === 'PAYMENT_CLEARING' && account.isReconciliationAccount) {
+                throw new BadRequestException('Marketplace fee credit must be a clearing or payable posting account, not a reconciliation account.')
             }
             if (
                 purpose === 'FEE_OFFSET' &&
@@ -1401,10 +1447,11 @@ export class ExternalPlatformConfigurationService {
                     'Supplier reconciliation is not a valid marketplace fee offset. Select marketplace receivable, clearing, or fees payable.',
                 )
             }
+            return account
         }
 
-        await assertAccount(input.glAccountId, 'FEE_EXPENSE')
-        await assertAccount(input.offsetAccountId, 'FEE_OFFSET')
+        const debitAccount = await assertAccount(input.glAccountId, 'FEE_EXPENSE')
+        const creditAccount = await assertAccount(input.offsetAccountId, 'FEE_OFFSET')
         if (input.taxCodeId) {
             const taxCode = await db.ficoTaxCode.findFirst({
                 where: {
@@ -1449,6 +1496,13 @@ export class ExternalPlatformConfigurationService {
                 select: { id: true },
             })
             if (!taxAsset) throw new BadRequestException('Fee tax code asset account must be active, posting-enabled, and assigned to this company chart.')
+            if ((withholding || input.classification === 'VAT_ON_PLATFORM_FEE') && input.glAccountId !== taxAssetId) {
+                throw new BadRequestException('Fee debit G/L must match the asset account resolved by its FICO tax code.')
+            }
+        }
+        return {
+            glAccountCode: debitAccount!.accountCode,
+            offsetAccountCode: creditAccount!.accountCode,
         }
     }
 
@@ -1587,6 +1641,9 @@ export class ExternalPlatformConfigurationService {
         company: {
             select: { id: true, code: true, name: true, logoUrl: true },
         },
+        defaultSettlementTreasuryAccount: {
+            select: { id: true, accountCode: true, accountName: true, accountKind: true, status: true, postingBlocked: true },
+        },
         marketplaceCustomer: {
             select: {
                 id: true,
@@ -1605,6 +1662,34 @@ export class ExternalPlatformConfigurationService {
             },
         },
     } as const
+
+    private async assertSettlementTreasuryAccount(id: string, companyId: string) {
+        const accounting = await this.prisma.ficoCompanyAccountingSettings.findFirst({
+            where: { companyId, status: 'ACTIVE' },
+            select: { chartOfAccountsId: true },
+        })
+        if (!accounting?.chartOfAccountsId) throw new BadRequestException('Configure an active company Chart of Accounts before selecting a default settlement bank.')
+        const account = await this.prisma.ficoTreasuryAccount.findFirst({
+            where: {
+                id,
+                companyId,
+                accountKind: 'BANK',
+                status: 'ACTIVE',
+                postingBlocked: false,
+                glAccount: {
+                    chartOfAccountsId: accounting.chartOfAccountsId,
+                    accountType: 'ASSET',
+                    status: 'ACTIVE',
+                    isPostingAccount: true,
+                    allowAutomaticPosting: true,
+                    isReconciliationAccount: false,
+                    companyAssignments: { some: { companyId, postingEnabled: true } },
+                },
+            },
+            select: { id: true },
+        })
+        if (!account) throw new BadRequestException('Choose an active company bank account linked to a posting-enabled asset account in the company chart.')
+    }
 
     private readonly feeInclude = {
         salesSource: { select: { id: true, code: true, name: true } },
@@ -1661,13 +1746,14 @@ export class ExternalPlatformConfigurationService {
 
     private shopAuditValues(row: Pick<
         SdExternalPlatformShop,
-        'code' | 'name' | 'companyId' | 'marketplaceCustomerId' | 'defaultPricingMethod' | 'defaultPricingValue' | 'isActive'
+        'code' | 'name' | 'companyId' | 'marketplaceCustomerId' | 'defaultSettlementTreasuryAccountId' | 'defaultPricingMethod' | 'defaultPricingValue' | 'isActive'
     >) {
         return {
             code: row.code,
             name: row.name,
             companyId: row.companyId,
             marketplaceCustomerId: row.marketplaceCustomerId,
+            defaultSettlementTreasuryAccountId: row.defaultSettlementTreasuryAccountId,
             defaultPricingMethod: row.defaultPricingMethod,
             defaultPricingValue: String(row.defaultPricingValue),
             isActive: row.isActive,

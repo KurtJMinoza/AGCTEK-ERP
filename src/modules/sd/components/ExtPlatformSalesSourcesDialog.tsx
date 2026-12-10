@@ -18,6 +18,8 @@ import Select from '@/components/ui/Select'
 import Notification from '@/components/ui/Notification'
 import toast from '@/components/ui/toast'
 import { orgService } from '@/modules/mm/material-master/services/referenceService'
+import { ficoAccountDeterminationRuleService } from '@/modules/fico/services/accountDeterminationService'
+import type { FicoDeterminationEligibleGlAccount } from '@/modules/fico/accountDeterminationTypes'
 import { isExternalPlatformSource, SourceIcon } from './extPlatformUi'
 import { listProducts } from '../services/productCatalogService'
 import {
@@ -53,10 +55,10 @@ type Product = {
     variants?: Array<{ id: string; name: string; sku: string; price: number | null }>
 }
 type FeeDraft = {
-    scope: 'PLATFORM' | 'SHOP' | 'PRODUCT'
     previewAmount: string
-    shopId?: string
     companyId: string
+    glAccountId: string
+    offsetAccountId: string
     productId?: string
     code: string
     name: string
@@ -82,7 +84,8 @@ type FeeErrors = Partial<
         | 'validFrom'
         | 'validTo'
         | 'companyId'
-        | 'shopId'
+        | 'glAccountId'
+        | 'offsetAccountId'
         | 'productId',
         string
     >
@@ -104,10 +107,10 @@ const today = () => {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 const blankFee = (): FeeDraft => ({
-    scope: 'PLATFORM',
     previewAmount: '1550',
-    shopId: '',
     companyId: '',
+    glAccountId: '',
+    offsetAccountId: '',
     productId: '',
     code: '',
     name: '',
@@ -184,8 +187,9 @@ const validateFeeDraft = (fee: FeeDraft): FeeErrors => {
     if (!fee.name.trim()) errors.name = 'Fee name is required.'
     if (!fee.validFrom) errors.validFrom = 'Choose an effective start date.'
     if (!fee.companyId) errors.companyId = 'Choose a company for this fee rule.'
-    if (fee.scope === 'SHOP' && !fee.shopId) errors.shopId = 'Choose a connected shop.'
-    if (fee.scope === 'PRODUCT' && !fee.productId) errors.productId = 'Choose a product.'
+    if (!fee.glAccountId) errors.glAccountId = 'Choose the fee debit G/L account.'
+    if (!fee.offsetAccountId) errors.offsetAccountId = 'Choose the fee credit / clearing G/L account.'
+    if (!fee.productId) errors.productId = 'Choose a product.'
     if (fee.validTo && fee.validFrom && fee.validTo < fee.validFrom) {
         errors.validTo = 'End date must be on or after the start date.'
     }
@@ -354,6 +358,33 @@ export default function ExtPlatformSalesSourcesDialog({
     const [activeSection, setActiveSection] = useState<
         'shop-prices' | 'fees'
     >('shop-prices')
+    const [feeGlAccounts, setFeeGlAccounts] = useState<FicoDeterminationEligibleGlAccount[]>([])
+    const [feeGlLoading, setFeeGlLoading] = useState(false)
+
+    const selectedFeeCompanyId = feeDraft[activeSourceId]?.companyId ?? ''
+    useEffect(() => {
+        if (!isOpen || !selectedFeeCompanyId) {
+            setFeeGlAccounts([])
+            return
+        }
+        let current = true
+        setFeeGlLoading(true)
+        ficoAccountDeterminationRuleService
+            .eligibleGlAccounts({ companyId: selectedFeeCompanyId })
+            .then((accounts) => {
+                if (!current) return
+                setFeeGlAccounts(accounts.filter((account) =>
+                    account.status === 'ACTIVE' && account.companyAssignment && account.postingEligible,
+                ))
+            })
+            .catch(() => {
+                if (current) setFeeGlAccounts([])
+            })
+            .finally(() => {
+                if (current) setFeeGlLoading(false)
+            })
+        return () => { current = false }
+    }, [isOpen, selectedFeeCompanyId])
 
     const load = useCallback(async () => {
         setLoading(true)
@@ -518,7 +549,7 @@ export default function ExtPlatformSalesSourcesDialog({
     const addFee = async (source: SalesSource) => {
         const value = feeDraft[source.id]
         if (!value) return
-        const resolvedValue = { ...value, companyId: value.companyId, shopId: value.shopId ?? '' }
+        const resolvedValue = { ...value, companyId: value.companyId }
         const errors = validateFeeDraft(resolvedValue)
         setFeeErrors((current) => ({ ...current, [source.id]: errors }))
         if (Object.keys(errors).length) return
@@ -526,7 +557,6 @@ export default function ExtPlatformSalesSourcesDialog({
         try {
             const saved = await bulkSaveExternalPlatformFeeRules({
                 salesSourceId: source.id,
-                shopId: value.shopId || undefined,
                 companyId: resolvedValue.companyId || undefined,
                 items: [
                     {
@@ -534,7 +564,10 @@ export default function ExtPlatformSalesSourcesDialog({
                         name: resolvedValue.name,
                         classification: resolvedValue.classification || feeClassificationForName(resolvedValue.name),
                         companyId: resolvedValue.companyId,
-                        productId: value.productId || undefined,
+                        productId: value.productId,
+                        glAccountId: value.glAccountId,
+                        offsetDeterminationKey: 'PAYMENT_CLEARING',
+                        offsetAccountId: value.offsetAccountId,
                         calculationMethod: resolvedValue.calculationMethod,
                         rate: asNumber(value.rate),
                         fixedAmount: asNumber(value.fixedAmount),
@@ -586,10 +619,10 @@ export default function ExtPlatformSalesSourcesDialog({
             ...current,
             [source.id]: {
                 ...blankFee(),
-                scope: productId ? 'PRODUCT' : 'PLATFORM',
-                shopId: item.shopId ?? '',
                 productId,
                 companyId,
+                glAccountId: item.glAccountId ?? '',
+                offsetAccountId: item.offsetAccountId ?? '',
                 code: item.code,
                 name: item.name,
                 classification: item.classification,
@@ -845,8 +878,8 @@ export default function ExtPlatformSalesSourcesDialog({
                                 const selectedPreviewProduct = products.find((product) => product.id === fee.productId)
                                 const previewToday = today()
                                 const applicablePriceRows = (shopPrices[source.id] ?? [])
-                                    .filter((price) => price.isActive && price.companyId === fee.companyId && price.productId === fee.productId && price.validFrom.slice(0, 10) <= previewToday && (!price.validTo || price.validTo.slice(0, 10) >= previewToday) && (price.shopId === fee.shopId || price.shopId === null))
-                                    .sort((a, b) => Number(Boolean(b.shopId)) - Number(Boolean(a.shopId)) || b.validFrom.localeCompare(a.validFrom))
+                                    .filter((price) => price.isActive && price.companyId === fee.companyId && price.productId === fee.productId && price.validFrom.slice(0, 10) <= previewToday && (!price.validTo || price.validTo.slice(0, 10) >= previewToday) && price.shopId === null)
+                                    .sort((a, b) => b.validFrom.localeCompare(a.validFrom))
                                 const applicablePrice = applicablePriceRows[0]
                                 const previewSellingPrice = applicablePrice
                                     ? asNumber(String(applicablePrice.price))
@@ -855,8 +888,25 @@ export default function ExtPlatformSalesSourcesDialog({
                                     ? applicablePrice.shopId ? 'Connected shop price' : 'Company marketplace price'
                                     : selectedPreviewProduct?.price != null ? 'Catalog SRP' : 'Sample selling price'
                                 const feePreview = previewFeeAmounts(fee, previewSellingPrice)
+                                const accountPurposeName = (account: FicoDeterminationEligibleGlAccount) =>
+                                    `${account.accountName} ${account.accountGroupCode}`
+                                const feeDebitAccounts = feeGlAccounts.filter((account) => {
+                                    const allowedType = ['WITHHOLDING_TAX', 'VAT_ON_PLATFORM_FEE'].includes(fee.classification) ? 'ASSET' : 'EXPENSE'
+                                    return account.accountType.toUpperCase() === allowedType &&
+                                        !(allowedType === 'EXPENSE' && /cost.of.goods|inventory|shrinkage|write.off/i.test(accountPurposeName(account)))
+                                })
+                                const feeCreditAccounts = feeGlAccounts.filter((account) =>
+                                    ['ASSET', 'LIABILITY'].includes(account.accountType.toUpperCase()) &&
+                                    !account.isReconciliationAccount &&
+                                    !/receivable|inventory|input.tax|withholding|cost.of.goods|shrinkage|write.off/i.test(accountPurposeName(account)),
+                                )
                                 const updateFee = (next: Partial<FeeDraft>) => {
-                                    const nextFee = { ...fee, ...next }
+                                    const companyChanged = next.companyId !== undefined && next.companyId !== fee.companyId
+                                    const nextFee = {
+                                        ...fee,
+                                        ...next,
+                                        ...(companyChanged ? { glAccountId: '', offsetAccountId: '' } : {}),
+                                    }
                                     setFeeDraft((current) => ({
                                         ...current,
                                         [source.id]: nextFee,
@@ -1163,10 +1213,8 @@ export default function ExtPlatformSalesSourcesDialog({
           <PlatformDropdown label="Fee name" value={FEE_NAME_OPTIONS.slice(0,-1).includes(fee.name) ? fee.name : fee.name ? 'Custom Fee' : ''} options={[{value:'',label:'Select fee'},...FEE_NAME_OPTIONS.map((name)=>({value:name,label:name}))]} error={currentFeeErrors.name} onChange={(name)=>updateFee({name,classification:feeClassificationForName(name)})} />
           {(fee.name === 'Custom Fee' || (fee.name && !FEE_NAME_OPTIONS.slice(0,-1).includes(fee.name))) && <div className="mt-3"><TextField label="Custom fee name" value={fee.name === 'Custom Fee' ? '' : fee.name} error={currentFeeErrors.name} placeholder="Enter fee name" onChange={(name)=>updateFee({name,classification:'OTHER'})} /></div>}
         </div>
-        <PlatformDropdown label="Company" value={fee.companyId} options={[{value:'',label:'Choose company'},...companyOptions]} error={currentFeeErrors.companyId} onChange={(companyId)=>updateFee({companyId,shopId:''})} />
-        <PlatformDropdown label="Applies to" value={fee.scope} options={[{value:'PLATFORM',label:'All shops / platform'},{value:'SHOP',label:'Specific shop'},{value:'PRODUCT',label:'Specific product'}]} onChange={(scope)=>updateFee({scope:scope as FeeDraft['scope'],shopId:'',productId:''})} />
-        {fee.scope !== 'PLATFORM' && <PlatformDropdown label="Connected shop" value={fee.shopId ?? ''} options={[{value:'',label:'Choose connected shop'},...(shops[source.id] ?? []).filter((shop)=>!fee.companyId || shop.companyId===fee.companyId).map((shop)=>({value:shop.id,label:shop.name}))]} error={currentFeeErrors.shopId} onChange={(shopId)=>{const shop=(shops[source.id] ?? []).find((row)=>row.id===shopId);updateFee({shopId,companyId:shop?.companyId ?? fee.companyId})}} />}
-        {fee.scope === 'PRODUCT' && <PlatformDropdown label="Product / SKU" value={fee.productId ?? ''} options={[{value:'',label:'Choose product'},...productOptions]} error={currentFeeErrors.productId} className="sm:col-span-2" onChange={(productId)=>updateFee({productId})} />}
+        <PlatformDropdown label="Company" value={fee.companyId} options={[{value:'',label:'Choose company'},...companyOptions]} error={currentFeeErrors.companyId} onChange={(companyId)=>updateFee({companyId})} />
+        <PlatformDropdown label="Product / SKU" value={fee.productId ?? ''} options={[{value:'',label:'Choose product'},...productOptions]} error={currentFeeErrors.productId} className="sm:col-span-2" onChange={(productId)=>updateFee({productId})} />
       </div>
     </section>
     <section className="border-t border-gray-100 pt-4 dark:border-gray-700">
@@ -1180,6 +1228,14 @@ export default function ExtPlatformSalesSourcesDialog({
           <div className="pb-2 text-xs text-gray-600 dark:text-gray-300">Selling price: <strong className="text-gray-900 dark:text-white">PHP {previewSellingPrice.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong><span className="ml-1 text-gray-500">({previewPriceSource})</span></div>
           <p className="pb-2 text-xs text-gray-600 dark:text-gray-300">Estimated fee: <strong className="text-gray-900 dark:text-white">PHP {feePreview.total.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></p>
         </div>
+      </div>
+    </section>
+    <section className="border-t border-gray-100 pt-4 dark:border-gray-700">
+      <h5 className="mb-3 text-xs font-semibold text-gray-500">Accounting Assignment</h5>
+      <p className="mb-3 text-xs text-gray-500">Accounts are loaded from the selected company’s active chart of accounts. Marketplace receivables are cleared through the AR subledger.</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <PlatformDropdown label="Fee debit G/L" value={fee.glAccountId} options={[{value:'',label:feeGlLoading?'Loading accounts…':'Choose expense account'},...feeDebitAccounts.map((account)=>({value:account.id,label:`${account.accountCode} · ${account.accountName}`}))]} error={currentFeeErrors.glAccountId} disabled={feeGlLoading || !fee.companyId} onChange={(glAccountId)=>updateFee({glAccountId})} />
+        <PlatformDropdown label="Fee credit / clearing G/L" value={fee.offsetAccountId} options={[{value:'',label:feeGlLoading?'Loading accounts…':'Choose clearing account'},...feeCreditAccounts.map((account)=>({value:account.id,label:`${account.accountCode} · ${account.accountName}`}))]} error={currentFeeErrors.offsetAccountId} disabled={feeGlLoading || !fee.companyId} onChange={(offsetAccountId)=>updateFee({offsetAccountId})} />
       </div>
     </section>
     <section className="border-t border-gray-100 pt-4 dark:border-gray-700">
@@ -1223,7 +1279,7 @@ export default function ExtPlatformSalesSourcesDialog({
                                                                             </span>
                                                                         </div>
                                                                         <div className="flex items-center gap-1">
-                                                                            <Button size="xs" variant="plain" title="Edit fee rule" icon={<HiOutlinePencil />} onClick={() => editFee(source, item)} />
+                                                                            {item.productId && <Button size="xs" variant="plain" title="Edit product fee rule" icon={<HiOutlinePencil />} onClick={() => editFee(source, item)} />}
                                                                             <Button size="xs" variant="plain" title="Delete fee rule" icon={<HiOutlineTrash />} onClick={() => setDeletingFeeRule(item)} />
                                                                         </div>
                                                                     </div>
@@ -1291,13 +1347,13 @@ export default function ExtPlatformSalesSourcesDialog({
                                                                                     ? 'Active'
                                                                                     : 'Inactive'}
                                                                             </span>
-                                                                            <Button
+                                                                            {item.productId && <Button
                                                                                 size="xs"
                                                                                 variant="plain"
-                                                                                title="Edit fee rule"
+                                                                                title="Edit product fee rule"
                                                                                 icon={<HiOutlinePencil />}
                                                                                 onClick={() => editFee(source, item)}
-                                                                            />
+                                                                            />}
                                                                             <Button
                                                                                 size="xs"
                                                                                 variant="plain"

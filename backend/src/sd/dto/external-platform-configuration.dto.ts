@@ -4,6 +4,7 @@ import {
     IsBoolean,
     IsDateString,
     IsIn,
+    IsNotEmpty,
     IsNumber,
     IsOptional,
     IsString,
@@ -19,7 +20,6 @@ import {
     EXTERNAL_PLATFORM_FEE_METHODS,
     EXTERNAL_PLATFORM_FEE_SCOPES,
     EXTERNAL_PLATFORM_FEE_TREATMENTS,
-    EXTERNAL_PLATFORM_FEE_OFFSET_KEYS,
     EXTERNAL_PLATFORM_FEE_RECOGNITION_MODES,
     EXTERNAL_PLATFORM_FEE_RECOGNITION_POLICIES,
     EXTERNAL_PLATFORM_FEE_TAX_CALCULATION_METHODS,
@@ -59,6 +59,10 @@ export class CreateExternalPlatformShopDto {
     defaultPricingValue?: number
 
     @IsOptional()
+    @IsString()
+    defaultSettlementTreasuryAccountId?: string | null
+
+    @IsOptional()
     @IsBoolean()
     isActive?: boolean
 }
@@ -96,6 +100,10 @@ export class UpdateExternalPlatformShopDto {
     @IsOptional()
     @IsString()
     marketplaceCustomerId?: string | null
+
+    @IsOptional()
+    @IsString()
+    defaultSettlementTreasuryAccountId?: string | null
 }
 
 export class CreateExternalPlatformShopPriceDto {
@@ -298,17 +306,13 @@ export class ExternalPlatformFeeRuleInputDto {
     @Max(100)
     taxRate?: number
 
-    @IsOptional()
     @IsString()
-    glAccountId?: string
+    @IsNotEmpty()
+    glAccountId!: string
 
-    @IsOptional()
-    @IsIn(EXTERNAL_PLATFORM_FEE_OFFSET_KEYS)
-    offsetDeterminationKey?: (typeof EXTERNAL_PLATFORM_FEE_OFFSET_KEYS)[number]
-
-    @IsOptional()
     @IsString()
-    offsetAccountId?: string
+    @IsNotEmpty()
+    offsetAccountId!: string
 
     @IsOptional()
     @IsString()

@@ -36,7 +36,7 @@ import ArCollectionDetailDialog from './ArCollectionDetailDialog'
 import ArCollectionDialog from './ArCollectionDialog'
 import ArCollectionProposalsPanel from './ArCollectionProposalsPanel'
 import ArJournalDetailDialog from './ArJournalDetailDialog'
-import { isCustomerCreditOpenItem, isReceivableOpenItem } from './arUtils'
+import { isCustomerCreditOpenItem, isOrdinaryReceivableOpenItem } from './arUtils'
 import {
     HiOutlineCash,
     HiOutlineCheckCircle,
@@ -255,7 +255,7 @@ function buildOpenItemColumns(options?: {
                     role="group"
                     aria-label={`Actions for ${customerDisplayName(row.original)}`}
                 >
-                    {options.onCollect && isReceivableOpenItem(row.original) ? (
+                    {options.onCollect && isOrdinaryReceivableOpenItem(row.original) ? (
                         <Button
                             size="xs"
                             variant="default"
@@ -269,7 +269,7 @@ function buildOpenItemColumns(options?: {
                         </Button>
                     ) : null}
                     {options.onClear &&
-                    (isReceivableOpenItem(row.original) ||
+                    (isOrdinaryReceivableOpenItem(row.original) ||
                         isCustomerCreditOpenItem(row.original)) ? (
                         <Button
                             size="xs"
@@ -320,6 +320,7 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
         }>
     } | null>(null)
     const [overdueOnly, setOverdueOnly] = useState(false)
+    const [openItemStatus, setOpenItemStatus] = useState('')
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
     const [clearings, setClearings] = useState<ArClearingRow[]>([])
@@ -377,7 +378,13 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                 undefined,
                 asOfDate,
             ),
-            accountsReceivableService.fetchOpenItems(companyId, overdueOnly, asOfDate),
+            accountsReceivableService.fetchOpenItems(
+                companyId,
+                overdueOnly,
+                asOfDate,
+                undefined,
+                openItemStatus || undefined,
+            ),
             accountsReceivableService.fetchAging(companyId, asOfDate),
             tab === 'reconciliation'
                 ? accountsReceivableService.fetchReconciliation(companyId)
@@ -418,7 +425,7 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
             })
             .catch((e) => setError(e instanceof Error ? e.message : 'Load failed'))
             .finally(() => setLoading(false))
-    }, [companyId, overdueOnly, tab, asOfDate])
+    }, [companyId, overdueOnly, openItemStatus, tab, asOfDate])
 
     useEffect(() => {
         const timer = window.setTimeout(() => void reload(), 0)
@@ -452,7 +459,7 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                 customerId: row.customerId,
                 customerLabel: customerDisplayName(row),
                 currencyCode: row.currencyCode || currency,
-                debitId: isReceivableOpenItem(row) ? row.id : undefined,
+                debitId: isOrdinaryReceivableOpenItem(row) ? row.id : undefined,
                 creditId: isCustomerCreditOpenItem(row) ? row.id : undefined,
             })
             setClearingOpen(true)
@@ -503,6 +510,15 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                         row.original.currencyCode,
                         String(row.original.totalAmount),
                     ),
+            },
+            {
+                header: 'Reason',
+                size: 150,
+                cell: ({ row }) => (
+                    <span title={row.original.reasonDetail ?? undefined}>
+                        {row.original.reasonCode ?? 'AUTHORIZED_ADJUSTMENT'}
+                    </span>
+                ),
             },
             {
                 header: 'Status',
@@ -720,7 +736,13 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                 cell: ({ row }) => row.original.paymentMethodCode ?? '—',
             },
             {
-                header: 'Total',
+                header: 'Cash received',
+                size: 110,
+                cell: ({ row }) =>
+                    formatMoney(row.original.currencyCode, row.original.cashAmount),
+            },
+            {
+                header: 'Receipt gross',
                 size: 110,
                 cell: ({ row }) =>
                     formatMoney(row.original.currencyCode, row.original.totalAmount),
@@ -857,15 +879,23 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
     const previewOpenItems = useMemo(() => openItems.slice(0, 8), [openItems])
 
     const filterChips = useMemo(() => {
-        if (!overdueOnly) return []
-        return [
-            {
+        const chips = [] as Array<{ key: string; label: string; onRemove: () => void }>
+        if (openItemStatus === 'CLEARED') {
+            chips.push({
+                key: 'status',
+                label: 'Cleared items',
+                onRemove: () => setOpenItemStatus(''),
+            })
+        }
+        if (overdueOnly) {
+            chips.push({
                 key: 'overdue',
                 label: 'Overdue only',
                 onRemove: () => setOverdueOnly(false),
-            },
-        ]
-    }, [overdueOnly])
+            })
+        }
+        return chips
+    }, [openItemStatus, overdueOnly])
 
     const asOfLabel = formatFicoDate(asOfDate)
 
@@ -927,8 +957,15 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                     loading={loading && !dashboard}
                 />
                 <StatCard
-                    label="Collections (period)"
+                    label="Customer collections (period)"
                     value={formatMoney(currency, dashboard?.collectionsInPeriod ?? '0')}
+                    tone="success"
+                    icon={<HiOutlineCash />}
+                    loading={loading && !dashboard}
+                />
+                <StatCard
+                    label="Marketplace payouts (period)"
+                    value={formatMoney(currency, dashboard?.marketplacePayoutsInPeriod ?? '0')}
                     tone="success"
                     icon={<HiOutlineCash />}
                     loading={loading && !dashboard}
@@ -1123,9 +1160,24 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                                     ],
                                     onChange: (v) => setOverdueOnly(v === 'overdue'),
                                 },
+                                {
+                                    key: 'status',
+                                    label: 'Status',
+                                    kind: 'select',
+                                    value: openItemStatus || 'OPEN',
+                                    options: [
+                                        { value: 'OPEN', label: 'Open & partial' },
+                                        { value: 'CLEARED', label: 'Cleared' },
+                                    ],
+                                    onChange: (value) =>
+                                        setOpenItemStatus(value === 'CLEARED' ? 'CLEARED' : ''),
+                                },
                             ]}
                             chips={filterChips}
-                            onClear={() => setOverdueOnly(false)}
+                            onClear={() => {
+                                setOverdueOnly(false)
+                                setOpenItemStatus('')
+                            }}
                             actions={
                                 <Button
                                     size="sm"

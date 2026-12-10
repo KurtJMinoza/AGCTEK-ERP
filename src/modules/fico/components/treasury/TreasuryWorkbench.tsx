@@ -24,6 +24,7 @@ import {
 import usePermissions from '@/utils/hooks/usePermissions'
 import {
     HiOutlineCash,
+    HiOutlinePencil,
     HiOutlineRefresh,
     HiOutlineSwitchHorizontal,
 } from 'react-icons/hi'
@@ -33,12 +34,25 @@ type TabKey = 'accounts' | 'settlements'
 const TreasuryWorkbench = ({ companyId }: { companyId: string }) => {
     const { can } = usePermissions()
     const canCreate = can('fico.treasury', 'create')
+    const canUpdate = can('fico.treasury', 'update')
     const [tab, setTab] = useState<TabKey>('accounts')
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
     const [accounts, setAccounts] = useState<TreasuryAccount[]>([])
     const [settlements, setSettlements] = useState<TreasurySettlement[]>([])
     const [dialogOpen, setDialogOpen] = useState(false)
+    const [editingAccount, setEditingAccount] =
+        useState<TreasuryAccount | null>(null)
+
+    const openAccountDialog = (account?: TreasuryAccount) => {
+        setEditingAccount(account ?? null)
+        setDialogOpen(true)
+    }
+
+    const closeAccountDialog = () => {
+        setDialogOpen(false)
+        setEditingAccount(null)
+    }
 
     const load = useCallback(() => {
         setLoading(true)
@@ -51,15 +65,25 @@ const TreasuryWorkbench = ({ companyId }: { companyId: string }) => {
                 setAccounts(acc)
                 setSettlements(set)
             })
-            .catch((e) => setError(e instanceof Error ? e.message : 'Load failed'))
+            .catch((e) =>
+                setError(e instanceof Error ? e.message : 'Load failed'),
+            )
             .finally(() => setLoading(false))
     }, [companyId])
 
     useEffect(() => {
-        load()
+        let active = true
+        void Promise.resolve().then(() => {
+            if (active) load()
+        })
+        return () => {
+            active = false
+        }
     }, [load])
 
-    const activeAccounts = accounts.filter((a) => a.status === 'ACTIVE' && !a.postingBlocked)
+    const activeAccounts = accounts.filter(
+        (a) => a.status === 'ACTIVE' && !a.postingBlocked,
+    )
     const settlementVolume = settlements.reduce(
         (sum, row) => sum + Number(row.grossAmount),
         0,
@@ -101,17 +125,45 @@ const TreasuryWorkbench = ({ companyId }: { companyId: string }) => {
                 header: 'Status',
                 cell: ({ row }) => (
                     <StatusBadge
-                        status={row.original.postingBlocked ? 'BLOCKED' : row.original.status}
+                        status={
+                            row.original.postingBlocked
+                                ? 'BLOCKED'
+                                : row.original.status
+                        }
                         tone={
-                            row.original.status === 'ACTIVE' && !row.original.postingBlocked
+                            row.original.status === 'ACTIVE' &&
+                            !row.original.postingBlocked
                                 ? 'success'
                                 : 'warning'
                         }
                     />
                 ),
             },
+            ...(canUpdate
+                ? [
+                      {
+                          header: 'Actions',
+                          cell: ({
+                              row,
+                          }: {
+                              row: { original: TreasuryAccount }
+                          }) => (
+                              <Button
+                                  size="xs"
+                                  variant="plain"
+                                  icon={<HiOutlinePencil />}
+                                  onClick={() =>
+                                      openAccountDialog(row.original)
+                                  }
+                              >
+                                  Edit
+                              </Button>
+                          ),
+                      } satisfies ColumnDef<TreasuryAccount>,
+                  ]
+                : []),
         ],
-        [],
+        [canUpdate],
     )
 
     const settlementColumns = useMemo<ColumnDef<TreasurySettlement>[]>(
@@ -128,18 +180,26 @@ const TreasuryWorkbench = ({ companyId }: { companyId: string }) => {
                 header: 'Type',
                 accessorKey: 'settlementType',
                 cell: ({ row }) => (
-                    <span className="text-xs">{row.original.settlementType.replace(/_/g, ' ')}</span>
+                    <span className="text-xs">
+                        {row.original.settlementType.replace(/_/g, ' ')}
+                    </span>
                 ),
             },
             {
                 header: 'Gross',
                 cell: ({ row }) =>
-                    formatMoney(row.original.currencyCode, row.original.grossAmount),
+                    formatMoney(
+                        row.original.currencyCode,
+                        row.original.grossAmount,
+                    ),
             },
             {
                 header: 'Fee',
                 cell: ({ row }) =>
-                    formatMoney(row.original.currencyCode, row.original.feeAmount),
+                    formatMoney(
+                        row.original.currencyCode,
+                        row.original.feeAmount,
+                    ),
             },
             {
                 header: 'Posted',
@@ -207,7 +267,7 @@ const TreasuryWorkbench = ({ companyId }: { companyId: string }) => {
                                 <Button
                                     size="sm"
                                     variant="solid"
-                                    onClick={() => setDialogOpen(true)}
+                                    onClick={() => openAccountDialog()}
                                 >
                                     New account
                                 </Button>
@@ -224,7 +284,10 @@ const TreasuryWorkbench = ({ companyId }: { companyId: string }) => {
                         </>
                     }
                 />
-                <FicoWorkbenchAlert message={error} onDismiss={() => setError('')} />
+                <FicoWorkbenchAlert
+                    message={error}
+                    onDismiss={() => setError('')}
+                />
 
                 {tab === 'accounts' ? (
                     <div className="mt-4">
@@ -260,8 +323,12 @@ const TreasuryWorkbench = ({ companyId }: { companyId: string }) => {
             <TreasuryAccountDialog
                 companyId={companyId}
                 open={dialogOpen}
-                onClose={() => setDialogOpen(false)}
-                onSuccess={load}
+                account={editingAccount}
+                onClose={closeAccountDialog}
+                onSuccess={() => {
+                    setEditingAccount(null)
+                    load()
+                }}
             />
         </>
     )

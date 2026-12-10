@@ -161,6 +161,209 @@ describe('FicoAccountsReceivableService', () => {
         expect(journal.postAutomaticJournal).not.toHaveBeenCalled()
     })
 
+    it('requires marketplace receivables to use the marketplace payout workflow', async () => {
+        const { service, journal, prisma } = buildService({
+            prisma: {
+                ficoArOpenItem: {
+                    findMany: jest.fn().mockResolvedValue([{ id: 'marketplace-item-1' }]),
+                },
+            },
+        })
+
+        await expect(service.postCollection({
+            companyId: 'company-1',
+            customerId: 'marketplace-customer',
+            paymentDate: '2026-12-09',
+            currencyCode: 'PHP',
+            totalAmount: 5000,
+            allocations: [{ openItemId: 'marketplace-item-1', amount: 5000 }],
+        }, undefined)).rejects.toThrow('Marketplace receivables can only be cleared through Record Marketplace Payout')
+
+        expect(prisma.ficoArOpenItem.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ itemType: 'MARKETPLACE_RECEIVABLE' }),
+        }))
+        expect(journal.postAutomaticJournal).not.toHaveBeenCalled()
+    })
+
+    it('attaches marketplace revenue as an OPEN receivable with zero cleared and does not create a collection', async () => {
+        const arDocumentCreate = jest.fn().mockResolvedValue({ id: 'marketplace-ar-doc' })
+        const arOpenItemCreate = jest.fn().mockResolvedValue({ id: 'marketplace-ar-item' })
+        const transactionClient = {
+            ficoArDocument: { create: arDocumentCreate },
+            ficoArOpenItem: { create: arOpenItemCreate },
+            ficoAccountingAuditLog: { create: jest.fn() },
+        }
+        const { service, prisma } = buildService({
+            prisma: {
+                ficoArDocument: {
+                    findUnique: jest.fn().mockResolvedValue(null),
+                    findMany: jest.fn().mockResolvedValue([]),
+                },
+                sdExtPlatformTransaction: {
+                    findUnique: jest.fn().mockResolvedValue({
+                        id: 'ept-25',
+                        companyId: 'company-1',
+                        transactionNumber: 'EPT-000025',
+                        grandTotal: new Decimal(5000),
+                        currency: 'PHP',
+                        transactionDate: new Date('2026-12-09T00:00:00.000Z'),
+                        salesSource: { code: 'SHOPEE', name: 'Shopee', counterpartyCustomerId: 'marketplace-customer' },
+                        shop: null,
+                        lines: [{ taxAmount: new Decimal(0) }],
+                    }),
+                },
+                sdCustomer: {
+                    findFirst: jest.fn().mockResolvedValue({
+                        id: 'marketplace-customer',
+                        ficoCustomerCompanyAccounts: [{ id: 'marketplace-customer-company', reconciliationAccountId: 'ar-gl' }],
+                    }),
+                },
+                ficoCustomerCompanyAccount: {
+                    findUnique: jest.fn().mockResolvedValue({
+                        id: 'marketplace-customer-company',
+                        reconciliationAccountId: 'ar-gl',
+                        paymentTerms: { dueDays: 30 },
+                        postingBlocked: false,
+                        status: 'ACTIVE',
+                    }),
+                },
+                ficoJournalEntry: {
+                    findUnique: jest.fn().mockResolvedValue({
+                        id: 'revenue-je',
+                        companyId: 'company-1',
+                        postingDate: new Date('2026-12-09T00:00:00.000Z'),
+                        documentDate: new Date('2026-12-09T00:00:00.000Z'),
+                        currencyCode: 'PHP',
+                        status: 'POSTED',
+                        lines: [{ glAccountId: 'ar-gl', debitAmount: new Decimal(5000), creditAmount: new Decimal(0) }],
+                    }),
+                },
+                ficoGlAccount: {
+                    findUnique: jest.fn().mockResolvedValue({ id: 'ar-gl', accountCode: '1100' }),
+                },
+                $transaction: jest.fn(async (fn: (tx: typeof transactionClient) => Promise<unknown>) => fn(transactionClient)),
+            },
+        })
+        const internalService = service as unknown as {
+            recalculateCreditExposure: jest.Mock
+        }
+        jest.spyOn(internalService, 'recalculateCreditExposure').mockResolvedValue(undefined)
+
+        await service.registerMarketplaceReceivableFromJournal({
+            companyId: 'company-1',
+            transactionId: 'ept-25',
+            journalEntryId: 'revenue-je',
+        })
+
+        expect(arOpenItemCreate).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({
+                itemType: 'MARKETPLACE_RECEIVABLE',
+                originalAmount: new Decimal(5000),
+                settledAmount: new Decimal(0),
+                openAmount: new Decimal(5000),
+                status: 'OPEN',
+            }),
+        }))
+        expect(prisma.ficoArPayment.create).toBeUndefined()
+    })
+
+    it('closes a reversed marketplace sale through a non-cash SALES_REVERSAL clearing', async () => {
+        const originalDocument = {
+            id: 'ar-marketplace-26',
+            companyId: 'company-1',
+            customerId: 'marketplace-customer',
+            journalEntryId: 'ps-2026-000024',
+            referenceNumber: 'EPT-000026',
+            currencyCode: 'PHP',
+            netAmount: new Decimal(5000),
+            taxAmount: new Decimal(0),
+            grossAmount: new Decimal(5000),
+            receivableAmount: new Decimal(5000),
+            reconciliationAccountId: 'ar-gl',
+            reconciliationAccountCode: '1100',
+            reversalReason: 'Payment problem',
+            openItem: {
+                id: 'ar-open-26',
+                originalAmount: new Decimal(5000),
+                openAmount: new Decimal(5000),
+            },
+            sourceExtPlatformTransaction: { transactionNumber: 'EPT-000026' },
+        }
+        const { service, prisma, tx } = buildService({
+            prisma: {
+                ficoArDocument: {
+                    findFirst: jest.fn().mockResolvedValue(originalDocument),
+                },
+                ficoJournalEntry: {
+                    findFirst: jest.fn().mockResolvedValue({
+                        id: 'sr-2026-000013',
+                        documentNumber: 'SR-2026-000013',
+                        postingDate: new Date('2026-12-09T00:00:00.000Z'),
+                        documentDate: new Date('2026-12-09T00:00:00.000Z'),
+                    }),
+                },
+                ficoArClearing: {
+                    findUnique: jest.fn().mockResolvedValue(null),
+                },
+                ficoArPaymentAllocation: {
+                    findMany: jest.fn().mockResolvedValue([]),
+                },
+                ficoArClearingLine: {
+                    findMany: jest.fn().mockResolvedValue([]),
+                },
+                ficoArMarketplaceFeeDeduction: {
+                    findMany: jest.fn().mockResolvedValue([]),
+                },
+            },
+        })
+        const clearingCreate = jest.fn().mockResolvedValue({ id: 'clearing-26' })
+        const clearingLineCreate = jest.fn().mockResolvedValue({ id: 'clearing-line-26' })
+        const txAny = tx as unknown as {
+            ficoArClearing: { create: jest.Mock }
+            ficoArClearingLine: { create: jest.Mock; findMany: jest.Mock }
+            ficoArPaymentAllocation: { findMany: jest.Mock }
+            ficoArOpenItem: { update: jest.Mock }
+        }
+        txAny.ficoArClearing = { create: clearingCreate }
+        txAny.ficoArClearingLine = {
+            create: clearingLineCreate,
+            findMany: jest.fn().mockResolvedValue([]),
+        }
+        txAny.ficoArPaymentAllocation = { findMany: jest.fn().mockResolvedValue([]) }
+        txAny.ficoArOpenItem.update = jest.fn().mockResolvedValue({})
+        const internalService = service as unknown as {
+            recalculateCreditExposure: (companyId: string, customerId: string) => Promise<void>
+        }
+        jest.spyOn(internalService, 'recalculateCreditExposure').mockResolvedValue(undefined)
+
+        const result = await service.reconcileExternalPlatformSalesReversal({
+            companyId: 'company-1',
+            transactionId: 'ept-26',
+            reversalJournalEntryId: 'sr-2026-000013',
+            actorId: 'finance-user',
+            reason: 'Payment problem',
+        })
+
+        expect(result).toMatchObject({
+            created: true,
+            reasonCode: 'SALES_REVERSAL',
+            reversalDocumentNumber: 'SR-2026-000013',
+        })
+        expect(clearingCreate).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ reasonCode: 'SALES_REVERSAL', totalAmount: new Decimal(5000) }),
+        }))
+        expect(clearingLineCreate).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ debitOpenItemId: 'ar-open-26', amount: new Decimal(5000) }),
+        }))
+        const paymentDelegate = prisma as unknown as {
+            ficoArPayment: { findUnique: jest.Mock }
+        }
+        expect(paymentDelegate.ficoArPayment.findUnique).not.toHaveBeenCalled()
+        expect(tx.ficoArDocument.update).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ status: 'REVERSED', reversalJournalEntryId: 'sr-2026-000013' }),
+        }))
+    })
+
     it('posts an issued sales invoice through the journal and creates AR open-item state', async () => {
         const { service, journal, tx } = buildService()
 
@@ -452,6 +655,73 @@ describe('FicoAccountsReceivableService', () => {
             ),
         ).rejects.toBeInstanceOf(BadRequestException)
         expect(access.assertAccess).toHaveBeenCalled()
+    })
+
+    it('includes cleared AR items when the cleared status filter is selected', async () => {
+        const findMany = jest.fn().mockResolvedValue([])
+        const { service } = buildService({
+            prisma: { ficoArOpenItem: { findMany } },
+        })
+
+        await service.listOpenItems(
+            { companyId: 'company-1', status: 'CLEARED' } as Parameters<typeof service.listOpenItems>[0],
+            { id: 'user-1', role: 'accountant' } as Parameters<typeof service.listOpenItems>[1],
+        )
+
+        expect(findMany.mock.calls[0][0].where.status).toBe('CLEARED')
+        expect(findMany.mock.calls[0][0].where).not.toHaveProperty('openAmount')
+    })
+
+    it('does not allow duplicate marketplace allocations to over-clear one AR item', async () => {
+        const item = {
+            id: 'marketplace-item-1',
+            companyId: 'company-1',
+            customerId: 'marketplace-customer',
+            itemType: 'MARKETPLACE_RECEIVABLE',
+            direction: 'DEBIT',
+            status: 'OPEN',
+            openAmount: new Decimal(100),
+            originalAmount: new Decimal(100),
+        }
+        const tx = {
+            $queryRaw: jest.fn().mockResolvedValue([]),
+            ficoArOpenItem: { findMany: jest.fn().mockResolvedValue([item]) },
+            ficoArPayment: { create: jest.fn() },
+            ficoArPaymentAllocation: { create: jest.fn() },
+            ficoAccountingAuditLog: { create: jest.fn() },
+        }
+        const journal = {
+            postAutomaticJournal: jest.fn(async (request: {
+                afterPersist: (transaction: typeof tx, entry: { id: string }) => Promise<unknown>
+            }) => {
+                await request.afterPersist(tx, { id: 'marketplace-journal-1' })
+                return {
+                    journalEntryId: 'marketplace-journal-1',
+                    created: true,
+                    duplicate: false,
+                }
+            }),
+        }
+        const { service } = buildService({ journal })
+
+        await expect(service.postMarketplaceSettlementCollection({
+            companyId: 'company-1',
+            customerId: 'marketplace-customer',
+            settlementId: 'settlement-1',
+            paymentDate: new Date('2026-12-09T00:00:00.000Z'),
+            postingDate: new Date('2026-12-09T00:00:00.000Z'),
+            currencyCode: 'PHP',
+            totalAmount: 150,
+            idempotencyKey: 'marketplace-settlement-1',
+            allocations: [
+                { openItemId: item.id, amount: 75 },
+                { openItemId: item.id, amount: 75 },
+            ],
+            lines: [{ glAccountId: 'bank-gl', debit: new Decimal(150), credit: new Decimal(0) }],
+        } as Parameters<typeof service.postMarketplaceSettlementCollection>[0])).rejects.toThrow(
+            'Payout and deductions cannot clear more than the open marketplace receivable after fees already recognized at confirmation.',
+        )
+        expect(tx.ficoArPayment.create).not.toHaveBeenCalled()
     })
 
     it('attaches a POS charge open item to the existing revenue journal without posting GL', async () => {

@@ -121,7 +121,7 @@ describe('FICO external platform fee posting', () => {
         expect(lines.map((line) => line.glAccountId)).toEqual(['fee-expense-1', 'ar-1'])
     })
 
-    it('resolves fee expense and clearing accounts through FICO determination', async () => {
+    it('uses the fee debit and clearing G/Ls assigned on the fee rule', async () => {
         const prisma = {
             ficoGlAccount: {
                 findFirst: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({
@@ -174,13 +174,10 @@ describe('FICO external platform fee posting', () => {
         } as never)
 
         expect(lines.map((line) => [line.glAccountId, line.debit.toString(), line.credit.toString()])).toEqual([
-            ['fee-expense-resolved', '400', '0'],
+                    ['legacy-fee-expense', '400', '0'],
             ['clearing-1', '0', '400'],
         ])
-        expect(accountResolution.resolveDetermination.mock.calls.map(([input]) => input.transactionKey)).toEqual([
-            'PAYMENT_CLEARING',
-            'MARKETPLACE_COMMISSION',
-        ])
+        expect(accountResolution.resolveDetermination).not.toHaveBeenCalled()
         expect(prisma.ficoArDocument.findUnique).not.toHaveBeenCalled()
     })
 

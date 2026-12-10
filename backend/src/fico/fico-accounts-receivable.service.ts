@@ -104,6 +104,7 @@ type MarketplaceSettlementCollectionInput = {
     postingDate: Date
     currencyCode: string
     totalAmount: Decimal | number | string
+    cashAmount?: Decimal | number | string
     treasuryAccountId?: string | null
     paymentReference?: string | null
     remarks?: string | null
@@ -707,7 +708,9 @@ export class FicoAccountsReceivableService {
                   }
                 : {}),
             status: query.status ? query.status : { in: [...OPEN_STATUSES] },
-            openAmount: { gt: MONEY_TOLERANCE },
+            ...(query.status === 'CLEARED' || query.status === 'REVERSED'
+                ? {}
+                : { openAmount: { gt: MONEY_TOLERANCE } }),
         }
         if (query.overdueOnly) {
             where.dueDate = { lt: asOfDate }
@@ -1178,7 +1181,7 @@ export class FicoAccountsReceivableService {
         })
         const baseCurrency = settings?.baseCurrency ?? 'PHP'
 
-        const [openItems, collections, exceptions, aging] = await Promise.all([
+        const [openItems, customerCollections, marketplacePayouts, exceptions, aging] = await Promise.all([
             this.prisma.ficoArOpenItem.findMany({
                 where: {
                     companyId: query.companyId,
@@ -1190,12 +1193,28 @@ export class FicoAccountsReceivableService {
                       where: {
                           companyId: query.companyId,
                           status: 'POSTED',
+                          OR: [
+                              { paymentMethodCode: null },
+                              { paymentMethodCode: { not: 'MARKETPLACE_SETTLEMENT' } },
+                          ],
                           paymentDate: { gte: fromDate, lte: toDate },
                       },
-                      _sum: { totalAmount: true },
+                      _sum: { cashAmount: true },
                       _count: true,
                   })
-                : Promise.resolve({ _sum: { totalAmount: null }, _count: 0 }),
+                : Promise.resolve({ _sum: { cashAmount: null }, _count: 0 }),
+            fromDate && toDate
+                ? this.prisma.ficoArPayment.aggregate({
+                      where: {
+                          companyId: query.companyId,
+                          status: 'POSTED',
+                          paymentMethodCode: 'MARKETPLACE_SETTLEMENT',
+                          paymentDate: { gte: fromDate, lte: toDate },
+                      },
+                      _sum: { cashAmount: true },
+                      _count: true,
+                  })
+                : Promise.resolve({ _sum: { cashAmount: null }, _count: 0 }),
             this.prisma.mmAccountingEvent.count({
                 where: {
                     companyId: query.companyId,
@@ -1258,8 +1277,13 @@ export class FicoAccountsReceivableService {
             asOfDate,
             totalOutstanding: totalOutstanding.toString(),
             totalOverdue: totalOverdue.toString(),
-            collectionsInPeriod: money(collections._sum.totalAmount).toString(),
-            collectionsCount: collections._count,
+            collectionsInPeriod: money(customerCollections._sum.cashAmount).toString(),
+            collectionsCount: customerCollections._count,
+            marketplacePayoutsInPeriod: money(marketplacePayouts._sum.cashAmount).toString(),
+            marketplacePayoutsCount: marketplacePayouts._count,
+            actualCashReceiptsInPeriod: money(customerCollections._sum.cashAmount)
+                .plus(money(marketplacePayouts._sum.cashAmount))
+                .toString(),
             customerAdvanceBalance: advanceBalance.toString(),
             unappliedReceiptBalance: unappliedBalance.toString(),
             creditLimit: creditLimit.toString(),
@@ -1904,6 +1928,7 @@ export class FicoAccountsReceivableService {
                     itemType: 'MARKETPLACE_RECEIVABLE',
                     direction: 'DEBIT',
                     originalAmount: grossAmount,
+                    settledAmount: new Decimal(0),
                     openAmount: grossAmount,
                     currencyCode,
                     baselineDate,
@@ -3523,6 +3548,7 @@ export class FicoAccountsReceivableService {
                         postingDate,
                         currencyCode: payload.currencyCode,
                         totalAmount: collected,
+                        cashAmount: collected,
                         allocatedAmount: collected.minus(liveRemaining),
                         unallocatedAmount: liveRemaining,
                         status: 'POSTED',
@@ -3645,6 +3671,7 @@ export class FicoAccountsReceivableService {
                         postingDate,
                         currencyCode: payload.currencyCode,
                         totalAmount: collected,
+                        cashAmount: collected,
                         allocatedAmount: collected.minus(remaining),
                         unallocatedAmount: remaining,
                         status: 'POSTED',
@@ -4056,9 +4083,21 @@ export class FicoAccountsReceivableService {
         input: MarketplaceSettlementCollectionInput,
     ) {
         const totalAmount = money(input.totalAmount)
-        const allocations = input.allocations.map((allocation) => ({
-            openItemId: allocation.openItemId,
-            amount: money(allocation.amount),
+        const cashAmount = money(input.cashAmount ?? totalAmount)
+        if (cashAmount.lt(0) || cashAmount.minus(totalAmount).gt(MONEY_TOLERANCE)) {
+            throw new BadRequestException('Marketplace cash payout must be between zero and the gross receivable cleared.')
+        }
+        const allocationTotals = new Map<string, Decimal>()
+        for (const allocation of input.allocations) {
+            const amount = money(allocation.amount)
+            allocationTotals.set(
+                allocation.openItemId,
+                (allocationTotals.get(allocation.openItemId) ?? new Decimal(0)).plus(amount),
+            )
+        }
+        const allocations = [...allocationTotals.entries()].map(([openItemId, amount]) => ({
+            openItemId,
+            amount,
         }))
         const allocatedTotal = allocations.reduce(
             (sum, allocation) => sum.plus(allocation.amount),
@@ -4145,14 +4184,24 @@ export class FicoAccountsReceivableService {
                             'Marketplace settlement allocations must stay within company and marketplace customer.',
                         )
                     }
+                    if (item.itemType !== 'MARKETPLACE_RECEIVABLE') {
+                        throw new BadRequestException(
+                            'Marketplace payout allocations can only clear marketplace receivable open items.',
+                        )
+                    }
                     if (item.direction !== 'DEBIT' || !['OPEN', 'PARTIALLY_CLEARED'].includes(item.status)) {
                         throw new BadRequestException(
                             'Marketplace settlement target is not an open receivable item.',
                         )
                     }
-                    if (allocation.amount.lte(0) || allocation.amount.minus(money(item.openAmount)).gt(MONEY_TOLERANCE)) {
+                    if (allocation.amount.lte(0)) {
                         throw new BadRequestException(
-                            'Marketplace settlement allocation exceeds the outstanding AR balance.',
+                            'Marketplace settlement allocations must be greater than zero.',
+                        )
+                    }
+                    if (allocation.amount.minus(money(item.openAmount)).gt(MONEY_TOLERANCE)) {
+                        throw new BadRequestException(
+                            'Payout and deductions cannot clear more than the open marketplace receivable after fees already recognized at confirmation.',
                         )
                     }
                 }
@@ -4168,6 +4217,7 @@ export class FicoAccountsReceivableService {
                         postingDate: input.postingDate,
                         currencyCode: input.currencyCode,
                         totalAmount,
+                        cashAmount,
                         allocatedAmount: allocatedTotal,
                         unallocatedAmount: new Decimal(0),
                         paymentMethodCode: 'MARKETPLACE_SETTLEMENT',
@@ -4276,6 +4326,24 @@ export class FicoAccountsReceivableService {
         // receivable against net cash plus confirmed deductions instead.
         if (allocatedTotal.gt(totalAmount)) {
             throw new BadRequestException('Collection allocations exceed the total amount.')
+        }
+        if (allocations.length) {
+            const marketplaceItems = await this.prisma.ficoArOpenItem.findMany({
+                where: {
+                    id: { in: allocations.map((allocation) => allocation.openItemId) },
+                    companyId: dto.companyId,
+                    customerId: dto.customerId,
+                    itemType: 'MARKETPLACE_RECEIVABLE',
+                    direction: 'DEBIT',
+                    status: { in: [...OPEN_STATUSES] },
+                },
+                select: { id: true },
+            })
+            if (marketplaceItems.length) {
+                throw new BadRequestException(
+                    'Marketplace receivables can only be cleared through Record Marketplace Payout. Confirm the actual payout and deductions there; ordinary customer collections cannot clear marketplace AR.',
+                )
+            }
         }
         const unallocated = totalAmount.minus(allocatedTotal)
         const idempotencyKey = dto.idempotencyKey?.trim()
@@ -4417,6 +4485,11 @@ export class FicoAccountsReceivableService {
                             'Collections allocate only to receivable (DEBIT) open items.',
                         )
                     }
+                    if (item.itemType === 'MARKETPLACE_RECEIVABLE') {
+                        throw new BadRequestException(
+                            'Marketplace receivables can only be cleared through Record Marketplace Payout. Confirm the actual payout and deductions there; ordinary customer collections cannot clear marketplace AR.',
+                        )
+                    }
                     if (!['OPEN', 'PARTIALLY_CLEARED'].includes(item.status)) {
                         throw new BadRequestException(
                             'Collection target open item is not available.',
@@ -4440,6 +4513,7 @@ export class FicoAccountsReceivableService {
                         postingDate,
                         currencyCode: dto.currencyCode,
                         totalAmount,
+                        cashAmount: totalAmount,
                         allocatedAmount: allocatedTotal,
                         unallocatedAmount: unallocated,
                         paymentMethodCode: dto.paymentMethodCode ?? null,
@@ -4642,6 +4716,7 @@ export class FicoAccountsReceivableService {
         return rows.map((row) => ({
             ...row,
             totalAmount: money(row.totalAmount).toString(),
+            cashAmount: money(row.cashAmount).toString(),
             allocatedAmount: money(row.allocatedAmount).toString(),
             unallocatedAmount: money(row.unallocatedAmount).toString(),
             allocations: row.allocations.map((allocation) => ({
@@ -4698,6 +4773,7 @@ export class FicoAccountsReceivableService {
         return {
             ...payment,
             totalAmount: money(payment.totalAmount).toString(),
+            cashAmount: money(payment.cashAmount).toString(),
             allocatedAmount: money(payment.allocatedAmount).toString(),
             unallocatedAmount: money(payment.unallocatedAmount).toString(),
             allocations: payment.allocations.map((allocation) => ({
@@ -5308,6 +5384,222 @@ export class FicoAccountsReceivableService {
         return { documentId, ...reversal }
     }
 
+    /**
+     * Closes the AR subledger after FICO has reversed the EPT revenue journal.
+     * This is a non-cash debit/credit open-item clearing: it never creates a
+     * payment or changes collection totals.
+     */
+    async reconcileExternalPlatformSalesReversal(input: {
+        companyId: string
+        transactionId: string
+        reversalJournalEntryId?: string
+        actorId?: string | null
+        reason?: string | null
+        user?: Actor
+    }) {
+        if (input.user) await this.access.assertAccess(input.user, input.companyId)
+        const actorId = input.actorId ?? input.user?.id ?? null
+        const document = await this.prisma.ficoArDocument.findFirst({
+            where: {
+                companyId: input.companyId,
+                sourceExtPlatformTransactionId: input.transactionId,
+            },
+            include: {
+                openItem: true,
+                sourceExtPlatformTransaction: { select: { transactionNumber: true, voidReason: true } },
+            },
+        })
+        if (!document) {
+            return { created: false, skipped: true, reason: 'No marketplace AR document exists.' }
+        }
+
+        const reversal = input.reversalJournalEntryId
+            ? await this.prisma.ficoJournalEntry.findFirst({
+                  where: {
+                      id: input.reversalJournalEntryId,
+                      companyId: input.companyId,
+                      reversalOfId: document.journalEntryId,
+                      status: 'POSTED',
+                  },
+                  select: { id: true, documentNumber: true, postingDate: true, documentDate: true },
+              })
+            : await this.prisma.ficoJournalEntry.findFirst({
+                  where: {
+                      companyId: input.companyId,
+                      reversalOfId: document.journalEntryId,
+                      status: 'POSTED',
+                  },
+                  select: { id: true, documentNumber: true, postingDate: true, documentDate: true },
+                  orderBy: { createdAt: 'desc' },
+              })
+        if (!reversal) {
+            throw new ConflictException('A posted FICO revenue reversal is required before closing marketplace AR.')
+        }
+        const existingClearing = await this.prisma.ficoArClearing.findUnique({
+            where: { idempotencyKey: `AR_EPT_SALES_REVERSAL:${input.companyId}:${input.transactionId}:${reversal.id}` },
+            select: { id: true, clearingNumber: true },
+        })
+        if (existingClearing) {
+            return { created: false, duplicate: true, clearingId: existingClearing.id, clearingNumber: existingClearing.clearingNumber, reversalJournalEntryId: reversal.id, reversalDocumentNumber: reversal.documentNumber }
+        }
+        const originalOpenItem = document.openItem
+        if (!originalOpenItem) {
+            throw new ConflictException('Marketplace AR has no open item to reconcile against the reversal.')
+        }
+
+        const [activePayments, activeClearings, activeFees] = await Promise.all([
+            this.prisma.ficoArPaymentAllocation.findMany({
+                where: {
+                    openItemId: originalOpenItem.id,
+                    status: 'CLEARED',
+                    payment: { status: 'POSTED' },
+                },
+                select: { id: true },
+                take: 1,
+            }),
+            this.prisma.ficoArClearingLine.findMany({
+                where: {
+                    OR: [
+                        { debitOpenItemId: originalOpenItem.id },
+                        { creditOpenItemId: originalOpenItem.id },
+                    ],
+                    status: 'CLEARED',
+                    clearing: { status: 'POSTED' },
+                },
+                select: { id: true },
+                take: 1,
+            }),
+            this.prisma.ficoArMarketplaceFeeDeduction.findMany({
+                where: { arDocumentId: document.id, status: 'APPLIED' },
+                select: { id: true },
+                take: 1,
+            }),
+        ])
+        if (activePayments.length || activeClearings.length || activeFees.length) {
+            throw new ConflictException(
+                'Reverse active customer or marketplace receipts and fee deductions through FICO before reconciling the sales reversal.',
+            )
+        }
+
+        const amount = money(document.receivableAmount)
+        const clearingDate = day(reversal.postingDate)
+        const idempotencyKey = `AR_EPT_SALES_REVERSAL:${input.companyId}:${input.transactionId}:${reversal.id}`
+        let clearingId: string | null = null
+        await this.prisma.$transaction(async (tx) => {
+            const reversalDocument = await tx.ficoArDocument.create({
+                data: {
+                    companyId: document.companyId,
+                    customerId: document.customerId,
+                    journalEntryId: reversal.id,
+                    originalDocumentId: document.id,
+                    documentType: 'SALES_REVERSAL',
+                    status: 'POSTED',
+                    referenceNumber: reversal.documentNumber,
+                    reasonCode: 'SALES_REVERSAL',
+                    reasonDetail: input.reason?.trim() || document.reversalReason || document.sourceExtPlatformTransaction?.voidReason || 'Marketplace sale revenue reversed',
+                    documentDate: day(reversal.documentDate ?? reversal.postingDate),
+                    postingDate: clearingDate,
+                    baselineDate: clearingDate,
+                    dueDate: clearingDate,
+                    currencyCode: document.currencyCode,
+                    netAmount: document.netAmount,
+                    taxAmount: document.taxAmount,
+                    grossAmount: amount,
+                    receivableAmount: amount,
+                    reconciliationAccountId: document.reconciliationAccountId,
+                    reconciliationAccountCode: document.reconciliationAccountCode,
+                    reversalReason: input.reason?.trim() || document.reversalReason || null,
+                    reversedAt: new Date(),
+                    reversedBy: actorId,
+                    createdBy: actorId,
+                },
+            })
+            const reversalItem = await tx.ficoArOpenItem.create({
+                data: {
+                    companyId: document.companyId,
+                    customerId: document.customerId,
+                    documentId: reversalDocument.id,
+                    reconciliationAccountId: document.reconciliationAccountId,
+                    itemType: 'SALES_REVERSAL',
+                    direction: 'CREDIT',
+                    originalAmount: amount,
+                    settledAmount: new Decimal(0),
+                    openAmount: amount,
+                    currencyCode: document.currencyCode,
+                    baselineDate: clearingDate,
+                    dueDate: clearingDate,
+                },
+            })
+            const clearing = await tx.ficoArClearing.create({
+                data: {
+                    companyId: document.companyId,
+                    customerId: document.customerId,
+                    clearingNumber: `ARCLR-${reversal.documentNumber ?? reversal.id}`,
+                    idempotencyKey,
+                    clearingDate,
+                    currencyCode: document.currencyCode,
+                    totalAmount: amount,
+                    reasonCode: 'SALES_REVERSAL',
+                    reasonDetail: input.reason?.trim() || document.reversalReason || document.sourceExtPlatformTransaction?.voidReason || null,
+                    reference: `${document.sourceExtPlatformTransaction?.transactionNumber ?? input.transactionId} reversed by ${reversal.documentNumber ?? reversal.id}`,
+                    status: 'POSTED',
+                    createdBy: actorId,
+                },
+            })
+            clearingId = clearing.id
+            await tx.ficoArClearingLine.create({
+                data: {
+                    clearingId: clearing.id,
+                    debitOpenItemId: originalOpenItem.id,
+                    creditOpenItemId: reversalItem.id,
+                    amount,
+                    status: 'CLEARED',
+                },
+            })
+            await this.syncOpenItemBalanceFromSettlements(tx, {
+                openItemId: originalOpenItem.id,
+                originalAmount: originalOpenItem.originalAmount,
+                clearingDate,
+            })
+            await this.syncOpenItemBalanceFromSettlements(tx, {
+                openItemId: reversalItem.id,
+                originalAmount: amount,
+                clearingDate,
+            })
+            await tx.ficoArDocument.update({
+                where: { id: document.id },
+                data: {
+                    status: 'REVERSED',
+                    reversalJournalEntryId: reversal.id,
+                    reversalReason: input.reason?.trim() || document.reversalReason || null,
+                    reversedAt: new Date(),
+                    reversedBy: actorId,
+                },
+            })
+            await tx.ficoAccountingAuditLog.create({
+                data: {
+                    companyId: document.companyId,
+                    actorId,
+                    action: 'AR_SALES_REVERSAL_CLEARING',
+                    entityType: 'FicoArClearing',
+                    entityId: clearing.id,
+                    reason: input.reason?.trim() || document.reversalReason || document.sourceExtPlatformTransaction?.voidReason || 'Revenue reversal',
+                    newValues: {
+                        reasonCode: 'SALES_REVERSAL',
+                        originalDocumentId: document.id,
+                        reversalDocumentId: reversalDocument.id,
+                        originalJournalDocumentNumber: document.referenceNumber,
+                        reversalJournalDocumentNumber: reversal.documentNumber,
+                        amount: amount.toString(),
+                        nonCash: true,
+                    },
+                },
+            })
+        }, { isolationLevel: 'Serializable' })
+        await this.recalculateCreditExposure(document.companyId, document.customerId)
+        return { created: true, duplicate: false, clearingId, reversalJournalEntryId: reversal.id, reversalDocumentNumber: reversal.documentNumber, amount: amount.toString(), reasonCode: 'SALES_REVERSAL' }
+    }
+
     async postClearing(dto: CreateFicoArClearingDto, user: Actor) {
         await this.access.assertAccess(user, dto.companyId)
         const clearingDate = day(dto.clearingDate)
@@ -5365,6 +5657,28 @@ export class FicoAccountsReceivableService {
             customerId: dto.customerId,
             currencyCode,
         })
+        const reasonCode = dto.reasonCode ?? 'AUTHORIZED_ADJUSTMENT'
+        if (reasonCode === 'MARKETPLACE_SETTLEMENT') {
+            throw new BadRequestException('Marketplace payout clearing must use the Record Marketplace Payout workflow.')
+        }
+        if (reasonCode === 'CUSTOMER_PAYMENT' && !allocations.every((allocation) => {
+            const creditItem = openItems.find((item) => item.id === allocation.creditOpenItemId)
+            return creditItem?.itemType === 'UNAPPLIED_RECEIPT'
+        })) {
+            throw new BadRequestException('Customer payment clearing must apply an existing unapplied receipt to the receivable.')
+        }
+        if (reasonCode === 'CREDIT_MEMO' && !allocations.every((allocation) => {
+            const creditItem = openItems.find((item) => item.id === allocation.creditOpenItemId)
+            return creditItem?.itemType === 'CREDIT_MEMO'
+        })) {
+            throw new BadRequestException('Credit memo clearing must use a posted credit memo open item.')
+        }
+        if (
+            ['WRITE_OFF', 'AUTHORIZED_ADJUSTMENT'].includes(reasonCode) &&
+            !dto.reasonDetail?.trim()
+        ) {
+            throw new BadRequestException('Enter the approved adjustment or write-off reason.')
+        }
 
         // Dr credit-side recon (CM / advance / unapplied); Cr debit-side recon (invoice).
         const debitByAccount = new Map<string, Decimal>()
@@ -5436,6 +5750,8 @@ export class FicoAccountsReceivableService {
                     clearingDate,
                     currencyCode,
                     totalAmount,
+                    reasonCode,
+                    reasonDetail: dto.reasonDetail?.trim() || null,
                     reference: dto.reference?.trim() || null,
                     status: 'POSTED',
                     createdBy: user?.id ?? null,
@@ -5469,6 +5785,9 @@ export class FicoAccountsReceivableService {
                     newValues: {
                         journalEntryId,
                         totalAmount: totalAmount.toString(),
+                        reasonCode,
+                        triggerEvent: 'ARClearingPosted',
+                        reasonDetail: dto.reasonDetail?.trim() || null,
                         allocationCount: allocations.length,
                         nonPosting: !journalEntryId,
                     },
@@ -5755,6 +6074,12 @@ export class FicoAccountsReceivableService {
                         documentType: true,
                         referenceNumber: true,
                         journalEntryId: true,
+                        journalEntry: { select: { documentNumber: true, postedAt: true } },
+                        reversalJournalEntryId: true,
+                        reversalJournalEntry: { select: { documentNumber: true } },
+                        reasonCode: true,
+                        reasonDetail: true,
+                        receivableAmount: true,
                         status: true,
                     },
                 },
@@ -5767,8 +6092,14 @@ export class FicoAccountsReceivableService {
                                 paymentDate: true,
                                 status: true,
                                 journalEntryId: true,
+                                journalEntry: { select: { documentNumber: true, postedAt: true } },
+                                paymentMethodCode: true,
                                 reversalJournalEntryId: true,
+                                reversalJournalEntry: { select: { documentNumber: true } },
                                 createdBy: true,
+                                createdAt: true,
+                                reversedBy: true,
+                                reversalReason: true,
                             },
                         },
                     },
@@ -5783,9 +6114,14 @@ export class FicoAccountsReceivableService {
                                 clearingDate: true,
                                 status: true,
                                 journalEntryId: true,
+                                journalEntry: { select: { documentNumber: true, postedAt: true } },
                                 reversalJournalEntryId: true,
+                                reversalJournalEntry: { select: { documentNumber: true, postedAt: true } },
                                 createdBy: true,
+                                createdAt: true,
                                 reversedBy: true,
+                                reasonCode: true,
+                                reasonDetail: true,
                             },
                         },
                     },
@@ -5800,9 +6136,14 @@ export class FicoAccountsReceivableService {
                                 clearingDate: true,
                                 status: true,
                                 journalEntryId: true,
+                                journalEntry: { select: { documentNumber: true, postedAt: true } },
                                 reversalJournalEntryId: true,
+                                reversalJournalEntry: { select: { documentNumber: true, postedAt: true } },
                                 createdBy: true,
+                                createdAt: true,
                                 reversedBy: true,
+                                reasonCode: true,
+                                reasonDetail: true,
                             },
                         },
                     },
@@ -5820,9 +6161,21 @@ export class FicoAccountsReceivableService {
                 status: row.status,
                 date: row.payment?.paymentDate ?? row.createdAt,
                 reference: row.payment?.paymentNumber ?? null,
+                reasonCode: row.payment?.paymentMethodCode === 'MARKETPLACE_SETTLEMENT'
+                    ? 'MARKETPLACE_SETTLEMENT'
+                    : 'CUSTOMER_PAYMENT',
                 journalEntryId: row.payment?.journalEntryId ?? null,
                 reversalJournalEntryId: row.payment?.reversalJournalEntryId ?? null,
+                journalDocumentNumber: row.payment?.journalEntry?.documentNumber ?? null,
+                reversalJournalDocumentNumber: row.payment?.reversalJournalEntry?.documentNumber ?? null,
                 createdBy: row.payment?.createdBy ?? null,
+                responsible: row.payment?.createdBy ? 'USER' : 'SYSTEM',
+                reasonDetail: row.payment?.reversalReason ?? null,
+                reversedBy: row.payment?.reversedBy ?? null,
+                systemTimestamp: row.payment?.journalEntry?.postedAt ?? row.createdAt,
+                triggerEvent: row.payment?.paymentMethodCode === 'MARKETPLACE_SETTLEMENT'
+                    ? 'ExtPlatformMarketplaceSettlement'
+                    : 'ARCollectionPosted',
             })),
             ...item.debitClearingLines.map((row) => ({
                 kind: 'CLEARING' as const,
@@ -5832,9 +6185,18 @@ export class FicoAccountsReceivableService {
                 status: row.status,
                 date: row.clearing?.clearingDate ?? row.createdAt,
                 reference: row.clearing?.clearingNumber ?? null,
+                reasonCode: row.clearing?.reasonCode ?? 'AUTHORIZED_ADJUSTMENT',
+                reasonDetail: row.clearing?.reasonDetail ?? null,
                 journalEntryId: row.clearing?.journalEntryId ?? null,
+                journalDocumentNumber: row.clearing?.journalEntry?.documentNumber ?? null,
                 reversalJournalEntryId: row.clearing?.reversalJournalEntryId ?? null,
+                reversalJournalDocumentNumber: row.clearing?.reversalJournalEntry?.documentNumber ?? null,
                 createdBy: row.clearing?.createdBy ?? null,
+                responsible: row.clearing?.createdBy ? 'USER' : 'SYSTEM',
+                systemTimestamp: row.clearing?.createdAt ?? row.createdAt,
+                triggerEvent: row.clearing?.reasonCode === 'SALES_REVERSAL'
+                    ? 'ExtPlatformSaleVoided'
+                    : 'ARClearingPosted',
             })),
             ...item.creditClearingLines.map((row) => ({
                 kind: 'CLEARING' as const,
@@ -5844,13 +6206,79 @@ export class FicoAccountsReceivableService {
                 status: row.status,
                 date: row.clearing?.clearingDate ?? row.createdAt,
                 reference: row.clearing?.clearingNumber ?? null,
+                reasonCode: row.clearing?.reasonCode ?? 'AUTHORIZED_ADJUSTMENT',
+                reasonDetail: row.clearing?.reasonDetail ?? null,
                 journalEntryId: row.clearing?.journalEntryId ?? null,
+                journalDocumentNumber: row.clearing?.journalEntry?.documentNumber ?? null,
                 reversalJournalEntryId: row.clearing?.reversalJournalEntryId ?? null,
+                reversalJournalDocumentNumber: row.clearing?.reversalJournalEntry?.documentNumber ?? null,
                 createdBy: row.clearing?.createdBy ?? null,
+                responsible: row.clearing?.createdBy ? 'USER' : 'SYSTEM',
+                systemTimestamp: row.clearing?.createdAt ?? row.createdAt,
+                triggerEvent: row.clearing?.reasonCode === 'SALES_REVERSAL'
+                    ? 'ExtPlatformSaleVoided'
+                    : 'ARClearingPosted',
             })),
         ].sort(
             (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
         )
+
+        const [activePayments, feeDeductions, adjustmentDocuments] = await Promise.all([
+            this.prisma.ficoArPaymentAllocation.findMany({
+                where: {
+                    openItemId: item.id,
+                    status: 'CLEARED',
+                    payment: { status: 'POSTED' },
+                },
+                select: {
+                    amount: true,
+                    payment: {
+                        select: {
+                            cashAmount: true,
+                            allocatedAmount: true,
+                            paymentMethodCode: true,
+                        },
+                    },
+                },
+            }),
+            this.prisma.ficoArMarketplaceFeeDeduction.aggregate({
+                where: { arDocumentId: item.documentId, status: 'APPLIED' },
+                _sum: { amount: true },
+            }),
+            this.prisma.ficoArDocument.aggregate({
+                where: {
+                    referencedDocumentId: item.documentId,
+                    status: 'POSTED',
+                    documentType: { in: ['CREDIT_MEMO', 'WRITE_OFF', 'DEBIT_MEMO'] },
+                },
+                _sum: { receivableAmount: true },
+            }),
+        ])
+        const actualCollectedAmount = activePayments
+            .filter((row) => row.payment?.paymentMethodCode !== 'MARKETPLACE_SETTLEMENT')
+            .reduce((sum, row) => {
+                const allocated = money(row.payment?.allocatedAmount)
+                return sum.plus(allocated.gt(0)
+                    ? money(row.payment?.cashAmount).mul(money(row.amount)).div(allocated)
+                    : new Decimal(0))
+            }, new Decimal(0))
+        const marketplacePayoutAmount = activePayments
+            .filter((row) => row.payment?.paymentMethodCode === 'MARKETPLACE_SETTLEMENT')
+            .reduce((sum, row) => {
+                const allocated = money(row.payment?.allocatedAmount)
+                return sum.plus(allocated.gt(0)
+                    ? money(row.payment?.cashAmount).mul(money(row.amount)).div(allocated)
+                    : new Decimal(0))
+            }, new Decimal(0))
+        const payoutWithheldAmount = activePayments
+            .filter((row) => row.payment?.paymentMethodCode === 'MARKETPLACE_SETTLEMENT')
+            .reduce((sum, row) => {
+                const allocated = money(row.payment?.allocatedAmount)
+                if (!allocated.gt(0)) return sum
+                const amount = money(row.amount)
+                const cashShare = money(row.payment?.cashAmount).mul(amount).div(allocated)
+                return sum.plus(Decimal.max(amount.minus(cashShare), new Decimal(0)))
+            }, new Decimal(0))
 
         return {
             openItem: {
@@ -5863,6 +6291,18 @@ export class FicoAccountsReceivableService {
                 openAmount: money(item.openAmount).toString(),
                 customer: item.customer,
                 document: item.document,
+            },
+            balances: {
+                originalReceivableAmount: money(item.originalAmount).toString(),
+                outstandingReceivableAmount: money(item.openAmount).toString(),
+                actualCollectedAmount: actualCollectedAmount.toString(),
+                marketplacePayoutAmount: marketplacePayoutAmount.toString(),
+                marketplaceFeeAmount: money(feeDeductions._sum.amount).plus(payoutWithheldAmount).toString(),
+                reversedAmount: item.document.status === 'REVERSED'
+                    ? money(item.document.receivableAmount).toString()
+                    : '0',
+                adjustedAmount: money(adjustmentDocuments._sum.receivableAmount).toString(),
+                totalClearedAmount: money(item.originalAmount).minus(money(item.openAmount)).toString(),
             },
             events,
         }
@@ -6022,6 +6462,7 @@ export class FicoAccountsReceivableService {
             dto.companyId,
             dto.customerId,
             dto.clearingDate,
+            dto.reasonCode ?? 'AUTHORIZED_ADJUSTMENT',
             dto.reference?.trim() || '-',
             signature,
         ].join(':')
@@ -6073,6 +6514,11 @@ export class FicoAccountsReceivableService {
             if (debitItem.direction !== 'DEBIT' || creditItem.direction !== 'CREDIT') {
                 throw new BadRequestException(
                     'AR clearing must pair a receivable (DEBIT) with a credit memo, advance, or unapplied receipt (CREDIT).',
+                )
+            }
+            if (debitItem.itemType === 'MARKETPLACE_RECEIVABLE') {
+                throw new BadRequestException(
+                    'Marketplace receivables can only be cleared through Record Marketplace Payout. Ordinary AR clearing cannot replace marketplace settlement reconciliation.',
                 )
             }
             if (

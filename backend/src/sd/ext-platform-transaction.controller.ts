@@ -356,6 +356,17 @@ export class ExtPlatformTransactionController {
         return this.settlement.recordSettlement(id, dto, user)
     }
 
+    @Post('transactions/:id/settlements/:settlementId/reverse')
+    @RequirePermission('fico.journal-reversal', 'create')
+    reverseSettlement(
+        @Param('id') id: string,
+        @Param('settlementId') settlementId: string,
+        @Body() dto: ReverseJournalEntryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.settlement.reverseSettlement(id, settlementId, dto, user)
+    }
+
     // ── Marketplace payout settlements / reconciliation ─────────────────────
 
     @Post('transactions')

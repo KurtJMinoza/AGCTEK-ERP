@@ -287,6 +287,20 @@ export class FicoAccountsReceivableController {
         return this.accountsReceivable.postClearing(dto, user)
     }
 
+    @Post('external-platform/:transactionId/reconcile-reversal')
+    @RequirePermission('fico.accounts-receivable', 'update')
+    reconcileExternalPlatformReversal(
+        @Param('transactionId') transactionId: string,
+        @Body() dto: FicoArCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsReceivable.reconcileExternalPlatformSalesReversal({
+            companyId: dto.companyId,
+            transactionId,
+            user,
+        })
+    }
+
     @Post('clearings/:id/reverse')
     @RequirePermission('fico.accounts-receivable', 'update')
     reverseClearing(

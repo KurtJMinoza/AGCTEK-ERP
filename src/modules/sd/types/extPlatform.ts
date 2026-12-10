@@ -87,6 +87,15 @@ export type ExternalPlatformShop = {
     defaultPricingValue: number | string
     isActive: boolean
     marketplaceCustomerId?: string | null
+    defaultSettlementTreasuryAccountId?: string | null
+    defaultSettlementTreasuryAccount?: {
+        id: string
+        accountCode: string
+        accountName: string
+        accountKind: string
+        status: string
+        postingBlocked: boolean
+    } | null
     marketplaceCustomer?: {
         id: string
         customerNumber: string
@@ -285,7 +294,12 @@ export type ExtPlatformTransaction = {
     status: string
     fulfillmentStatus?: string
     paymentStatus?: string
+    buyerPaymentStatus?: string
     accountingStatus?: string
+    accountingPostingStatus?: string
+    financialSettlementStatus?: string
+    marketplaceFeeRecognitionStatus?: string
+    arClearingStatus?: string
     warehouseId?: string | null
     subtotal: number
     discountTotal: number

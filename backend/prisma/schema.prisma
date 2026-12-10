@@ -5032,6 +5032,8 @@ model FicoArPayment {
   /// Accounting posting date (may differ from collection date).
   postingDate              DateTime                    @db.Date
   currencyCode             String                      @db.VarChar(3)
+  /// Actual cash received; marketplace totalAmount may include gross AR cleared while cashAmount is net payout.
+  cashAmount               Decimal                     @default(0) @db.Decimal(18, 4)
   totalAmount              Decimal                     @db.Decimal(18, 4)
   allocatedAmount          Decimal                     @default(0) @db.Decimal(18, 4)
   unallocatedAmount        Decimal                     @default(0) @db.Decimal(18, 4)
@@ -5108,6 +5110,9 @@ model FicoArClearing {
   clearingDate           DateTime             @db.Date
   currencyCode           String               @db.VarChar(3)
   totalAmount            Decimal              @db.Decimal(18, 4)
+  /// CUSTOMER_PAYMENT | MARKETPLACE_SETTLEMENT | SALES_REVERSAL | CREDIT_MEMO | WRITE_OFF | AUTHORIZED_ADJUSTMENT
+  reasonCode             String               @default("AUTHORIZED_ADJUSTMENT") @db.VarChar(40)
+  reasonDetail           String?
   status                 String               @default("POSTED")
   reference              String?
   reversalReason         String?
@@ -6055,6 +6060,7 @@ model FicoTreasuryAccount {
   bankStatementLines     FicoTreasuryBankStatementLine[]
   apPayments             FicoApPayment[]
   marketplaceSettlements SdMarketplaceSettlement[]
+  externalPlatformShops  SdExternalPlatformShop[]        @relation("ExtPlatformShopSettlementTreasury")
 
   @@unique([companyId, accountCode])
   @@index([companyId, accountKind, status])
@@ -11391,7 +11397,7 @@ model SdExtPlatformTransaction {
   platformFees                     Decimal                             @default(0) @db.Decimal(18, 4)
   /// CONFIGURED when resolved from SD rules; MANUAL when explicitly overridden.
   platformFeesSource               String                              @default("CONFIGURED")
-  /// PENDING | PARTIAL | SETTLED — marketplace payout lifecycle (fees at settlement per policy A).
+  /// PENDING | PARTIALLY_SETTLED | SETTLED | REVERSED — independent marketplace settlement lifecycle. Legacy PARTIAL is normalized by migration.
   settlementStatus                 String                              @default("PENDING")
   /// Confirmed marketplace fees on settlement (defaults from platformFees when not supplied).
   actualPlatformFees               Decimal?                            @db.Decimal(18, 4)
@@ -11535,34 +11541,37 @@ model SdExtPlatformTransactionLine {
 /// A connected shop/account under an external platform. A shop has its own
 /// defaults and product overrides while reusing the central SD Product Master.
 model SdExternalPlatformShop {
-  id                    String                                @id @default(cuid())
-  salesSourceId         String
-  salesSource           SdSalesSource                         @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
-  companyId             String
-  company               Company                               @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  code                  String
-  name                  String
-  description           String?
-  defaultPricingMethod  String                                @default("STANDARD_SRP")
-  defaultPricingValue   Decimal                               @default(0) @db.Decimal(18, 4)
-  saleTaxPolicy         String?
-  marketplaceCustomerId String?
-  marketplaceCustomer   SdCustomer?                           @relation("ExtPlatformShopMarketplaceCustomer", fields: [marketplaceCustomerId], references: [id], onDelete: Restrict)
-  isActive              Boolean                               @default(true)
-  createdBy             String?
-  updatedBy             String?
-  createdAt             DateTime                              @default(now())
-  updatedAt             DateTime                              @updatedAt
-  productPrices         SdExternalPlatformShopPrice[]
-  feeRules              SdExternalPlatformFeeRule[]
-  transactions          SdExtPlatformTransaction[]
-  auditLogs             SdExternalPlatformShopAuditLog[]
-  feeAuditLogs          SdExternalPlatformFeeAuditLog[]
-  priceAuditLogs        SdExternalPlatformShopPriceAuditLog[]
+  id                                 String                                @id @default(cuid())
+  salesSourceId                      String
+  salesSource                        SdSalesSource                         @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
+  companyId                          String
+  company                            Company                               @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  code                               String
+  name                               String
+  description                        String?
+  defaultPricingMethod               String                                @default("STANDARD_SRP")
+  defaultPricingValue                Decimal                               @default(0) @db.Decimal(18, 4)
+  saleTaxPolicy                      String?
+  marketplaceCustomerId              String?
+  marketplaceCustomer                SdCustomer?                           @relation("ExtPlatformShopMarketplaceCustomer", fields: [marketplaceCustomerId], references: [id], onDelete: Restrict)
+  defaultSettlementTreasuryAccountId String?
+  defaultSettlementTreasuryAccount   FicoTreasuryAccount?                  @relation("ExtPlatformShopSettlementTreasury", fields: [defaultSettlementTreasuryAccountId], references: [id], onDelete: Restrict)
+  isActive                           Boolean                               @default(true)
+  createdBy                          String?
+  updatedBy                          String?
+  createdAt                          DateTime                              @default(now())
+  updatedAt                          DateTime                              @updatedAt
+  productPrices                      SdExternalPlatformShopPrice[]
+  feeRules                           SdExternalPlatformFeeRule[]
+  transactions                       SdExtPlatformTransaction[]
+  auditLogs                          SdExternalPlatformShopAuditLog[]
+  feeAuditLogs                       SdExternalPlatformFeeAuditLog[]
+  priceAuditLogs                     SdExternalPlatformShopPriceAuditLog[]
 
   @@unique([salesSourceId, code])
   @@index([companyId, isActive])
   @@index([salesSourceId, isActive])
+  @@index([defaultSettlementTreasuryAccountId])
   @@map("sd_external_platform_shops")
 }
 

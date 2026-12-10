@@ -15,7 +15,11 @@ import {
 } from '../../services/accountsReceivableService'
 import { formatFicoDate } from '../ficoTableUi'
 import { formatMoney } from '../journal/journalUi'
-import { arAmount, isReceivableOpenItem } from './arUtils'
+import {
+    arAmount,
+    isMarketplaceReceivableOpenItem,
+    isOrdinaryReceivableOpenItem,
+} from './arUtils'
 
 export type ArCollectionCustomerOption = {
     customerId: string
@@ -74,6 +78,7 @@ const ArCollectionDialog = ({
     const [attachmentFile, setAttachmentFile] = useState<File | null>(null)
     const [allocations, setAllocations] = useState<AllocationDraft[]>([])
     const [invoices, setInvoices] = useState<ArOpenItemRow[]>([])
+    const [marketplaceReceivables, setMarketplaceReceivables] = useState<ArOpenItemRow[]>([])
     const [reference, setReference] = useState<ArCollectionReference | null>(null)
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
@@ -104,14 +109,20 @@ const ArCollectionDialog = ({
     useEffect(() => {
         if (!open || !customerId) {
             setInvoices([])
+            setMarketplaceReceivables([])
             setAllocations([])
             return
         }
         void accountsReceivableService
             .fetchOpenItems(companyId, false, undefined, customerId)
             .then((rows) => {
-                const receivable = rows
-                    .filter(isReceivableOpenItem)
+                const allReceivables = rows.filter((row) =>
+                    isOrdinaryReceivableOpenItem(row) ||
+                    isMarketplaceReceivableOpenItem(row),
+                )
+                const marketplaceItems = allReceivables.filter(isMarketplaceReceivableOpenItem)
+                const receivable = allReceivables
+                    .filter(isOrdinaryReceivableOpenItem)
                     .slice()
                     .sort((a, b) => {
                         const aDue = a.dueDate ? new Date(a.dueDate).getTime() : Number.MAX_SAFE_INTEGER
@@ -119,12 +130,14 @@ const ArCollectionDialog = ({
                         return aDue - bDue
                     })
                 setInvoices(receivable)
+                setMarketplaceReceivables(marketplaceItems)
                 setAllocations(
                     receivable.map((row) => ({ openItemId: row.id, amount: '' })),
                 )
             })
             .catch(() => {
                 setInvoices([])
+                setMarketplaceReceivables([])
                 setAllocations([])
             })
     }, [open, companyId, customerId])
@@ -137,6 +150,7 @@ const ArCollectionDialog = ({
     const collectionTotal = Number(totalAmount) || 0
     const unallocated = Math.max(0, collectionTotal - allocatedTotal)
     const allocationExceedsCollection = allocatedTotal > collectionTotal
+    const marketplaceOnlyCustomer = marketplaceReceivables.length > 0 && invoices.length === 0
 
     const setAllocationAmount = (openItemId: string, amount: string) => {
         setAllocations((prev) =>
@@ -176,6 +190,10 @@ const ArCollectionDialog = ({
     const submit = async () => {
         if (!customerId) {
             setError('Select a customer.')
+            return
+        }
+        if (marketplaceOnlyCustomer) {
+            setError('This customer has marketplace receivables. Record the actual payout from the E-Commerce Sales transaction; ordinary customer collections cannot clear marketplace AR.')
             return
         }
         if (!collectionDate || !postingDate) {
@@ -251,6 +269,11 @@ const ArCollectionDialog = ({
             {error ? (
                 <Alert showIcon className="mb-3" type="danger">
                     {error}
+                </Alert>
+            ) : null}
+            {marketplaceReceivables.length > 0 ? (
+                <Alert showIcon className="mb-3" type="info">
+                    Marketplace receivables are excluded from ordinary collection allocations. Record the actual payout from the E-Commerce Sales transaction to clear the marketplace AR with its confirmed fees and deductions.
                 </Alert>
             ) : null}
 
@@ -413,7 +436,9 @@ const ArCollectionDialog = ({
                                         colSpan={7}
                                         className="px-2 py-6 text-center text-gray-500"
                                     >
-                                        No open receivable invoices for this customer.
+                                        {marketplaceOnlyCustomer
+                                            ? 'Only marketplace receivables are open. Record the payout from the related E-Commerce Sales transaction.'
+                                            : 'No open receivable invoices for this customer.'}
                                     </td>
                                 </tr>
                             ) : null}
@@ -512,7 +537,7 @@ const ArCollectionDialog = ({
                 <Button size="sm" variant="plain" disabled={loading} onClick={onClose}>
                     Cancel
                 </Button>
-                <Button size="sm" variant="solid" loading={loading} disabled={loading || allocationExceedsCollection} onClick={submit}>
+                <Button size="sm" variant="solid" loading={loading} disabled={loading || allocationExceedsCollection || marketplaceOnlyCustomer} onClick={submit}>
                     Post collection
                 </Button>
             </div>

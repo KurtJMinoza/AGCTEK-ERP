@@ -49,9 +49,9 @@ const StatusBadge = ({
 
 export const AccountingStatusBadge = ({ status }: { status?: string | null }) => {
     const value = status ?? 'NOT_POSTED'
-    const tone: StatusTone = value === 'FULLY_POSTED' ? 'success'
-        : value === 'AWAITING_SETTLEMENT' ? 'info'
-          : value === 'POSTING_FAILED' || value === 'REVERSED' ? 'danger'
+    const tone: StatusTone = ['POSTED', 'FULLY_POSTED'].includes(value) ? 'success'
+        : value === 'AWAITING_SETTLEMENT' || value === 'PENDING_RECOGNITION' ? 'info'
+        : value === 'FAILED' || value === 'POSTING_FAILED' || value === 'REVERSED' ? 'danger'
             : value === 'PARTIALLY_POSTED' ? 'warning'
               : value === 'POSTING' ? 'info' : 'default'
     return <StatusBadge tone={tone}>{value.replaceAll('_', ' ')}</StatusBadge>

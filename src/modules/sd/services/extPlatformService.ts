@@ -131,6 +131,7 @@ export async function updateExternalPlatformShop(
         defaultPricingValue: number
         isActive: boolean
         marketplaceCustomerId: string | null
+        defaultSettlementTreasuryAccountId: string | null
     }>,
 ): Promise<ExternalPlatformShop> {
     try {

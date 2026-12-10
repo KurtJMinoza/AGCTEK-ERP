@@ -4,6 +4,295 @@ import { SdExtPlatformSettlementService } from './sd-ext-platform-settlement.ser
 const D = Prisma.Decimal
 
 describe('SdExtPlatformSettlementService', () => {
+    it('reverses a settlement through FICO and restores the SD settlement lifecycle for a corrected repost', async () => {
+        const updateSettlement = jest.fn().mockResolvedValue({})
+        const updateAllocations = jest.fn().mockResolvedValue({ count: 1 })
+        const updateFees = jest.fn().mockResolvedValue({ count: 1 })
+        const updateTransaction = jest.fn().mockResolvedValue({})
+        const prisma: Record<string, unknown> = {
+            sdExtPlatformTransaction: {
+                findUnique: jest.fn().mockResolvedValue({ id: 'ept-27', companyId: 'company-1', grandTotal: new D('5000'), actualPlatformFees: new D('250'), actualPayout: new D('4750') }),
+                update: updateTransaction,
+            },
+            sdMarketplaceSettlement: {
+                findFirst: jest.fn()
+                    .mockResolvedValueOnce({ id: 'settlement-27', status: 'POSTED', journalEntryId: 'je-27', reversalJournalEntryId: null, arPaymentId: 'payment-27', deductionTotal: new D('250'), netPayout: new D('4750') })
+                    .mockResolvedValueOnce(null),
+                findMany: jest.fn().mockResolvedValue([]),
+                update: updateSettlement,
+            },
+            sdMarketplaceSettlementAllocation: { updateMany: updateAllocations },
+            sdExternalPlatformTransactionFee: { updateMany: updateFees },
+            $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
+        }
+        const reversePayment = jest.fn().mockResolvedValue({ reversalId: 'reversal-je-27', reversalDocumentNumber: 'RV-2026-000099' })
+        const service = new SdExtPlatformSettlementService(
+            prisma as never,
+            { assertAccess: jest.fn() } as never,
+            {} as never,
+            { reversePayment } as never,
+        )
+
+        const result = await service.reverseSettlement('ept-27', 'settlement-27', {
+            companyId: 'company-1', reason: 'Correct fee offset accounting', postingDate: '2026-12-09',
+        }, { id: 'finance-user' } as never)
+
+        expect(reversePayment).toHaveBeenCalledWith('payment-27', expect.objectContaining({ companyId: 'company-1' }), expect.objectContaining({ id: 'finance-user' }))
+        expect(updateSettlement).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'REVERSED', reversalJournalEntryId: 'reversal-je-27' }) }))
+        expect(updateAllocations).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'REVERSED' }) }))
+        expect(updateFees).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ postingStatus: 'REVERSED', actualAmount: null }) }))
+        expect(updateTransaction).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ settlementStatus: 'PENDING', actualPlatformFees: new D('0'), actualPayout: new D('0') }) }))
+        expect(result).toEqual(expect.objectContaining({ settlementStatus: 'PENDING', reversalDocumentNumber: 'RV-2026-000099' }))
+    })
+
+    it('reverses a legacy posted marketplace receipt attached to a DRAFT settlement summary', async () => {
+        const updateSettlement = jest.fn().mockResolvedValue({})
+        const updateTransaction = jest.fn().mockResolvedValue({})
+        const reversePayment = jest.fn().mockResolvedValue({
+            reversalId: 'reversal-je-26',
+            reversalDocumentNumber: 'RV-2026-000026',
+        })
+        const findLegacyPayment = jest.fn().mockResolvedValue({ id: 'payment-26', journalEntryId: 'je-26' })
+        const prisma: Record<string, unknown> = {
+            sdExtPlatformTransaction: {
+                findUnique: jest.fn().mockResolvedValue({
+                    id: 'ept-26', companyId: 'company-1', grandTotal: new D('5000'),
+                    actualPlatformFees: null, actualPayout: null,
+                }),
+                update: updateTransaction,
+            },
+            sdMarketplaceSettlement: {
+                findFirst: jest.fn()
+                    .mockResolvedValueOnce({
+                        id: 'settlement-26', status: 'DRAFT', journalEntryId: null,
+                        reversalJournalEntryId: null, arPaymentId: null,
+                        deductionTotal: new D('0'), netPayout: new D('5000'),
+                        settlementDate: new Date('2026-12-09T00:00:00Z'), postedAt: null,
+                        allocations: [],
+                    })
+                    .mockResolvedValueOnce(null),
+                findMany: jest.fn().mockResolvedValue([]),
+                update: updateSettlement,
+            },
+            ficoArPayment: {
+                findFirst: findLegacyPayment,
+            },
+            sdMarketplaceSettlementAllocation: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+            sdExternalPlatformTransactionFee: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+            $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
+        }
+        const service = new SdExtPlatformSettlementService(
+            prisma as never,
+            { assertAccess: jest.fn() } as never,
+            {} as never,
+            { reversePayment } as never,
+        )
+
+        const result = await service.reverseSettlement('ept-26', 'settlement-26', {
+            companyId: 'company-1', reason: 'Reconcile legacy payout',
+        }, { id: 'finance-user' } as never)
+
+        expect(findLegacyPayment).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({
+                paymentMethodCode: 'MARKETPLACE_SETTLEMENT',
+                journalEntry: { sourceDocumentId: 'settlement-26' },
+            }),
+        }))
+        expect(reversePayment).toHaveBeenCalledWith('payment-26', expect.objectContaining({ companyId: 'company-1' }), expect.anything())
+        expect(updateSettlement).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ status: 'REVERSED', reversalJournalEntryId: 'reversal-je-26' }),
+        }))
+        expect(result).toMatchObject({
+            originalJournalEntryId: 'je-26',
+            reversalJournalEntryId: 'reversal-je-26',
+            settlementStatus: 'PENDING',
+        })
+    })
+
+    it('rejects a payout that exceeds remaining marketplace AR after confirmation-recognized fees', async () => {
+        const transaction = {
+            id: 'ept-over-clear',
+            companyId: 'company-1',
+            status: 'COMPLETED',
+            settlementStatus: 'PENDING',
+            grandTotal: new D('5000'),
+            currency: 'PHP',
+            salesSource: { code: 'SHOPEE', name: 'Shopee' },
+            shop: null,
+            feeSnapshots: [{
+                id: 'fee-confirmed',
+                code: 'COMMISSION',
+                estimatedAmount: new D('500'),
+                recognitionPolicy: 'AT_CONFIRMATION',
+                postingStatus: 'POSTED',
+                settlementDeductible: true,
+                offsetDeterminationKey: 'CUSTOMER_RECON',
+            }],
+            ficoArDocument: {
+                customerId: 'marketplace-customer',
+                openItem: { id: 'open-item', openAmount: new D('4499') },
+            },
+        }
+        const prisma: Record<string, unknown> = {
+            sdExtPlatformTransaction: { findUnique: jest.fn().mockResolvedValue(transaction) },
+            sdMarketplaceSettlement: { findUnique: jest.fn().mockResolvedValue(null) },
+            ficoArPayment: { findUnique: jest.fn().mockResolvedValue(null) },
+        }
+        const ar = { postMarketplaceSettlementCollection: jest.fn() }
+        const service = new SdExtPlatformSettlementService(
+            prisma as never,
+            { assertAccess: jest.fn() } as never,
+            {} as never,
+            ar as never,
+        )
+
+        await expect(service.recordSettlement('ept-over-clear', {
+            companyId: 'company-1',
+            treasuryAccountId: 'bank',
+            settlementDate: '2026-12-09',
+            settlementAmount: 5000,
+            actualPlatformFees: 500,
+            actualPayout: 4500,
+            idempotencyKey: 'over-clear-once',
+        }, undefined)).rejects.toThrow(
+            'Payout and deductions cannot clear more than the open marketplace receivable after fees already recognized at confirmation.',
+        )
+        expect(ar.postMarketplaceSettlementCollection).not.toHaveBeenCalled()
+    })
+
+    it('finalizes a draft summary when an exact payout retry finds its posted AR payment', async () => {
+        const transaction = {
+            id: 'ept-recovery',
+            companyId: 'company-1',
+            salesSourceId: 'shopee-source',
+            status: 'COMPLETED',
+            settlementStatus: 'PENDING',
+            grandTotal: new D('5000'),
+            platformFees: new D('0'),
+            actualPlatformFees: null,
+            actualPayout: null,
+            settledAt: null,
+            currency: 'PHP',
+            transactionNumber: 'EPT-000026',
+            settlementJournalEntryId: null,
+            settlementReference: 'PAYOUT-26',
+            salesSource: { code: 'SHOPEE', name: 'Shopee' },
+            shop: { defaultSettlementTreasuryAccountId: 'bank-26' },
+            feeSnapshots: [],
+            ficoArDocument: {
+                customerId: 'marketplace-customer',
+                reconciliationAccountId: 'marketplace-ar',
+                openItem: {
+                    id: 'open-item-26',
+                    openAmount: new D('0'),
+                    reconciliationAccountId: 'marketplace-ar',
+                },
+            },
+        }
+        const settlement = {
+            id: 'settlement-26',
+            status: 'DRAFT',
+            journalEntryId: null,
+            arPaymentId: null,
+            grossReceivableAmount: new D('5000'),
+            deductionTotal: new D('0'),
+            netPayout: new D('5000'),
+            treasuryAccountId: 'bank-26',
+            settlementDate: new Date('2026-12-09T00:00:00.000Z'),
+            referenceNumber: 'PAYOUT-26',
+        }
+        const updateTransaction = jest.fn().mockResolvedValue({})
+        const updateSettlement = jest.fn().mockResolvedValue({ count: 1 })
+        const upsertAllocation = jest.fn().mockResolvedValue({})
+        const prisma: Record<string, unknown> = {
+            sdExtPlatformTransaction: {
+                findUnique: jest.fn().mockResolvedValue(transaction),
+                update: updateTransaction,
+            },
+            ficoArPayment: {
+                findUnique: jest.fn().mockResolvedValue({
+                    id: 'payment-26',
+                    status: 'POSTED',
+                    paymentMethodCode: 'MARKETPLACE_SETTLEMENT',
+                    totalAmount: new D('5000'),
+                    allocatedAmount: new D('5000'),
+                    unallocatedAmount: new D('0'),
+                    journalEntryId: 'payout-je-26',
+                    journalEntry: {
+                        id: 'payout-je-26',
+                        status: 'POSTED',
+                        sourceDocumentId: 'settlement-26',
+                        sourceDocumentType: 'SD_MARKETPLACE_SETTLEMENT',
+                    },
+                    allocations: [{
+                        openItemId: 'open-item-26',
+                        amount: new D('5000'),
+                        status: 'CLEARED',
+                    }],
+                }),
+            },
+            sdExternalPlatformTransactionFee: { update: jest.fn().mockResolvedValue({}) },
+            sdMarketplaceSettlement: {
+                findUnique: jest.fn().mockResolvedValue(settlement),
+                upsert: jest.fn().mockResolvedValue(settlement),
+                updateMany: updateSettlement,
+            },
+            sdMarketplaceSettlementAllocation: { upsert: upsertAllocation },
+            sdMarketplaceSettlementDeduction: { createMany: jest.fn() },
+            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1' }) },
+            ficoTreasuryAccount: {
+                findFirst: jest.fn().mockResolvedValue({
+                    id: 'bank-26', glAccountId: 'bank-gl', accountKind: 'BANK',
+                }),
+            },
+            ficoGlAccount: { findFirst: jest.fn(), findUnique: jest.fn() },
+            ficoTaxCode: { findFirst: jest.fn() },
+            $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
+        }
+        const ar = {
+            postMarketplaceSettlementCollection: jest.fn().mockResolvedValue({
+                created: false,
+                duplicate: true,
+                journalEntryId: 'payout-je-26',
+                paymentNumber: 'MPS-JE-2026-000002',
+                id: 'payment-26',
+            }),
+        }
+        const service = new SdExtPlatformSettlementService(
+            prisma as never,
+            { assertAccess: jest.fn() } as never,
+            { resolveDetermination: jest.fn() } as never,
+            ar as never,
+        )
+
+        const result = await service.recordSettlement('ept-recovery', {
+            companyId: 'company-1',
+            settlementDate: '2026-12-09',
+            settlementAmount: 5000,
+            actualPlatformFees: 0,
+            actualPayout: 5000,
+            settlementReference: 'PAYOUT-26',
+            idempotencyKey: 'confirm-ept-26',
+        }, undefined)
+
+        expect(result.settlementStatus).toBe('SETTLED')
+        expect(ar.postMarketplaceSettlementCollection).toHaveBeenCalledTimes(1)
+        expect(updateSettlement).toHaveBeenCalledWith(expect.objectContaining({
+            where: { id: 'settlement-26', status: 'DRAFT' },
+            data: expect.objectContaining({
+                status: 'POSTED',
+                journalEntryId: 'payout-je-26',
+                arPaymentId: 'payment-26',
+            }),
+        }))
+        expect(updateTransaction).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ settlementStatus: 'SETTLED' }),
+        }))
+        expect(upsertAllocation).toHaveBeenCalledWith(expect.objectContaining({
+            create: expect.objectContaining({ amount: new D('5000') }),
+        }))
+    })
+
     it('clears the full EPT receivable with net cash plus the confirmed commission expense', async () => {
         const tx = {
             id: 'ept-24',
@@ -20,6 +309,7 @@ describe('SdExtPlatformSettlementService', () => {
             currency: 'PHP',
             transactionNumber: 'EPT-000024',
             salesSource: { code: 'SHOPEE', name: 'Shopee' },
+            shop: { defaultSettlementTreasuryAccountId: 'bank-24' },
             feeSnapshots: [{
                 id: 'commission-24',
                 code: 'COMMISSION',
@@ -34,8 +324,8 @@ describe('SdExtPlatformSettlementService', () => {
                 taxCalculationMethod: 'TAX_EXCLUSIVE',
                 glAccountId: null,
                 glAccountCode: null,
-                offsetAccountId: null,
-                offsetDeterminationKey: 'CUSTOMER_RECON',
+                offsetAccountId: 'bank-gl',
+                offsetDeterminationKey: 'PAYMENT_CLEARING',
                 postingStatus: 'AWAITING_SETTLEMENT',
                 recognitionPolicy: 'AT_SETTLEMENT',
                 settlementDeductible: true,
@@ -54,21 +344,25 @@ describe('SdExtPlatformSettlementService', () => {
             allocations: Array<{ openItemId: string; amount: Prisma.Decimal }>
             totalAmount: Prisma.Decimal
             lines: Array<{ glAccountId: string; debit: Prisma.Decimal; credit: Prisma.Decimal }>
+            paymentReference: string
         }> = []
         const updateFee = jest.fn().mockResolvedValue({})
+        const createSettlement = jest.fn().mockResolvedValue({ id: 'settlement-24', referenceNumber: 'MPS-EPT-000024-A1B2C3D4' })
         const prisma: Record<string, unknown> = {
             sdExtPlatformTransaction: { findUnique: jest.fn().mockResolvedValue(tx), update: jest.fn().mockResolvedValue({}) },
             sdExternalPlatformTransactionFee: { update: updateFee },
             sdMarketplaceSettlement: {
                 findUnique: jest.fn().mockResolvedValue(null),
-                upsert: jest.fn().mockResolvedValue({ id: 'settlement-24' }),
+                upsert: createSettlement,
                 updateMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
             sdMarketplaceSettlementAllocation: { upsert: jest.fn().mockResolvedValue({}) },
             sdMarketplaceSettlementDeduction: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
             ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1' }) },
             ficoGlAccount: {
-                findFirst: jest.fn().mockResolvedValue({ id: 'commission-expense', accountCode: 'MKT-COMM', accountName: 'Marketplace Commission Expense', accountType: 'EXPENSE', isReconciliationAccount: false, accountGroup: { name: 'Marketplace Expense', code: 'MKT_EXP' } }),
+                findFirst: jest.fn(async ({ where }: { where?: { id?: string } }) => where?.id === 'bank-gl'
+                    ? { id: 'bank-gl' }
+                    : { id: 'commission-expense', accountCode: 'MKT-COMM', accountName: 'Marketplace Commission Expense', accountType: 'EXPENSE', isReconciliationAccount: false, accountGroup: { name: 'Marketplace Expense', code: 'MKT_EXP' } }),
                 findUnique: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, accountCode: where.id })),
             },
             ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank-24', glAccountId: 'bank-gl', accountCode: 'BANK-01', accountName: 'Operating Bank', accountKind: 'BANK' }) },
@@ -80,6 +374,7 @@ describe('SdExtPlatformSettlementService', () => {
                 allocations: Array<{ openItemId: string; amount: Prisma.Decimal }>
                 totalAmount: Prisma.Decimal
                 lines: Array<{ glAccountId: string; debit: Prisma.Decimal; credit: Prisma.Decimal }>
+                paymentReference: string
             }) => {
                 journalCalls.push(input)
                 return { created: true, duplicate: false, journalEntryId: 'settlement-je-24', paymentNumber: 'MPS-24', id: 'payment-24' }
@@ -94,18 +389,22 @@ describe('SdExtPlatformSettlementService', () => {
 
         await service.recordSettlement('ept-24', {
             companyId: 'company-1',
-            treasuryAccountId: 'bank-24',
             settlementDate: '2026-12-07',
             settlementAmount: 20000,
             actualPlatformFees: 1000,
             actualPayout: 19000,
-            settlementReference: 'SHOPEE-SETTLEMENT-24',
+                idempotencyKey: 'confirm-ept-24-once',
             actualDeductions: [{ snapshotId: 'commission-24', classification: 'COMMISSION', amount: 1000 }],
         }, undefined)
 
         const posting = journalCalls[0]
         expect(posting.allocations).toEqual([{ openItemId: 'open-item-24', amount: expect.objectContaining({ s: 1 }) }])
         expect(posting.totalAmount.toString()).toBe('20000')
+        expect(posting.paymentReference).toBe('MPS-EPT-000024-A1B2C3D4')
+        expect(createSettlement.mock.calls[0][0].create).toEqual(expect.objectContaining({
+            externalStatementId: null,
+            referenceNumber: expect.stringMatching(/^MPS-EPT-000024-/),
+        }))
         expect(posting.lines.map((line) => [line.glAccountId, line.debit.toString(), line.credit.toString()])).toEqual([
             ['commission-expense', '1000', '0'],
             ['bank-gl', '19000', '0'],
@@ -115,6 +414,50 @@ describe('SdExtPlatformSettlementService', () => {
             where: { id: 'commission-24' },
             data: expect.objectContaining({ actualAmount: new D('1000'), postingStatus: 'POSTED', journalEntryId: 'settlement-je-24' }),
         }))
+    })
+
+    it('supports partial payout allocation while leaving the remainder open', async () => {
+        const tx = {
+            id: 'ept-partial', companyId: 'company-1', salesSourceId: 'source', status: 'COMPLETED',
+            settlementStatus: 'PENDING', grandTotal: new D('5000'), platformFees: new D('500'),
+            actualPlatformFees: null, actualPayout: null, settledAt: null, currency: 'PHP',
+            transactionNumber: 'EPT-000026', salesSource: { code: 'SHOPEE', name: 'Shopee' }, shop: null,
+            feeSnapshots: [{ id: 'fee-partial', code: 'COMM', name: 'Commission', classification: 'COMMISSION',
+                estimatedAmount: new D('500'), actualAmount: null, taxTreatment: 'NONE', taxRate: new D('0'),
+                taxAmount: new D('0'), taxCodeId: null, taxCalculationMethod: 'TAX_EXCLUSIVE', glAccountId: null,
+                glAccountCode: null, offsetAccountId: null, offsetDeterminationKey: 'CUSTOMER_RECON',
+                postingStatus: 'AWAITING_SETTLEMENT', recognitionPolicy: 'AT_SETTLEMENT', settlementDeductible: true }],
+            ficoArDocument: { customerId: 'marketplace', reconciliationAccountId: 'ar', openItem: { id: 'open-partial', openAmount: new D('5000'), reconciliationAccountId: 'ar' } },
+        }
+        const transactionUpdate = jest.fn().mockResolvedValue({})
+        const allocation = jest.fn().mockResolvedValue({})
+        const prisma: Record<string, unknown> = {
+            sdExtPlatformTransaction: { findUnique: jest.fn().mockResolvedValue(tx), update: transactionUpdate },
+            sdExternalPlatformTransactionFee: { update: jest.fn().mockResolvedValue({}) },
+            sdMarketplaceSettlement: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn().mockResolvedValue({ id: 'settlement-partial', referenceNumber: 'MPS-EPT-000026-ABC12345' }), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            sdMarketplaceSettlementAllocation: { upsert: allocation },
+            sdMarketplaceSettlementDeduction: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa' }) },
+            ficoGlAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'expense', accountCode: 'EXP', accountName: 'Marketplace fee', accountType: 'EXPENSE', isReconciliationAccount: false, accountGroup: { name: 'Marketplace Expense', code: 'MKT_EXP' } }), findUnique: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, accountCode: where.id })) },
+            ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank', glAccountId: 'bank-gl', accountCode: 'BANK', accountName: 'Bank', accountKind: 'BANK' }) },
+            ficoTaxCode: { findFirst: jest.fn() },
+            $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
+        }
+        const ar = { postMarketplaceSettlementCollection: jest.fn().mockResolvedValue({ created: true, duplicate: false, journalEntryId: 'partial-je', paymentNumber: 'MP-26', id: 'payment-26' }) }
+        const service = new SdExtPlatformSettlementService(prisma as never, { assertAccess: jest.fn() } as never,
+            { resolveDetermination: jest.fn().mockResolvedValue({ glAccountId: 'expense', resolution: { debitLines: [{ glAccountId: 'expense' }] } }) } as never, ar as never)
+        const result = await service.recordSettlement('ept-partial', {
+            companyId: 'company-1', treasuryAccountId: 'bank', settlementDate: '2026-12-09',
+            settlementAmount: 2500, actualPlatformFees: 125, actualPayout: 2375,
+            actualDeductions: [{ snapshotId: 'fee-partial', classification: 'COMMISSION', amount: 125 }],
+            idempotencyKey: 'partial-confirm-26',
+        }, undefined)
+        expect(result.settlementStatus).toBe('PARTIALLY_SETTLED')
+        expect(ar.postMarketplaceSettlementCollection).toHaveBeenCalledWith(expect.objectContaining({
+            totalAmount: new D('2500'), allocations: [{ openItemId: 'open-partial', amount: new D('2500') }],
+        }))
+        expect(transactionUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ settlementStatus: 'PARTIALLY_SETTLED' }) }))
+        expect(allocation).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ amount: new D('2500'), status: 'ALLOCATED' }) }))
     })
 
     it('posts the actual Shopee payout, itemized fees, and AR clearing without changing customer payment status', async () => {

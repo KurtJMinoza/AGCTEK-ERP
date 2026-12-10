@@ -113,6 +113,29 @@ const KEY_DEFAULT_TRANSACTION_TYPE: Record<string, string> = {
     BANK: 'CUSTOMER_PAYMENT',
 }
 
+/** Some logical keys are shared across modules, but their rule transaction
+ * types must stay inside the owning module's transaction type catalogue. */
+const SOURCE_MODULE_TRANSACTION_TYPE_OVERRIDES: Record<
+    string,
+    Record<string, string>
+> = {
+    SD: {
+        BANK_CLEARING: 'PAYMENT_CLEARING',
+        BANK_CHARGES: 'PAYMENT_CLEARING',
+        MARKETPLACE_COMMISSION: 'PAYMENT_CLEARING',
+        MARKETPLACE_SERVICE_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_TRANSACTION_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_PAYMENT_PROCESSING: 'PAYMENT_CLEARING',
+        MARKETPLACE_AFFILIATE_COMMISSION: 'PAYMENT_CLEARING',
+        MARKETPLACE_SHIPPING_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_PROMOTIONAL_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_SUPPORT_PROGRAM: 'PAYMENT_CLEARING',
+        MARKETPLACE_OTHER_DEDUCTION: 'PAYMENT_CLEARING',
+        MARKETPLACE_FEES_PAYABLE: 'PAYMENT_CLEARING',
+        MARKETPLACE_PREPAID_ADVERTISING: 'PAYMENT_CLEARING',
+    },
+}
+
 /** Expected G/L account types per catalogue accounting category (not code patterns). */
 export const FICO_ACCOUNTING_CATEGORY_GL_TYPES: Record<string, readonly string[]> = {
     INVENTORY: ['ASSET'],
@@ -152,6 +175,10 @@ export function ficoResolveTransactionTypeForKey(
         return type
     }
     const code = transactionKey.trim().toUpperCase()
+    const moduleOverride = SOURCE_MODULE_TRANSACTION_TYPE_OVERRIDES[
+        sourceModule.trim().toUpperCase()
+    ]?.[code]
+    if (moduleOverride) return moduleOverride
     const mapped = KEY_DEFAULT_TRANSACTION_TYPE[code]
     if (mapped) return mapped
     if ((FICO_DETERMINATION_TRANSACTION_TYPE_CODES as readonly string[]).includes(code)) {

@@ -33,16 +33,28 @@ const ArCollectionDetailDialog = ({
 
     useEffect(() => {
         if (!open || !paymentId) return
-        setLoading(true)
-        setError('')
-        void accountsReceivableService
-            .fetchPayment(paymentId, companyId)
-            .then(setDetail)
-            .catch((err) => {
-                setDetail(null)
-                setError(err instanceof Error ? err.message : 'Unable to load detail.')
-            })
-            .finally(() => setLoading(false))
+        let active = true
+        void Promise.resolve().then(() => {
+            if (!active) return
+            setLoading(true)
+            setError('')
+            return accountsReceivableService
+                .fetchPayment(paymentId, companyId)
+                .then((result) => {
+                    if (active) setDetail(result)
+                })
+                .catch((err) => {
+                    if (!active) return
+                    setDetail(null)
+                    setError(err instanceof Error ? err.message : 'Unable to load detail.')
+                })
+                .finally(() => {
+                    if (active) setLoading(false)
+                })
+        })
+        return () => {
+            active = false
+        }
     }, [open, paymentId, companyId])
 
     return (
@@ -69,12 +81,15 @@ const ArCollectionDetailDialog = ({
                             </span>
                             <span>{formatFicoDate(detail.paymentDate)}</span>
                             <span className="tabular-nums font-medium">
-                                {formatMoney(detail.currencyCode, detail.totalAmount)}
+                                {formatMoney(detail.currencyCode, detail.cashAmount ?? detail.totalAmount)}
                             </span>
                         </div>
                         <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-gray-500">
                             <span>Method {detail.paymentMethodCode ?? '—'}</span>
-                            <span>Allocated {detail.allocatedAmount}</span>
+                            <span>AR cleared {detail.allocatedAmount}</span>
+                            {detail.cashAmount && detail.cashAmount !== detail.totalAmount ? (
+                                <span>Gross receivable cleared {detail.totalAmount}</span>
+                            ) : null}
                             <span>Unallocated {detail.unallocatedAmount}</span>
                             {detail.paymentReference ? (
                                 <span>Ref {detail.paymentReference}</span>
@@ -110,8 +125,7 @@ const ArCollectionDetailDialog = ({
                                 >
                                     <div className="flex justify-between gap-2">
                                         <span className="font-mono text-xs">
-                                            {allocation.openItem?.document?.referenceNumber ??
-                                                allocation.openItemId.slice(-8)}
+                                            {allocation.openItem?.document?.referenceNumber ?? 'AR item'}
                                         </span>
                                         <span className="tabular-nums font-medium">
                                             {arAmount(allocation.amount).toFixed(2)}
