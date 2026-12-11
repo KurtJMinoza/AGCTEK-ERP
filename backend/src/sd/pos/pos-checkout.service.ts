@@ -12,6 +12,7 @@ import { Prisma } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import { PrismaService } from '../../prisma/prisma.service'
 import { GoodsIssueService } from '../../mm/stock-ops/goods-issue.service'
+import { AllocationEngineService } from '../../mm/inventory/reservation-allocation/allocation-engine.service'
 import { buildMaterialTaxProjection } from '../../mm/materials/material-tax'
 import { SalesOrderService } from '../sales-order.service'
 import { DiscountResolutionService } from '../discount/discount-resolution.service'
@@ -246,6 +247,7 @@ export class PosCheckoutService {
         @Optional() private readonly arCreditCheck?: FicoArCreditCheckService,
         @Optional() private readonly saleTax?: SdSaleTaxResolutionService,
         @Optional() private readonly accountsReceivable?: FicoAccountsReceivableService,
+        @Optional() private readonly allocations?: AllocationEngineService,
     ) {}
 
     /** Ensure allocateTenders knows about admin-added payment methods. */
@@ -1599,6 +1601,7 @@ export class PosCheckoutService {
                     companyId: true,
                     warehouseId: true,
                     createdBy: true,
+                    lines: true,
                 },
             },
         )
@@ -1613,11 +1616,38 @@ export class PosCheckoutService {
         // carried the AGCTEK checkout default.
         const companyId =
             header.companyId || order.companyId || session.companyId
+        if (!this.allocations) {
+            throw new BadRequestException(
+                'POS inventory allocation is unavailable; stock was not deducted.',
+            )
+        }
+
+        const openReservation = header.lines.some((line) =>
+            new Decimal(line.reservedQuantity).gt(line.allocatedQuantity),
+        )
+        if (openReservation) {
+            await this.allocations.allocateHeader(header.id, {
+                strategy: 'FEFO',
+                generatePickTasks: false,
+                createdBy: header.createdBy ?? undefined,
+            })
+        }
+
+        const allocationLines = await this.prisma.mmInventoryAllocationLine.findMany({
+            where: {
+                reservationLineId: { in: header.lines.map((line) => line.id) },
+                status: 'ACTIVE',
+                allocation: { status: { not: 'RELEASED' } },
+            },
+            orderBy: { createdAt: 'asc' },
+        })
         const giLines: Array<{
             materialId: string
             quantity: number
             uomId: string
             storageBinId: string
+            batchId?: string
+            serialNumberId?: string
             unitCost: number
             totalCost: number
         }> = []
@@ -1630,7 +1660,10 @@ export class PosCheckoutService {
             }
             const material = await this.prisma.mmMaterial.findUnique({
                 where: { id: line.materialId },
-                select: { baseUomId: true, standardCost: true },
+                select: {
+                    baseUomId: true,
+                    standardCost: true,
+                },
             })
             const valuation = await this.prisma.mmMaterialValuation.findFirst({
                 where: {
@@ -1652,33 +1685,39 @@ export class PosCheckoutService {
             const requiredQty = Number(
                 line.baseQuantity != null ? line.baseQuantity : line.quantity,
             )
-            // The quantity may sit across several bins: take it bin by bin
-            // until the line is covered, instead of failing on a bin that
-            // holds only part of it.
-            const balances = await this.prisma.mmInventoryBalance.findMany({
-                where: {
-                    companyId,
-                    warehouseId: header.warehouseId,
-                    materialId: line.materialId,
-                    stockStatus: 'UNRESTRICTED',
-                    batchId: null,
-                    serialNumberId: null,
-                    quantity: { gt: 0 },
-                    storageBinId: { not: null },
-                },
-                orderBy: { updatedAt: 'asc' },
-                select: { storageBinId: true, quantity: true },
-            })
+            const reservationLine = header.lines.find(
+                (reservedLine) =>
+                    reservedLine.demandReferenceLineId === line.id &&
+                    reservedLine.materialId === line.materialId,
+            )
+            if (!reservationLine) {
+                throw new BadRequestException(
+                    `No stock reservation line was found for ${line.sku}; the stock was not deducted.`,
+                )
+            }
+            const picks = allocationLines.filter(
+                (allocationLine) =>
+                    allocationLine.reservationLineId === reservationLine.id &&
+                    allocationLine.materialId === line.materialId,
+            )
             let remaining = requiredQty
-            for (const balance of balances) {
-                if (!balance.storageBinId || remaining <= 0) continue
-                const take = Math.min(remaining, Number(balance.quantity))
+            for (const pick of picks) {
+                if (remaining <= 0) continue
+                const openPickQty = Math.max(
+                    0,
+                    Number(pick.quantity) - Number(pick.issuedQuantity),
+                )
+                const take = Math.min(remaining, openPickQty)
                 if (take <= 0) continue
                 giLines.push({
                     materialId: line.materialId,
                     quantity: take,
                     uomId: material?.baseUomId ?? '',
-                    storageBinId: balance.storageBinId,
+                    storageBinId: pick.storageBinId,
+                    ...(pick.batchId ? { batchId: pick.batchId } : {}),
+                    ...(pick.serialNumberId
+                        ? { serialNumberId: pick.serialNumberId }
+                        : {}),
                     unitCost,
                     totalCost: round2(unitCost * take),
                 })
@@ -1686,7 +1725,7 @@ export class PosCheckoutService {
             }
             if (remaining > 0) {
                 throw new BadRequestException(
-                    `No stock bin holds ${line.sku}; the stock was not deducted.`,
+                    `The MM allocation does not cover ${line.sku}; the stock was not deducted.`,
                 )
             }
         }

@@ -9,7 +9,10 @@ import {
 } from 'react'
 import {
     HiOutlineArchive,
+    HiOutlineCalendar,
     HiOutlineCheckCircle,
+    HiOutlineChevronLeft,
+    HiOutlineChevronRight,
     HiOutlineClipboardList,
     HiOutlineCollection,
     HiOutlineCube,
@@ -132,6 +135,251 @@ const formatTypeValue = (row: DiscountTemplateListRow) => {
     if (row.discountType === 'PERCENT') return `${value}% off`
     return `${formatSdMoney(value)} off`
 }
+
+const formatValidity = (row: DiscountTemplateListRow) => {
+    const from = row.validFrom ? formatSdDate(row.validFrom) : null
+    const to = row.validTo ? formatSdDate(row.validTo) : null
+    if (!from && !to) return 'No limits'
+    return `${from ?? '…'} → ${to ?? 'open'}`
+}
+
+type AssignmentSummary = {
+    directProducts: number
+    categoryRules: number
+    categoryProducts: number
+}
+
+/** Same category-ownership rule as the backend resolver, used for display only. */
+const summarizeAssignments = (
+    row: DiscountTemplateListRow,
+    products: SdProductRecord[],
+): AssignmentSummary => ({
+    directProducts: row._count?.productAssignments ?? 0,
+    categoryRules: row._count?.categoryAssignments ?? 0,
+    categoryProducts: new Set(
+        row.categoryAssignments?.flatMap((assignment) =>
+            products
+                .filter(
+                    (product) =>
+                        normalizeCategoryCode(product.category) ===
+                        normalizeCategoryCode(assignment.categoryCode),
+                )
+                .map((product) => product.id),
+        ) ?? [],
+    ).size,
+})
+
+type TemplateRowActionsProps = {
+    row: DiscountTemplateListRow
+    canManage: boolean
+    canAssign: boolean
+    canActivate: boolean
+    busy: boolean
+    onEdit: (row: DiscountTemplateListRow) => void
+    onAssignments: (row: DiscountTemplateListRow) => void
+    onChangeStatus: (
+        row: DiscountTemplateListRow,
+        status: DiscountStatus,
+    ) => void
+}
+
+/** Shared action cluster so the table and the mobile cards stay identical. */
+const TemplateRowActions = ({
+    row,
+    canManage,
+    canAssign,
+    canActivate,
+    busy,
+    onEdit,
+    onAssignments,
+    onChangeStatus,
+}: TemplateRowActionsProps) => (
+    <div className="flex items-center justify-end gap-1">
+        {canManage && row.status !== 'ARCHIVED' ? (
+            <Button
+                size="xs"
+                variant="plain"
+                icon={<HiOutlinePencil />}
+                title="Edit"
+                aria-label={`Edit ${row.code}`}
+                onClick={() => onEdit(row)}
+            />
+        ) : null}
+        {canAssign && row.status !== 'ARCHIVED' ? (
+            <Button
+                size="xs"
+                variant="plain"
+                icon={<HiOutlineTag />}
+                title="Assignments"
+                aria-label={`Assignments for ${row.code}`}
+                onClick={() => onAssignments(row)}
+            />
+        ) : null}
+        {canActivate && row.status === 'INACTIVE' ? (
+            <Button
+                size="xs"
+                variant="plain"
+                icon={<HiOutlineCheckCircle />}
+                title="Activate"
+                aria-label={`Activate ${row.code}`}
+                loading={busy}
+                onClick={() => onChangeStatus(row, 'ACTIVE')}
+            />
+        ) : null}
+        {canActivate && row.status === 'ACTIVE' ? (
+            <Button
+                size="xs"
+                variant="plain"
+                icon={<HiOutlineStop />}
+                title="Deactivate"
+                aria-label={`Deactivate ${row.code}`}
+                loading={busy}
+                onClick={() => onChangeStatus(row, 'INACTIVE')}
+            />
+        ) : null}
+        {canActivate &&
+        (row.status === 'ACTIVE' || row.status === 'INACTIVE') ? (
+            <Button
+                size="xs"
+                variant="plain"
+                icon={<HiOutlineArchive />}
+                title="Archive"
+                aria-label={`Archive ${row.code}`}
+                loading={busy}
+                onClick={() => onChangeStatus(row, 'ARCHIVED')}
+            />
+        ) : null}
+    </div>
+)
+
+const TemplateStatus = ({ status }: { status: DiscountStatus }) => {
+    const meta = STATUS_META[status]
+    return (
+        <span className="inline-flex items-center gap-1.5">
+            {status === 'ACTIVE' ? (
+                <span className="relative flex h-1.5 w-1.5" aria-hidden>
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75 motion-reduce:animate-none" />
+                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                </span>
+            ) : null}
+            <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+        </span>
+    )
+}
+
+const TemplateAssignmentBadges = ({
+    summary,
+}: {
+    summary: AssignmentSummary
+}) => (
+    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-gray-300">
+        <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+            <HiOutlineCube className="text-xs" />
+            {summary.directProducts} direct
+        </span>
+        <span className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-1.5 py-0.5 dark:bg-gray-800">
+            <HiOutlineCollection className="text-xs" />
+            {summary.categoryRules} rule
+            {summary.categoryRules === 1 ? '' : 's'}
+        </span>
+        {summary.categoryRules > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300">
+                {summary.categoryProducts} covered
+            </span>
+        ) : null}
+    </div>
+)
+
+type MobileDiscountTemplateCardProps = TemplateRowActionsProps & {
+    summary: AssignmentSummary
+    index: number
+}
+
+const MobileDiscountTemplateCard = ({
+    row,
+    summary,
+    index,
+    canManage,
+    canAssign,
+    canActivate,
+    busy,
+    onEdit,
+    onAssignments,
+    onChangeStatus,
+}: MobileDiscountTemplateCardProps) => (
+    <article
+        className="group/template animate-mm-row-in overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md motion-reduce:animate-none motion-reduce:transition-none dark:border-gray-700 dark:bg-gray-900/30"
+        style={{ animationDelay: `${Math.min(index, 12) * 45}ms` }}
+    >
+        <div className="p-4">
+            <div className="flex items-start gap-3">
+                <span className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary transition-transform duration-200 group-hover/template:rotate-6 motion-reduce:transition-none dark:bg-primary/15">
+                    <HiOutlineTag className="text-lg" />
+                </span>
+                <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                            <p className="truncate font-mono text-[11px] font-semibold uppercase tracking-wide text-primary">
+                                {row.code}
+                            </p>
+                            <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                {row.name}
+                            </p>
+                        </div>
+                        <TemplateStatus status={row.status} />
+                    </div>
+                    {row.description ? (
+                        <p className="mt-1 line-clamp-2 text-xs leading-5 text-gray-500 dark:text-gray-400">
+                            {row.description}
+                        </p>
+                    ) : null}
+                </div>
+            </div>
+
+            <dl className="mt-4 grid grid-cols-2 overflow-hidden rounded-lg border border-gray-100 bg-gray-50/80 text-xs dark:border-gray-800 dark:bg-gray-950/20">
+                <div className="min-w-0 border-r border-gray-100 px-3 py-2.5 dark:border-gray-800">
+                    <dt className="text-[10px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        Discount
+                    </dt>
+                    <dd className="mt-1 truncate font-semibold tabular-nums text-primary">
+                        {formatTypeValue(row)}
+                    </dd>
+                </div>
+                <div className="min-w-0 px-3 py-2.5">
+                    <dt className="text-[10px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        Validity
+                    </dt>
+                    <dd className="mt-1 truncate text-gray-700 dark:text-gray-200">
+                        {formatValidity(row)}
+                    </dd>
+                </div>
+            </dl>
+
+            <div className="mt-3 flex items-center justify-between gap-3">
+                <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    Coverage
+                </span>
+                <TemplateAssignmentBadges summary={summary} />
+            </div>
+
+            <div className="mt-4 flex items-center justify-between gap-3 border-t border-gray-100 pt-3 dark:border-gray-800">
+                <span className="text-xs text-gray-500 dark:text-gray-400">
+                    Manage template
+                </span>
+                <TemplateRowActions
+                    row={row}
+                    canManage={canManage}
+                    canAssign={canAssign}
+                    canActivate={canActivate}
+                    busy={busy}
+                    onEdit={onEdit}
+                    onAssignments={onAssignments}
+                    onChangeStatus={onChangeStatus}
+                />
+            </div>
+        </div>
+    </article>
+)
 
 type TemplateFormState = {
     name: string
@@ -414,8 +662,9 @@ const DiscountManagementDashboard = () => {
         for (const assignment of assignTemplate?.categoryAssignments ?? []) {
             const categoryCode = normalizeCategoryCode(assignment.categoryCode)
             const excludedProductIds = new Set(
-                assignment.exclusions?.map((exclusion) => exclusion.productId) ??
-                    [],
+                assignment.exclusions?.map(
+                    (exclusion) => exclusion.productId,
+                ) ?? [],
             )
             const matchingProducts = products.filter(
                 (product) =>
@@ -458,12 +707,15 @@ const DiscountManagementDashboard = () => {
 
         return products.map((product) => {
             const categoryCode = normalizeCategoryCode(product.category)
-            const categoryAssignment = categoryAssignmentsByCode.get(categoryCode)
+            const categoryAssignment =
+                categoryAssignmentsByCode.get(categoryCode)
             const excluded = categoryAssignment?.exclusions?.some(
                 (exclusion) => exclusion.productId === product.id,
             )
             const categoryName =
-                categoryNameByCode.get(categoryCode) || product.category || 'No category'
+                categoryNameByCode.get(categoryCode) ||
+                product.category ||
+                'No category'
             const coveredByCategory =
                 categoryAssignment && !excluded
                     ? categoryAssignment.categoryCode
@@ -520,13 +772,16 @@ const DiscountManagementDashboard = () => {
         void ensureProducts()
     }
 
-    const openEdit = (row: DiscountTemplateListRow) => {
-        setEditing(row)
-        setForm(formFromTemplate(row))
-        setFormError(null)
-        setFormOpen(true)
-        void ensureProducts()
-    }
+    const openEdit = useCallback(
+        (row: DiscountTemplateListRow) => {
+            setEditing(row)
+            setForm(formFromTemplate(row))
+            setFormError(null)
+            setFormOpen(true)
+            void ensureProducts()
+        },
+        [ensureProducts],
+    )
 
     const saveTemplate = async () => {
         if (!companyId) return
@@ -583,49 +838,54 @@ const DiscountManagementDashboard = () => {
         }
     }
 
-    const changeStatus = async (
-        row: DiscountTemplateListRow,
-        status: DiscountStatus,
-    ) => {
-        setStatusBusyId(row.id)
-        try {
-            await setDiscountTemplateStatus(row.id, status)
-            notify(
-                'success',
-                'Status',
-                `${row.code} is now ${status.toLowerCase()}.`,
-            )
-            void fetchTemplates()
-        } catch (err) {
-            notify(
-                'danger',
-                'Status',
-                err instanceof Error ? err.message : 'Unable to update status',
-            )
-        } finally {
-            setStatusBusyId(null)
-        }
-    }
+    const changeStatus = useCallback(
+        async (row: DiscountTemplateListRow, status: DiscountStatus) => {
+            setStatusBusyId(row.id)
+            try {
+                await setDiscountTemplateStatus(row.id, status)
+                notify(
+                    'success',
+                    'Status',
+                    `${row.code} is now ${status.toLowerCase()}.`,
+                )
+                void fetchTemplates()
+            } catch (err) {
+                notify(
+                    'danger',
+                    'Status',
+                    err instanceof Error
+                        ? err.message
+                        : 'Unable to update status',
+                )
+            } finally {
+                setStatusBusyId(null)
+            }
+        },
+        [fetchTemplates],
+    )
 
-    const openAssignments = async (row: DiscountTemplateListRow) => {
-        setAssignError(null)
-        setProductPick([])
-        setCategoryPick([])
-        setAssignOpen(true)
-        setAssignLoading(true)
-        try {
-            setAssignTemplate(await getDiscountTemplate(row.id))
-            void ensureProducts()
-        } catch (err) {
-            setAssignError(
-                err instanceof Error
-                    ? err.message
-                    : 'Unable to load assignments',
-            )
-        } finally {
-            setAssignLoading(false)
-        }
-    }
+    const openAssignments = useCallback(
+        async (row: DiscountTemplateListRow) => {
+            setAssignError(null)
+            setProductPick([])
+            setCategoryPick([])
+            setAssignOpen(true)
+            setAssignLoading(true)
+            try {
+                setAssignTemplate(await getDiscountTemplate(row.id))
+                void ensureProducts()
+            } catch (err) {
+                setAssignError(
+                    err instanceof Error
+                        ? err.message
+                        : 'Unable to load assignments',
+                )
+            } finally {
+                setAssignLoading(false)
+            }
+        },
+        [ensureProducts],
+    )
 
     const closeAssignments = () => {
         setAssignOpen(false)
@@ -648,8 +908,7 @@ const DiscountManagementDashboard = () => {
                 .join(', ')
             setAssignError(
                 `${labels} already ${
-                    redundantProducts[0].assignmentState ===
-                    'CATEGORY_COVERED'
+                    redundantProducts[0].assignmentState === 'CATEGORY_COVERED'
                         ? 'inherit this template through a category rule'
                         : 'have a direct assignment on this template'
                 }. Choose a product not yet covered, or use another template for a product-level override.`,
@@ -786,18 +1045,23 @@ const DiscountManagementDashboard = () => {
                 header: 'Template',
                 id: 'template',
                 cell: ({ row }) => (
-                    <div className="min-w-[14rem] py-0.5">
-                        <p className="font-mono text-xs text-gray-500">
-                            {row.original.code}
-                        </p>
-                        <p className="truncate text-sm font-medium text-gray-900 dark:text-gray-100">
-                            {row.original.name}
-                        </p>
-                        {row.original.description ? (
-                            <p className="truncate text-xs text-gray-500">
-                                {row.original.description}
+                    <div className="flex min-w-[15rem] items-start gap-2.5 py-0.5">
+                        <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary transition-transform duration-200 group-hover/row:rotate-6 motion-reduce:transition-none dark:bg-primary/15">
+                            <HiOutlineTag className="text-base" />
+                        </span>
+                        <div className="min-w-0">
+                            <p className="font-mono text-[11px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                                {row.original.code}
                             </p>
-                        ) : null}
+                            <p className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                {row.original.name}
+                            </p>
+                            {row.original.description ? (
+                                <p className="truncate text-xs text-gray-500 dark:text-gray-400">
+                                    {row.original.description}
+                                </p>
+                            ) : null}
+                        </div>
                     </div>
                 ),
             },
@@ -805,7 +1069,8 @@ const DiscountManagementDashboard = () => {
                 header: 'Discount',
                 id: 'typeValue',
                 cell: ({ row }) => (
-                    <span className="whitespace-nowrap text-sm tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-primary/20 bg-primary/5 px-2.5 py-1 text-xs font-semibold tabular-nums text-primary dark:bg-primary/10">
+                        <HiOutlineTag className="text-sm" />
                         {formatTypeValue(row.original)}
                     </span>
                 ),
@@ -813,140 +1078,57 @@ const DiscountManagementDashboard = () => {
             {
                 header: 'Validity',
                 id: 'validity',
-                cell: ({ row }) => {
-                    const from = row.original.validFrom
-                    const to = row.original.validTo
-                    if (!from && !to) {
-                        return <span className="text-gray-400">No limits</span>
-                    }
-                    return (
-                        <span className="whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
-                            {from ? formatSdDate(from) : '…'} →{' '}
-                            {to ? formatSdDate(to) : 'open'}
-                        </span>
-                    )
-                },
+                cell: ({ row }) => (
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
+                        <HiOutlineCalendar className="shrink-0 text-sm text-gray-400" />
+                        {formatValidity(row.original)}
+                    </span>
+                ),
             },
             {
                 header: 'Status',
                 accessorKey: 'status',
-                cell: ({ row }) => {
-                    const meta = STATUS_META[row.original.status]
-                    return (
-                        <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
-                    )
-                },
+                cell: ({ row }) => (
+                    <TemplateStatus status={row.original.status} />
+                ),
             },
             {
                 header: 'Assignments',
                 id: 'assignments',
                 cell: ({ row }) => {
-                    const directProducts =
-                        row.original._count?.productAssignments ?? 0
-                    const categoryRules =
-                        row.original._count?.categoryAssignments ?? 0
-                    const categoryProducts = new Set(
-                        row.original.categoryAssignments?.flatMap(
-                            (assignment) =>
-                                products
-                                    .filter(
-                                        (product) =>
-                                            normalizeCategoryCode(
-                                                product.category,
-                                            ) ===
-                                            normalizeCategoryCode(
-                                                assignment.categoryCode,
-                                            ),
-                                    )
-                                    .map((product) => product.id),
-                        ) ?? [],
-                    ).size
-                    return (
-                        <span className="whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
-                            {directProducts} direct product
-                            {directProducts === 1 ? '' : 's'} · {categoryRules}{' '}
-                            category rule{categoryRules === 1 ? '' : 's'}
-                            {categoryRules > 0
-                                ? ` · ${categoryProducts} category product${categoryProducts === 1 ? '' : 's'}`
-                                : ''}
-                        </span>
-                    )
+                    const summary = summarizeAssignments(row.original, products)
+                    return <TemplateAssignmentBadges summary={summary} />
                 },
             },
             {
                 header: 'Actions',
                 id: 'actions',
-                cell: ({ row }) => {
-                    const r = row.original
-                    return (
-                        <div className="flex items-center justify-end gap-1">
-                            {canManage && r.status !== 'ARCHIVED' ? (
-                                <Button
-                                    size="xs"
-                                    variant="plain"
-                                    icon={<HiOutlinePencil />}
-                                    title="Edit"
-                                    aria-label={`Edit ${r.code}`}
-                                    onClick={() => openEdit(r)}
-                                />
-                            ) : null}
-                            {canAssign && r.status !== 'ARCHIVED' ? (
-                                <Button
-                                    size="xs"
-                                    variant="plain"
-                                    icon={<HiOutlineTag />}
-                                    title="Assignments"
-                                    aria-label={`Assignments for ${r.code}`}
-                                    onClick={() => void openAssignments(r)}
-                                />
-                            ) : null}
-                            {canActivate && r.status === 'INACTIVE' ? (
-                                <Button
-                                    size="xs"
-                                    variant="plain"
-                                    icon={<HiOutlineCheckCircle />}
-                                    title="Activate"
-                                    aria-label={`Activate ${r.code}`}
-                                    loading={statusBusyId === r.id}
-                                    onClick={() =>
-                                        void changeStatus(r, 'ACTIVE')
-                                    }
-                                />
-                            ) : null}
-                            {canActivate && r.status === 'ACTIVE' ? (
-                                <Button
-                                    size="xs"
-                                    variant="plain"
-                                    icon={<HiOutlineStop />}
-                                    title="Deactivate"
-                                    aria-label={`Deactivate ${r.code}`}
-                                    loading={statusBusyId === r.id}
-                                    onClick={() =>
-                                        void changeStatus(r, 'INACTIVE')
-                                    }
-                                />
-                            ) : null}
-                            {canActivate &&
-                            (r.status === 'ACTIVE' ||
-                                r.status === 'INACTIVE') ? (
-                                <Button
-                                    size="xs"
-                                    variant="plain"
-                                    icon={<HiOutlineArchive />}
-                                    title="Archive"
-                                    aria-label={`Archive ${r.code}`}
-                                    loading={statusBusyId === r.id}
-                                    onClick={() =>
-                                        void changeStatus(r, 'ARCHIVED')
-                                    }
-                                />
-                            ) : null}
-                        </div>
-                    )
-                },
+                cell: ({ row }) => (
+                    <TemplateRowActions
+                        row={row.original}
+                        canManage={canManage}
+                        canAssign={canAssign}
+                        canActivate={canActivate}
+                        busy={statusBusyId === row.original.id}
+                        onEdit={openEdit}
+                        onAssignments={(r) => void openAssignments(r)}
+                        onChangeStatus={(r, status) =>
+                            void changeStatus(r, status)
+                        }
+                    />
+                ),
             },
         ],
-        [canActivate, canAssign, canManage, products, statusBusyId],
+        [
+            canActivate,
+            canAssign,
+            canManage,
+            changeStatus,
+            openAssignments,
+            openEdit,
+            products,
+            statusBusyId,
+        ],
     )
 
     const historyColumns = useMemo<ColumnDef<DiscountHistoryRow>[]>(
@@ -1037,6 +1219,9 @@ const DiscountManagementDashboard = () => {
     const branchOptions = companyId ? branchOptionsForCompany(companyId) : []
 
     const showCompanyPicker = !branchesLoading && companyOptions.length > 1
+    const templatePageCount = Math.max(1, Math.ceil(total / pageSize))
+    const templateRangeStart = total ? (page - 1) * pageSize + 1 : 0
+    const templateRangeEnd = Math.min(page * pageSize, total)
 
     return (
         <PageContainer>
@@ -1195,21 +1380,135 @@ const DiscountManagementDashboard = () => {
                 </Tabs>
 
                 {mainTab === 'templates' ? (
-                    <div className="mt-4 overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900/30">
-                        <SdDataTable
-                            columns={columns}
-                            data={rows}
-                            loading={loading && rows.length === 0}
-                            noData={!loading && rows.length === 0}
-                            pagingData={{ total, pageIndex: page, pageSize }}
-                            onPaginationChange={setPage}
-                            onSelectChange={(size) => {
-                                setPageSize(size)
-                                setPage(1)
-                            }}
-                            tableMinWidthClass="min-w-[880px]"
-                        />
-                    </div>
+                    <>
+                        <div className="mt-4 md:hidden">
+                            {loading && rows.length === 0 ? (
+                                <div className="animate-pulse rounded-xl border border-gray-200 bg-gray-50 px-4 py-8 text-center text-sm text-gray-500 motion-reduce:animate-none dark:border-gray-700 dark:bg-gray-900/30 dark:text-gray-400">
+                                    Loading discount templates…
+                                </div>
+                            ) : rows.length ? (
+                                <div
+                                    className={
+                                        loading
+                                            ? 'pointer-events-none space-y-3 opacity-65 transition-opacity'
+                                            : 'space-y-3 transition-opacity'
+                                    }
+                                    aria-busy={loading}
+                                >
+                                    {rows.map((row, index) => (
+                                        <MobileDiscountTemplateCard
+                                            key={row.id}
+                                            row={row}
+                                            summary={summarizeAssignments(
+                                                row,
+                                                products,
+                                            )}
+                                            index={index}
+                                            canManage={canManage}
+                                            canAssign={canAssign}
+                                            canActivate={canActivate}
+                                            busy={statusBusyId === row.id}
+                                            onEdit={openEdit}
+                                            onAssignments={(template) =>
+                                                void openAssignments(template)
+                                            }
+                                            onChangeStatus={(
+                                                template,
+                                                status,
+                                            ) =>
+                                                void changeStatus(
+                                                    template,
+                                                    status,
+                                                )
+                                            }
+                                        />
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50/80 px-4 py-10 text-center dark:border-gray-700 dark:bg-gray-900/30">
+                                    <span className="mx-auto grid h-10 w-10 place-items-center rounded-xl bg-primary/10 text-primary dark:bg-primary/15">
+                                        <HiOutlineTag className="text-xl" />
+                                    </span>
+                                    <p className="mt-3 text-sm font-semibold text-gray-900 dark:text-gray-100">
+                                        No templates found
+                                    </p>
+                                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                                        Adjust the search or status filter, or
+                                        create a new template.
+                                    </p>
+                                </div>
+                            )}
+
+                            {total > 0 ? (
+                                <nav
+                                    className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50/80 p-2.5 dark:border-gray-700 dark:bg-gray-900/30"
+                                    aria-label="Discount template pagination"
+                                >
+                                    <p className="min-w-0 text-xs text-gray-500 dark:text-gray-400">
+                                        {templateRangeStart}–{templateRangeEnd}{' '}
+                                        of {total}
+                                    </p>
+                                    <div className="flex items-center gap-1.5">
+                                        <Button
+                                            size="xs"
+                                            variant="plain"
+                                            icon={<HiOutlineChevronLeft />}
+                                            aria-label="Previous page"
+                                            title="Previous page"
+                                            disabled={loading || page <= 1}
+                                            onClick={() =>
+                                                setPage((current) =>
+                                                    Math.max(1, current - 1),
+                                                )
+                                            }
+                                        />
+                                        <span className="whitespace-nowrap rounded-md bg-white px-2 py-1 text-[11px] font-medium tabular-nums text-gray-600 shadow-sm dark:bg-gray-800 dark:text-gray-300">
+                                            {page} / {templatePageCount}
+                                        </span>
+                                        <Button
+                                            size="xs"
+                                            variant="plain"
+                                            icon={<HiOutlineChevronRight />}
+                                            aria-label="Next page"
+                                            title="Next page"
+                                            disabled={
+                                                loading ||
+                                                page >= templatePageCount
+                                            }
+                                            onClick={() =>
+                                                setPage((current) =>
+                                                    Math.min(
+                                                        templatePageCount,
+                                                        current + 1,
+                                                    ),
+                                                )
+                                            }
+                                        />
+                                    </div>
+                                </nav>
+                            ) : null}
+                        </div>
+
+                        <div className="mt-4 hidden overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900/30 md:block">
+                            <SdDataTable
+                                columns={columns}
+                                data={rows}
+                                loading={loading && rows.length === 0}
+                                noData={!loading && rows.length === 0}
+                                pagingData={{
+                                    total,
+                                    pageIndex: page,
+                                    pageSize,
+                                }}
+                                onPaginationChange={setPage}
+                                onSelectChange={(size) => {
+                                    setPageSize(size)
+                                    setPage(1)
+                                }}
+                                tableMinWidthClass="min-w-[880px]"
+                            />
+                        </div>
+                    </>
                 ) : null}
 
                 {mainTab === 'preview' ? (
@@ -1440,12 +1739,16 @@ const DiscountManagementDashboard = () => {
                         <AssignmentMetric
                             icon={<HiOutlineCube />}
                             label="Direct products"
-                            value={assignTemplate?.productAssignments.length ?? 0}
+                            value={
+                                assignTemplate?.productAssignments.length ?? 0
+                            }
                         />
                         <AssignmentMetric
                             icon={<HiOutlineCollection />}
                             label="Category rules"
-                            value={assignTemplate?.categoryAssignments.length ?? 0}
+                            value={
+                                assignTemplate?.categoryAssignments.length ?? 0
+                            }
                         />
                         <AssignmentMetric
                             icon={<HiOutlineCheckCircle />}
@@ -1503,10 +1806,18 @@ const DiscountManagementDashboard = () => {
                                 <HiOutlineInformationCircle className="mt-0.5 shrink-0 text-xl text-primary" />
                                 <div className="min-w-0">
                                     <p className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-                                        Category rules automatically include new products
+                                        Category rules automatically include new
+                                        products
                                     </p>
                                     <p className="mt-1 text-xs leading-5 text-gray-600 dark:text-gray-300">
-                                        A product in Accessories or Watches already receives this template as soon as it is added to the Product Catalog. It does not need a second direct assignment. Direct product rules are for targeted exceptions and override category rules when a different template applies.
+                                        A product in Accessories or Watches
+                                        already receives this template as soon
+                                        as it is added to the Product Catalog.
+                                        It does not need a second direct
+                                        assignment. Direct product rules are for
+                                        targeted exceptions and override
+                                        category rules when a different template
+                                        applies.
                                     </p>
                                 </div>
                             </div>
@@ -1519,7 +1830,8 @@ const DiscountManagementDashboard = () => {
                                             Add coverage
                                         </p>
                                         <p className="text-xs text-gray-500 dark:text-gray-400">
-                                            Start with a category rule when the same discount applies to a group.
+                                            Start with a category rule when the
+                                            same discount applies to a group.
                                         </p>
                                     </div>
                                 </div>
@@ -1534,7 +1846,9 @@ const DiscountManagementDashboard = () => {
                                                     Direct product exception
                                                 </p>
                                                 <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                                                    Use only for products not already included by this template.
+                                                    Use only for products not
+                                                    already included by this
+                                                    template.
                                                 </p>
                                             </div>
                                         </div>
@@ -1542,11 +1856,16 @@ const DiscountManagementDashboard = () => {
                                             label="Products"
                                             className="mb-0 mt-4"
                                         >
-                                            <Select<ProductAssignmentOption, true>
+                                            <Select<
+                                                ProductAssignmentOption,
+                                                true
+                                            >
                                                 isMulti
                                                 isSearchable
                                                 isLoading={productsLoading}
-                                                options={assignmentProductOptions}
+                                                options={
+                                                    assignmentProductOptions
+                                                }
                                                 placeholder={
                                                     productsLoading
                                                         ? 'Loading products…'
@@ -1576,23 +1895,31 @@ const DiscountManagementDashboard = () => {
                                                                 <p className="truncate text-sm font-medium text-gray-900 dark:text-gray-100">
                                                                     {option.sku}{' '}
                                                                     <span className="font-normal text-gray-500 dark:text-gray-400">
-                                                                        — {option.name}
+                                                                        —{' '}
+                                                                        {
+                                                                            option.name
+                                                                        }
                                                                     </span>
                                                                 </p>
                                                                 <p className="truncate text-xs text-gray-500 dark:text-gray-400">
-                                                                    {option.categoryName}
+                                                                    {
+                                                                        option.categoryName
+                                                                    }
                                                                 </p>
                                                             </div>
                                                             {option.assignmentState ===
                                                             'CATEGORY_COVERED' ? (
                                                                 <Tag className="shrink-0 border-0 bg-primary-subtle text-[10px] font-semibold text-primary-deep dark:bg-primary/15 dark:text-primary-light">
                                                                     Included by{' '}
-                                                                    {option.coveredByCategory}
+                                                                    {
+                                                                        option.coveredByCategory
+                                                                    }
                                                                 </Tag>
                                                             ) : option.assignmentState ===
                                                               'DIRECT_ASSIGNED' ? (
                                                                 <Tag className="shrink-0 border-0 bg-gray-100 text-[10px] font-semibold text-gray-600 dark:bg-gray-800 dark:text-gray-300">
-                                                                    Already assigned
+                                                                    Already
+                                                                    assigned
                                                                 </Tag>
                                                             ) : (
                                                                 <Tag className="shrink-0 border-0 bg-emerald-50 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
@@ -1622,7 +1949,10 @@ const DiscountManagementDashboard = () => {
                                             />
                                         </FormItem>
                                         <p className="mt-2 min-h-10 text-xs leading-5 text-gray-500 dark:text-gray-400">
-                                            Products marked “Included by …” already receive this exact discount through a category rule and cannot be assigned twice.
+                                            Products marked “Included by …”
+                                            already receive this exact discount
+                                            through a category rule and cannot
+                                            be assigned twice.
                                         </p>
                                         <div className="mt-3 flex justify-end">
                                             <Button
@@ -1648,7 +1978,9 @@ const DiscountManagementDashboard = () => {
                                                     Category rule
                                                 </p>
                                                 <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                                                    Recommended for a whole product category, now and in the future.
+                                                    Recommended for a whole
+                                                    product category, now and in
+                                                    the future.
                                                 </p>
                                             </div>
                                         </div>
@@ -1660,7 +1992,9 @@ const DiscountManagementDashboard = () => {
                                                 isMulti
                                                 isSearchable
                                                 isLoading={productsLoading}
-                                                options={availableCategoryOptions}
+                                                options={
+                                                    availableCategoryOptions
+                                                }
                                                 placeholder={
                                                     productsLoading
                                                         ? 'Loading categories…'
@@ -1702,7 +2036,9 @@ const DiscountManagementDashboard = () => {
                                         {categoryPick.length > 0 &&
                                         categoryMatchCount === 0 ? (
                                             <p className="mt-1 text-xs text-amber-600 dark:text-amber-300">
-                                                No active products match yet, but future products in this category will be covered.
+                                                No active products match yet,
+                                                but future products in this
+                                                category will be covered.
                                             </p>
                                         ) : null}
                                         <div className="mt-3 flex justify-end">
@@ -1730,7 +2066,8 @@ const DiscountManagementDashboard = () => {
                                         Current coverage
                                     </p>
                                     <p className="text-xs text-gray-500 dark:text-gray-400">
-                                        Review direct exceptions separately from category-based coverage.
+                                        Review direct exceptions separately from
+                                        category-based coverage.
                                     </p>
                                 </div>
                             </div>
@@ -1771,7 +2108,17 @@ const DiscountManagementDashboard = () => {
                                                         </p>
                                                         {option?.coveredByCategory ? (
                                                             <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
-                                                                Also covered by {option.coveredByCategory}. Removing this direct row will not change the discount while that category rule remains in place.
+                                                                Also covered by{' '}
+                                                                {
+                                                                    option.coveredByCategory
+                                                                }
+                                                                . Removing this
+                                                                direct row will
+                                                                not change the
+                                                                discount while
+                                                                that category
+                                                                rule remains in
+                                                                place.
                                                             </p>
                                                         ) : null}
                                                     </div>
@@ -1784,7 +2131,9 @@ const DiscountManagementDashboard = () => {
                                                             }
                                                             title="Remove product"
                                                             aria-label={`Remove ${a.product.sku}`}
-                                                            loading={assignLoading}
+                                                            loading={
+                                                                assignLoading
+                                                            }
                                                             onClick={() =>
                                                                 void removeProduct(
                                                                     a.productId,
@@ -1837,12 +2186,16 @@ const DiscountManagementDashboard = () => {
                                                         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                                                             {coverage?.coveredProductCount ??
                                                                 0}{' '}
-                                                            active catalog product
+                                                            active catalog
+                                                            product
                                                             {(coverage?.coveredProductCount ??
                                                                 0) === 1
                                                                 ? ''
                                                                 : 's'}{' '}
-                                                            covered now; future matching products are included automatically.
+                                                            covered now; future
+                                                            matching products
+                                                            are included
+                                                            automatically.
                                                         </p>
                                                         {(coverage?.excludedProductCount ??
                                                             0) > 0 ? (
@@ -1855,7 +2208,9 @@ const DiscountManagementDashboard = () => {
                                                                 1
                                                                     ? ''
                                                                     : 's'}{' '}
-                                                                excluded from this category rule.
+                                                                excluded from
+                                                                this category
+                                                                rule.
                                                             </p>
                                                         ) : null}
                                                     </div>
@@ -1868,7 +2223,9 @@ const DiscountManagementDashboard = () => {
                                                             }
                                                             title="Remove category"
                                                             aria-label={`Remove ${a.categoryCode}`}
-                                                            loading={assignLoading}
+                                                            loading={
+                                                                assignLoading
+                                                            }
                                                             onClick={() =>
                                                                 void removeCategory(
                                                                     a.categoryCode,

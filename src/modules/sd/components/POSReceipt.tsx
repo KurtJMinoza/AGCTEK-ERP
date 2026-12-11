@@ -128,7 +128,7 @@ const CheckBox = ({ checked, label }: { checked: boolean; label: string }) => (
 /**
  * A4 sales acknowledgement (paper form layout): company header, date /
  * customer, item table (barcode, category, brand, description, qty, unit
- * price, total), payment mode and the Prepared / Checked /
+ * price, discount, total), payment mode and the Prepared / Checked /
  * Received signature row. Always black on white so it prints the same in
  * dark mode.
  */
@@ -165,8 +165,7 @@ const POSReceipt = ({
     // are not printed; the box only holds remaining customer-facing
     // adjustments and the balance due when there are any.
     const hasTotalsBox =
-        Boolean(receipt.discountAmount) ||
-        hasBalance
+        Boolean(receipt.discountAmount) || hasBalance
     const paymentStatus = String(
         receipt.paymentStatus || (hasBalance ? 'Partially Paid' : 'Paid'),
     )
@@ -278,13 +277,14 @@ const POSReceipt = ({
             {/* Items */}
             <table className="w-full table-fixed border-collapse border border-black">
                 <colgroup>
-                    <col style={{ width: '14%' }} />
                     <col style={{ width: '13%' }} />
-                    <col style={{ width: '11%' }} />
-                    <col style={{ width: '30%' }} />
-                    <col style={{ width: '7%' }} />
                     <col style={{ width: '12%' }} />
-                    <col style={{ width: '13%' }} />
+                    <col style={{ width: '10%' }} />
+                    <col style={{ width: '25%' }} />
+                    <col style={{ width: '6%' }} />
+                    <col style={{ width: '11%' }} />
+                    <col style={{ width: '11%' }} />
+                    <col style={{ width: '12%' }} />
                 </colgroup>
                 <thead>
                     <tr>
@@ -294,6 +294,7 @@ const POSReceipt = ({
                         <th className={HEAD}>Description</th>
                         <th className={HEAD}>Qty</th>
                         <th className={HEAD}>Unit price</th>
+                        <th className={HEAD}>Discount</th>
                         <th className={HEAD}>Total</th>
                     </tr>
                 </thead>
@@ -354,7 +355,33 @@ const POSReceipt = ({
                                     'text-right tabular-nums',
                                 )}
                             >
-                                {money(line.unitPrice)}
+                                {money(
+                                    Number(
+                                        line.listUnitPrice ?? line.unitPrice ?? 0,
+                                    ),
+                                )}
+                            </td>
+                            <td
+                                className={classNames(
+                                    CELL,
+                                    'text-right tabular-nums',
+                                )}
+                                title={
+                                    line.discountCode
+                                        ? `${line.discountCode}${line.discountName ? ` · ${line.discountName}` : ''}${line.discountType === 'PERCENT' ? ` · ${Number(line.discountValue ?? 0)}%` : ''}`
+                                        : undefined
+                                }
+                            >
+                                {Number(line.discountPerUnit ?? 0) > 0 ? (
+                                    <span className="font-semibold text-gray-800">
+                                        -{money(
+                                            Number(line.discountPerUnit ?? 0) *
+                                                Number(line.quantity ?? 1),
+                                        )}
+                                    </span>
+                                ) : (
+                                    <span className="text-gray-500">—</span>
+                                )}
                             </td>
                             <td
                                 className={classNames(
@@ -368,7 +395,7 @@ const POSReceipt = ({
                     ))}
                     {Array.from({ length: blankRows }, (_, index) => (
                         <tr key={`blank-${index}`} aria-hidden>
-                            {Array.from({ length: 7 }, (_, cell) => (
+                            {Array.from({ length: 8 }, (_, cell) => (
                                 <td
                                     key={cell}
                                     className={classNames(

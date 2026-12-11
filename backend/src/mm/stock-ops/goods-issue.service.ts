@@ -55,9 +55,14 @@ export class GoodsIssueService {
         }
 
         const resolvedLines = await this.resolveLinesFromReservationHeader(dto)
+        const isPosSale = await this.isPosSalesOrder(
+            dto.sourceDocumentType,
+            dto.sourceDocumentId,
+            dto.companyId,
+        )
 
         for (const line of resolvedLines) {
-            await this.validateLinePreconditions(dto, line)
+            await this.validateLinePreconditions(dto, line, isPosSale)
         }
 
         const docNumber = await this.generateDocNumber('GI')
@@ -282,6 +287,11 @@ export class GoodsIssueService {
         await this.ensureSupervisorVerified(doc, validatedPackage)
 
         await this.periodGuard.assertCanPost(doc.companyId, doc.postingDate)
+        const isPosSale = await this.isPosSalesOrder(
+            doc.sourceDocumentType,
+            doc.sourceDocumentId,
+            doc.companyId,
+        )
 
         const lineTxnIds: string[] = []
 
@@ -296,7 +306,7 @@ export class GoodsIssueService {
                 where: { id: line.materialId },
             })
             if (!material) throw new BadRequestException('Material not found')
-            if (material.batchManaged && !line.batchId) {
+            if (material.batchManaged && !line.batchId && !isPosSale) {
                 throw new BadRequestException('Batch is required for batch-managed material')
             }
             if (material.serialManaged && !line.serialNumberId) {
@@ -348,9 +358,12 @@ export class GoodsIssueService {
                 sourceDocumentLineId: line.id,
                 createdBy: doc.createdBy ?? undefined,
                 stockCheckMode: consumeReserved ? 'ON_HAND' : 'AVAILABLE',
-                releaseReservedQuantity: consumeReserved
+                releaseReservedQuantity: consumeReserved && !isPosSale
                     ? Number(line.quantity)
                     : undefined,
+                ...(isPosSale && !line.batchId
+                    ? { allowUnbatchedBatchManaged: true }
+                    : {}),
                 idempotencyKey: postingKey('gi', doc.id, line.id),
             })
 
@@ -386,15 +399,26 @@ export class GoodsIssueService {
                     await this.reservations.fulfill(reservationId, line.quantity)
                 }
             } else if (doc.reservationHeaderId) {
-                const rLine = await this.findReservationLineForIssue(
+                const allocationLine = await this.findAllocationLineForIssue(
                     doc.reservationHeaderId,
-                    line.materialId,
+                    line,
                 )
-                if (rLine) {
-                    await this.reservationEngine.recordIssue(
-                        rLine.id,
+                if (allocationLine) {
+                    await this.allocationEngine.recordIssue(
+                        allocationLine.id,
                         new Decimal(line.quantity),
                     )
+                } else {
+                    const rLine = await this.findReservationLineForIssue(
+                        doc.reservationHeaderId,
+                        line.materialId,
+                    )
+                    if (rLine) {
+                        await this.reservationEngine.recordIssue(
+                            rLine.id,
+                            new Decimal(line.quantity),
+                        )
+                    }
                 }
             } else if (reservationId) {
                 await this.reservations.fulfill(reservationId, line.quantity)
@@ -875,6 +899,19 @@ export class GoodsIssueService {
         }
     }
 
+    private async isPosSalesOrder(
+        sourceDocumentType: string | null | undefined,
+        sourceDocumentId: string | null | undefined,
+        companyId: string,
+    ) {
+        if (sourceDocumentType !== 'SALES_ORDER' || !sourceDocumentId) return false
+        const order = await this.prisma.sdSalesOrder.findUnique({
+            where: { id: sourceDocumentId },
+            select: { channel: true, companyId: true },
+        })
+        return order?.channel === 'POS' && order.companyId === companyId
+    }
+
     private assertProductionIssueContract(dto: CreateGoodsIssueDto) {
         const productionPath =
             dto.issuePurpose === 'PRODUCTION' ||
@@ -970,6 +1007,38 @@ export class GoodsIssueService {
         return this.prisma.mmInventoryReservationLine.findFirst({
             where: { headerId: reservationHeaderId, materialId },
         })
+    }
+
+    private async findAllocationLineForIssue(
+        reservationHeaderId: string,
+        line: {
+            materialId: string
+            storageBinId: string | null
+            batchId: string | null
+            serialNumberId: string | null
+            quantity: Prisma.Decimal
+        },
+    ) {
+        const candidates = await this.prisma.mmInventoryAllocationLine.findMany({
+            where: {
+                reservationLine: {
+                    is: {
+                        headerId: reservationHeaderId,
+                        materialId: line.materialId,
+                    },
+                },
+                storageBinId: line.storageBinId ?? undefined,
+                batchId: line.batchId,
+                serialNumberId: line.serialNumberId,
+                allocation: { is: { status: { not: 'RELEASED' } } },
+            },
+            orderBy: { createdAt: 'asc' },
+        })
+        return candidates.find((candidate) =>
+            new Decimal(candidate.quantity)
+                .minus(candidate.issuedQuantity)
+                .gte(line.quantity),
+        )
     }
 
     /**
@@ -1075,6 +1144,7 @@ export class GoodsIssueService {
     private async validateLinePreconditions(
         dto: CreateGoodsIssueDto,
         line: CreateGoodsIssueDto['lines'][number],
+        isPosSale = false,
     ) {
         if (!line.storageBinId) {
             throw new BadRequestException('Each GI line requires storageBinId (source bin)')
@@ -1083,7 +1153,7 @@ export class GoodsIssueService {
             where: { id: line.materialId },
         })
         if (!material) throw new BadRequestException(`Material ${line.materialId} not found`)
-        if (material.batchManaged && !line.batchId) {
+        if (material.batchManaged && !line.batchId && !isPosSale) {
             throw new BadRequestException('Batch required for batch-managed material')
         }
         if (material.serialManaged && !line.serialNumberId) {

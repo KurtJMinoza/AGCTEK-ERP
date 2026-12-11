@@ -1607,7 +1607,7 @@ export class FicoAccountDeterminationRulesService {
     async listEligibleGlAccounts(
         companyId: string,
         user: AuthRequestUser,
-        query: { search?: string; transactionKeyCode?: string },
+        query: { search?: string; transactionKeyCode?: string; accountType?: string },
     ) {
         await this.access.assertAccess(user, companyId)
         const settings = await this.prisma.ficoCompanyAccountingSettings.findUnique({
@@ -1620,6 +1620,13 @@ export class FicoAccountDeterminationRulesService {
             )
         }
         const search = query.search?.trim()
+        const accountType = query.accountType?.trim().toUpperCase()
+        const validAccountTypes = ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']
+        if (accountType && !validAccountTypes.includes(accountType)) {
+            throw new BadRequestException(
+                `accountType must be one of: ${validAccountTypes.join(', ')}.`,
+            )
+        }
         const keyEntry = query.transactionKeyCode
             ? ficoCatalogEntryForKey(query.transactionKeyCode)
             : undefined
@@ -1635,6 +1642,7 @@ export class FicoAccountDeterminationRulesService {
                     isPostingAccount: true,
                     allowAutomaticPosting: true,
                     status: 'ACTIVE',
+                    ...(accountType ? { accountType } : {}),
                     ...(search
                         ? {
                               OR: [

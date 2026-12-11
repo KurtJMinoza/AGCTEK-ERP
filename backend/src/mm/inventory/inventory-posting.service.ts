@@ -501,7 +501,11 @@ export class InventoryPostingService {
         if (dto.sourceBinId) await this.validateBin(dto.sourceBinId, dto.warehouseId)
         if (dto.destinationBinId) await this.validateBin(dto.destinationBinId, dto.warehouseId)
         await this.validateUom(dto.uomId)
-        if (material.batchManaged && !dto.batchId) {
+        if (
+            material.batchManaged &&
+            !dto.batchId &&
+            !(dto.allowUnbatchedBatchManaged && dto.sourceModule === 'STOCK_OPS' && dto.sourceDocumentType === 'GOODS_ISSUE')
+        ) {
             throw new BadRequestException('Batch ID is required for batch-managed material')
         }
         if (dto.batchId) await this.validateBatch(dto.batchId, dto.materialId)

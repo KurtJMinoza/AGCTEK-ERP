@@ -108,6 +108,12 @@ If the stock posting fails, the sale stays `CONFIRMED` with its tenders
 recorded: the money is captured, the stock is not, and the cashier can retry
 the completion. The sale is never marked complete without the goods issue.
 
+**Batch handling:** POS uses MM FEFO allocation to choose a batch automatically
+when the selected stock is batch-tagged. For a verified POS order, MM also
+allows an issue from an unbatched balance without asking the cashier to supply
+a batch. That ledger line remains unbatched, so lot traceability is unavailable
+for those units. Other goods issue flows keep the batch-managed requirement.
+
 ### Sales receipt (A4)
 
 The receipt (`POSReceipt.tsx`, printed through `printPosReceipt.ts`) follows

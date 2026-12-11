@@ -571,12 +571,16 @@ export class AllocationEngineService {
         })
         if (!line) throw new NotFoundException('Allocation line not found')
 
+        const issuedQuantity = new Decimal(line.issuedQuantity ?? 0).plus(
+            quantity,
+        )
         const updated = await client.mmInventoryAllocationLine.updateMany({
             where: { id: line.id, version: line.version ?? 0 },
             data: {
-                issuedQuantity: new Decimal(line.issuedQuantity ?? 0).plus(
-                    quantity,
-                ),
+                issuedQuantity,
+                ...(issuedQuantity.gte(line.quantity)
+                    ? { status: 'COMPLETED' }
+                    : {}),
                 version: { increment: 1 },
             },
         })

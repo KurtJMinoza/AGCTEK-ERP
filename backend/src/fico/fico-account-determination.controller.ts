@@ -289,6 +289,7 @@ export class FicoAccountDeterminationController {
         @Query('companyId') companyId: string,
         @Query('search') search: string | undefined,
         @Query('transactionKeyCode') transactionKeyCode: string | undefined,
+        @Query('accountType') accountType: string | undefined,
         @CurrentUser() user: AuthRequestUser,
     ) {
         if (!companyId) {
@@ -297,6 +298,7 @@ export class FicoAccountDeterminationController {
         return this.rules.listEligibleGlAccounts(companyId, user, {
             search,
             transactionKeyCode,
+            accountType,
         })
     }
 

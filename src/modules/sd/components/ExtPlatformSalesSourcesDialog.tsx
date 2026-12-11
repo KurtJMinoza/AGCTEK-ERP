@@ -368,11 +368,17 @@ export default function ExtPlatformSalesSourcesDialog({
         }
         let current = true
         setFeeGlLoading(true)
-        ficoAccountDeterminationRuleService
-            .eligibleGlAccounts({ companyId: selectedFeeCompanyId })
-            .then((accounts) => {
+        Promise.all(
+            (['ASSET', 'LIABILITY', 'EXPENSE'] as const).map((accountType) =>
+                ficoAccountDeterminationRuleService.eligibleGlAccounts({
+                    companyId: selectedFeeCompanyId,
+                    accountType,
+                }),
+            ),
+        )
+            .then((accountGroups) => {
                 if (!current) return
-                setFeeGlAccounts(accounts.filter((account) =>
+                setFeeGlAccounts(accountGroups.flat().filter((account) =>
                     account.status === 'ACTIVE' && account.companyAssignment && account.postingEligible,
                 ))
             })
