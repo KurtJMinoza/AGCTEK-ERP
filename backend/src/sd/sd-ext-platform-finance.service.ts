@@ -266,6 +266,9 @@ export class SdExtPlatformFinanceService {
                     fees: fees.map((fee) => ({
                         snapshotId: fee.id,
                         sourceRuleId: fee.sourceRuleId,
+                        sourceTemplateId: fee.sourceTemplateId,
+                        sourceTemplateVersion: fee.sourceTemplateVersion,
+                        sourceTemplateName: fee.sourceTemplateName,
                         configurationVersion: fee.configurationVersion,
                         code: fee.code,
                         classification: fee.classification,

@@ -18,6 +18,7 @@ import {
     EXTERNAL_PLATFORM_FEE_BASES,
     EXTERNAL_PLATFORM_FEE_CLASSIFICATIONS,
     EXTERNAL_PLATFORM_FEE_METHODS,
+    EXTERNAL_PLATFORM_FEE_OFFSET_KEYS,
     EXTERNAL_PLATFORM_FEE_SCOPES,
     EXTERNAL_PLATFORM_FEE_TREATMENTS,
     EXTERNAL_PLATFORM_FEE_RECOGNITION_MODES,
@@ -315,6 +316,10 @@ export class ExternalPlatformFeeRuleInputDto {
     offsetAccountId!: string
 
     @IsOptional()
+    @IsIn(EXTERNAL_PLATFORM_FEE_OFFSET_KEYS)
+    offsetDeterminationKey?: (typeof EXTERNAL_PLATFORM_FEE_OFFSET_KEYS)[number]
+
+    @IsOptional()
     @IsString()
     taxCodeId?: string
 
@@ -383,6 +388,10 @@ export class ExternalPlatformFeePreviewDto {
     @IsString()
     companyId?: string
 
+    @IsOptional()
+    @IsString()
+    templateId?: string
+
     @IsDateString()
     transactionDate!: string
 
@@ -427,4 +436,129 @@ export class ListExternalPlatformFeeRulesQueryDto {
     @IsOptional()
     @IsBoolean()
     activeOnly?: boolean
+}
+
+export class ExternalPlatformPricingTemplateFeeDto extends ExternalPlatformFeeRuleInputDto {
+    @IsOptional()
+    @IsArray()
+    @IsString({ each: true })
+    productIds?: string[]
+}
+
+export class SaveExternalPlatformPricingTemplateDto {
+    @IsString()
+    @MaxLength(120)
+    @Transform(trim)
+    name!: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    @Transform(trim)
+    description?: string
+
+    @IsString()
+    companyId!: string
+
+    @IsString()
+    salesSourceId!: string
+
+    @IsOptional()
+    @IsString()
+    shopId?: string
+
+    @IsIn(EXTERNAL_PLATFORM_PRICING_METHODS)
+    pricingMethod!: (typeof EXTERNAL_PLATFORM_PRICING_METHODS)[number]
+
+    @IsNumber({ maxDecimalPlaces: 4 })
+    @Min(0)
+    pricingValue!: number
+
+    @IsDateString()
+    effectiveFrom!: string
+
+    @IsOptional()
+    @IsDateString()
+    effectiveTo?: string
+
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => ExternalPlatformPricingTemplateFeeDto)
+    feeRules!: ExternalPlatformPricingTemplateFeeDto[]
+}
+
+export class ListExternalPlatformPricingTemplatesQueryDto {
+    @IsOptional()
+    @IsString()
+    companyId?: string
+
+    @IsOptional()
+    @IsString()
+    salesSourceId?: string
+
+    @IsOptional()
+    @IsString()
+    shopId?: string
+
+    @IsOptional()
+    @IsIn(['DRAFT', 'ACTIVE', 'INACTIVE', 'ARCHIVED'])
+    status?: 'DRAFT' | 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'
+}
+
+export class UpdateExternalPlatformPricingTemplateStatusDto {
+    @IsIn(['ACTIVE', 'INACTIVE', 'ARCHIVED'])
+    status!: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'
+}
+
+export class ApplyExternalPlatformPricingTemplateDto {
+    @IsString()
+    companyId!: string
+
+    @IsOptional()
+    @IsString()
+    shopId?: string
+
+    @IsArray()
+    @IsOptional()
+    @IsString({ each: true })
+    productIds?: string[]
+
+    @IsArray()
+    @IsOptional()
+    @IsString({ each: true })
+    categories?: string[]
+
+    @IsOptional()
+    @IsBoolean()
+    allEligible?: boolean
+
+    @IsOptional()
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => ExternalPlatformProductPriceOverrideDto)
+    productPriceOverrides?: ExternalPlatformProductPriceOverrideDto[]
+
+    @IsDateString()
+    effectiveFrom!: string
+}
+
+export class ExternalPlatformProductPriceOverrideDto {
+    @IsString()
+    productId!: string
+
+    @IsNumber({ maxDecimalPlaces: 2 })
+    @Min(0)
+    @Max(9999999999999999.99)
+    price!: number
+}
+
+export class PreviewExternalPlatformPricingTemplateDto extends ApplyExternalPlatformPricingTemplateDto {
+    @IsOptional()
+    @IsString()
+    templateId?: string
+
+    @IsOptional()
+    @ValidateNested()
+    @Type(() => SaveExternalPlatformPricingTemplateDto)
+    configuration?: SaveExternalPlatformPricingTemplateDto
 }

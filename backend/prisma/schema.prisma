@@ -285,56 +285,58 @@ model Company {
   ficoOpeningBalanceBatches FicoOpeningBalanceBatch[]
   ficoPeriodClosingRuns     FicoPeriodClosingRun[]
 
-  materialValuations            MmMaterialValuation[]
-  costLayers                    MmCostLayer[]
-  valuationTransactions         MmInventoryValuationTransaction[]
-  standardCostRevisions         MmStandardCostRevision[]
-  landedCosts                   MmLandedCost[]
-  costElements                  MmCostElement[]
-  priceVariances                MmPriceVariance[]
-  supplierInvoices              MmSupplierInvoice[]
-  mrpRuns                       MmMrpRun[]
-  reorderRules                  MmReorderRule[]
-  planningDemands               MmPlanningDemand[]
-  materialRequirements          MmMaterialRequirement[]
-  procurementSuggestions        MmProcurementSuggestion[]
-  supplierScoreWeightConfigs    MmSupplierScoreWeightConfig[]
-  supplierAlertConfigs          MmSupplierAlertConfig[]
-  supplierEvaluations           MmSupplierEvaluation[]
-  supplierAlerts                MmSupplierAlert[]
-  supplierManualAssessments     MmSupplierManualAssessment[]
-  returnsDisposalConfigs        MmReturnsDisposalConfig[]
-  supplierReturns               MmSupplierReturn[]
-  disposals                     MmDisposal[]
-  customerReturns               MmCustomerReturn[]
-  scannerEvents                 MmScannerEvent[]
-  mobileDevices                 MmMobileDevice[]
-  barcodesRegistry              MmBarcode[]
-  scanSessions                  MmScanSession[]
-  rfidTags                      MmRfidTag[]
-  scanOverrides                 MmScanOverride[]
-  dashboardAnalyticsCaches      MmDashboardAnalyticsCache[]
-  sdSalesOrders                 SdSalesOrder[]
-  sdExternalPlatformShops       SdExternalPlatformShop[]
-  sdExternalPlatformShopPrices  SdExternalPlatformShopPrice[]
-  sdShipments                   SdShipment[]
-  sdSalesReturns                SdSalesReturn[]
-  sdProductMaterialAssignments  SdProductMaterialAssignment[]
-  sdBranchFulfillments          SdBranchFulfillment[]
-  sdFulfillments                SdFulfillment[]
-  sdSalesOrderPayments          SdSalesOrderPayment[]
-  sdDiscountTemplates           SdDiscountTemplate[]
-  sdDiscountCategoryAssignments SdDiscountCategoryAssignment[]
-  sdDiscountAuditLogs           SdDiscountAuditLog[]
-  ppBillOfMaterials             PpBillOfMaterial[]
-  ppProductionOrders            PpProductionOrder[]
-  plants                        Plant[]
-  branches                      Branch[]
-  plannedOrders                 MmPlannedOrder[]
-  supplyProposals               MmSupplyProposal[]
-  projectedStocks               MmProjectedStock[]
-  bomExplosionTraces            MmBomExplosionTrace[]
-  userCompanies                 UserCompany[]
+  materialValuations                           MmMaterialValuation[]
+  costLayers                                   MmCostLayer[]
+  valuationTransactions                        MmInventoryValuationTransaction[]
+  standardCostRevisions                        MmStandardCostRevision[]
+  landedCosts                                  MmLandedCost[]
+  costElements                                 MmCostElement[]
+  priceVariances                               MmPriceVariance[]
+  supplierInvoices                             MmSupplierInvoice[]
+  mrpRuns                                      MmMrpRun[]
+  reorderRules                                 MmReorderRule[]
+  planningDemands                              MmPlanningDemand[]
+  materialRequirements                         MmMaterialRequirement[]
+  procurementSuggestions                       MmProcurementSuggestion[]
+  supplierScoreWeightConfigs                   MmSupplierScoreWeightConfig[]
+  supplierAlertConfigs                         MmSupplierAlertConfig[]
+  supplierEvaluations                          MmSupplierEvaluation[]
+  supplierAlerts                               MmSupplierAlert[]
+  supplierManualAssessments                    MmSupplierManualAssessment[]
+  returnsDisposalConfigs                       MmReturnsDisposalConfig[]
+  supplierReturns                              MmSupplierReturn[]
+  disposals                                    MmDisposal[]
+  customerReturns                              MmCustomerReturn[]
+  scannerEvents                                MmScannerEvent[]
+  mobileDevices                                MmMobileDevice[]
+  barcodesRegistry                             MmBarcode[]
+  scanSessions                                 MmScanSession[]
+  rfidTags                                     MmRfidTag[]
+  scanOverrides                                MmScanOverride[]
+  dashboardAnalyticsCaches                     MmDashboardAnalyticsCache[]
+  sdSalesOrders                                SdSalesOrder[]
+  sdExternalPlatformShops                      SdExternalPlatformShop[]
+  sdExternalPlatformShopPrices                 SdExternalPlatformShopPrice[]
+  sdExternalPlatformPricingTemplates           SdExternalPlatformPricingTemplate[]
+  sdExternalPlatformPricingTemplateAssignments SdExternalPlatformPricingTemplateAssignment[]
+  sdShipments                                  SdShipment[]
+  sdSalesReturns                               SdSalesReturn[]
+  sdProductMaterialAssignments                 SdProductMaterialAssignment[]
+  sdBranchFulfillments                         SdBranchFulfillment[]
+  sdFulfillments                               SdFulfillment[]
+  sdSalesOrderPayments                         SdSalesOrderPayment[]
+  sdDiscountTemplates                          SdDiscountTemplate[]
+  sdDiscountCategoryAssignments                SdDiscountCategoryAssignment[]
+  sdDiscountAuditLogs                          SdDiscountAuditLog[]
+  ppBillOfMaterials                            PpBillOfMaterial[]
+  ppProductionOrders                           PpProductionOrder[]
+  plants                                       Plant[]
+  branches                                     Branch[]
+  plannedOrders                                MmPlannedOrder[]
+  supplyProposals                              MmSupplyProposal[]
+  projectedStocks                              MmProjectedStock[]
+  bomExplosionTraces                           MmBomExplosionTrace[]
+  userCompanies                                UserCompany[]
 
   sdProductVariants SdProductVariant[] @relation("SdVariantCompany")
 
@@ -6105,23 +6107,23 @@ model FicoTreasurySettlement {
 
 /// Phase 09 — imported bank statement lines for reconciliation.
 model FicoTreasuryBankStatementLine {
-  id                String              @id @default(cuid())
-  companyId         String
-  company           Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  treasuryAccountId String
-  treasuryAccount   FicoTreasuryAccount @relation(fields: [treasuryAccountId], references: [id], onDelete: Restrict)
-  statementDate     DateTime            @db.Date
-  amount            Decimal             @db.Decimal(18, 4)
+  id                    String                   @id @default(cuid())
+  companyId             String
+  company               Company                  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  treasuryAccountId     String
+  treasuryAccount       FicoTreasuryAccount      @relation(fields: [treasuryAccountId], references: [id], onDelete: Restrict)
+  statementDate         DateTime                 @db.Date
+  amount                Decimal                  @db.Decimal(18, 4)
   /// DEBIT | CREDIT from bank perspective (credit = money in).
-  direction         String
-  reference         String?
-  externalId        String
-  status            String              @default("UNMATCHED")
-  journalEntryId    String?             @unique
-  journalEntry      FicoJournalEntry?   @relation("FicoBankStatementJournal", fields: [journalEntryId], references: [id], onDelete: SetNull)
-  apPayment         FicoApPayment?
+  direction             String
+  reference             String?
+  externalId            String
+  status                String                   @default("UNMATCHED")
+  journalEntryId        String?                  @unique
+  journalEntry          FicoJournalEntry?        @relation("FicoBankStatementJournal", fields: [journalEntryId], references: [id], onDelete: SetNull)
+  apPayment             FicoApPayment?
   marketplaceSettlement SdMarketplaceSettlement?
-  createdAt         DateTime            @default(now())
+  createdAt             DateTime                 @default(now())
 
   @@unique([treasuryAccountId, externalId])
   @@index([companyId, status, statementDate])
@@ -6277,53 +6279,54 @@ model SdCustomer {
 /// SD storefront product listing per sales division (AWIC, LPG, MCONPINCO).
 /// `price` is the authoritative selling price; retail orders are verified against it.
 model SdProduct {
-  id                                 String                                @id @default(cuid())
+  id                                  String                                        @id @default(cuid())
   /// Sales division, e.g. DIV_RETAIL | DIV_LPG | DIV_APPLIANCES
-  divisionId                         String
-  sku                                String
-  name                               String
-  description                        String                                @default("")
-  price                              Decimal                               @db.Decimal(18, 2)
+  divisionId                          String
+  sku                                 String
+  name                                String
+  description                         String                                        @default("")
+  price                               Decimal                                       @db.Decimal(18, 2)
   /// Display-only "was" price; never charged.
-  originalPrice                      Decimal?                              @db.Decimal(18, 2)
-  category                           String
-  imageUrl                           String                                @default("")
-  badge                              String?
-  isActive                           Boolean                               @default(true)
+  originalPrice                       Decimal?                                      @db.Decimal(18, 2)
+  category                            String
+  imageUrl                            String                                        @default("")
+  badge                               String?
+  isActive                            Boolean                                       @default(true)
   /// Lifecycle: ACTIVE | INACTIVE | ARCHIVED. `isActive` mirrors `status = ACTIVE`
   /// so storefront/POS/ATP filters keep working; INACTIVE/ARCHIVED products stay
   /// in the admin catalog (filterable) but are not sellable.
-  status                             String                                @default("ACTIVE")
-  sortOrder                          Int                                   @default(0)
+  status                              String                                        @default("ACTIVE")
+  sortOrder                           Int                                           @default(0)
   /// STOCK_ITEM | NON_STOCK_ITEM | SERVICE
-  productType                        String                                @default("STOCK_ITEM")
+  productType                         String                                        @default("STOCK_ITEM")
   /// SIMPLE | VARIABLE — whether the product has customer-selectable option combinations.
   /// SIMPLE products use one hidden default variant; VARIABLE products have visible option combos.
-  productConfig                      String                                @default("SIMPLE")
-  salesUomId                         String?
-  salesUom                           MmUom?                                @relation("SdProductSalesUom", fields: [salesUomId], references: [id])
+  productConfig                       String                                        @default("SIMPLE")
+  salesUomId                          String?
+  salesUom                            MmUom?                                        @relation("SdProductSalesUom", fields: [salesUomId], references: [id])
   /// Division-specific storefront content (features, specs, includes, gallery, reviews).
-  attributes                         Json?
+  attributes                          Json?
   /// FK to the default (pre-selected) variant shown on storefront / POS.
-  defaultVariantId                   String?
+  defaultVariantId                    String?
   /// Client-generated UUID to prevent duplicate product creation on retries.
-  idempotencyKey                     String?                               @unique
-  createdBy                          String?
-  updatedBy                          String?
-  createdAt                          DateTime                              @default(now())
-  updatedAt                          DateTime                              @updatedAt
-  materialAssignments                SdProductMaterialAssignment[]
-  fulfillmentLines                   SdFulfillmentLine[]
-  options                            SdProductOption[]                     @relation("ProductOptions")
-  variants                           SdProductVariant[]                    @relation("ProductVariants")
-  reviews                            ProductReview[]
-  pricingConditions                  SdPricingCondition[]
-  shopPrices                         SdExternalPlatformShopPrice[]
-  externalPlatformFeeRules           SdExternalPlatformFeeRule[]
-  externalPlatformFeeAuditLogs       SdExternalPlatformFeeAuditLog[]
-  externalPlatformShopPriceAuditLogs SdExternalPlatformShopPriceAuditLog[]
-  discountProductAssignments         SdDiscountProductAssignment[]
-  discountCategoryExclusions         SdDiscountCategoryExclusion[]
+  idempotencyKey                      String?                                       @unique
+  createdBy                           String?
+  updatedBy                           String?
+  createdAt                           DateTime                                      @default(now())
+  updatedAt                           DateTime                                      @updatedAt
+  materialAssignments                 SdProductMaterialAssignment[]
+  fulfillmentLines                    SdFulfillmentLine[]
+  options                             SdProductOption[]                             @relation("ProductOptions")
+  variants                            SdProductVariant[]                            @relation("ProductVariants")
+  reviews                             ProductReview[]
+  pricingConditions                   SdPricingCondition[]
+  shopPrices                          SdExternalPlatformShopPrice[]
+  externalPlatformTemplateAssignments SdExternalPlatformPricingTemplateAssignment[]
+  externalPlatformFeeRules            SdExternalPlatformFeeRule[]
+  externalPlatformFeeAuditLogs        SdExternalPlatformFeeAuditLog[]
+  externalPlatformShopPriceAuditLogs  SdExternalPlatformShopPriceAuditLog[]
+  discountProductAssignments          SdDiscountProductAssignment[]
+  discountCategoryExclusions          SdDiscountCategoryExclusion[]
 
   @@unique([divisionId, sku])
   @@index([divisionId, isActive, sortOrder])
@@ -11307,33 +11310,35 @@ model CrmLoyaltyTransaction {
 
 /// Configurable sales sources / channels (POS, Shopee, Lazada, TikTok, etc.).
 model SdSalesSource {
-  id                           String                            @id @default(cuid())
-  code                         String                            @unique
+  id                           String                                        @id @default(cuid())
+  code                         String                                        @unique
   name                         String
   description                  String?
   /// Visual badge color (Tailwind class or hex); null = default gray.
   badgeColor                   String?
   /// SYSTEM sources are pre-seeded and cannot be deleted.
-  origin                       String                            @default("USER") // SYSTEM | USER
-  isActive                     Boolean                           @default(true)
-  sortOrder                    Int                               @default(0)
+  origin                       String                                        @default("USER") // SYSTEM | USER
+  isActive                     Boolean                                       @default(true)
+  sortOrder                    Int                                           @default(0)
   /// Marketplace counterparty for AR when the EPT header has no customer.
   counterpartyCustomerId       String?
-  counterpartyCustomer         SdCustomer?                       @relation("SalesSourceCounterparty", fields: [counterpartyCustomerId], references: [id], onDelete: SetNull)
+  counterpartyCustomer         SdCustomer?                                   @relation("SalesSourceCounterparty", fields: [counterpartyCustomerId], references: [id], onDelete: SetNull)
   /// FOLLOW_MATERIAL | NON_VAT_OUTPUT — how this channel applies MM tax on sales.
-  saleTaxPolicy                String                            @default("FOLLOW_MATERIAL")
+  saleTaxPolicy                String                                        @default("FOLLOW_MATERIAL")
   /// ON_SHIPMENT | ON_DELIVERY | ON_COMPLETION — when SD recognizes revenue & AR.
-  revenueRecognitionPolicy     String                            @default("ON_DELIVERY")
+  revenueRecognitionPolicy     String                                        @default("ON_DELIVERY")
   /// UNCONDITIONAL_AT_REVENUE | CONDITIONAL — controls whether marketplace
   /// revenue is debited to AR or to the configured contract-asset account.
-  paymentEntitlementPolicy     String                            @default("UNCONDITIONAL_AT_REVENUE")
+  paymentEntitlementPolicy     String                                        @default("UNCONDITIONAL_AT_REVENUE")
   createdBy                    String?
-  createdAt                    DateTime                          @default(now())
-  updatedAt                    DateTime                          @updatedAt
+  createdAt                    DateTime                                      @default(now())
+  updatedAt                    DateTime                                      @updatedAt
   transactions                 SdExtPlatformTransaction[]
   shopPrices                   SdExternalPlatformShopPrice[]
   shops                        SdExternalPlatformShop[]
   feeRules                     SdExternalPlatformFeeRule[]
+  pricingTemplates             SdExternalPlatformPricingTemplate[]
+  pricingTemplateAssignments   SdExternalPlatformPricingTemplateAssignment[]
   feeAuditLogs                 SdExternalPlatformFeeAuditLog[]
   shopAuditLogs                SdExternalPlatformShopAuditLog[]
   marketplaceSettlements       SdMarketplaceSettlement[]
@@ -11498,7 +11503,10 @@ model SdExtPlatformTransactionLine {
   configuredPlatformPrice Decimal?                 @db.Decimal(18, 4)
   /// Rule ID that supplied the configured price, retained as an immutable snapshot.
   pricingRuleId           String?
-  /// DEFAULT_SRP | PLATFORM_PRICE | MANUAL_OVERRIDE.
+  pricingTemplateId       String?
+  pricingTemplateVersion  Int?
+  pricingTemplateName     String?
+  /// DEFAULT_SRP | PLATFORM_PRICE | PRICING_TEMPLATE | MANUAL_OVERRIDE.
   pricingSource           String                   @default("DEFAULT_SRP")
   /// Required for a manual override in the API; retained on the historical line.
   manualOverrideReason    String?
@@ -11542,28 +11550,30 @@ model SdExtPlatformTransactionLine {
 /// A connected shop/account under an external platform. A shop has its own
 /// defaults and product overrides while reusing the central SD Product Master.
 model SdExternalPlatformShop {
-  id                                 String                                @id @default(cuid())
+  id                                 String                                        @id @default(cuid())
   salesSourceId                      String
-  salesSource                        SdSalesSource                         @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
+  salesSource                        SdSalesSource                                 @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
   companyId                          String
-  company                            Company                               @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  company                            Company                                       @relation(fields: [companyId], references: [id], onDelete: Restrict)
   code                               String
   name                               String
   description                        String?
-  defaultPricingMethod               String                                @default("STANDARD_SRP")
-  defaultPricingValue                Decimal                               @default(0) @db.Decimal(18, 4)
+  defaultPricingMethod               String                                        @default("STANDARD_SRP")
+  defaultPricingValue                Decimal                                       @default(0) @db.Decimal(18, 4)
   saleTaxPolicy                      String?
   marketplaceCustomerId              String?
-  marketplaceCustomer                SdCustomer?                           @relation("ExtPlatformShopMarketplaceCustomer", fields: [marketplaceCustomerId], references: [id], onDelete: Restrict)
+  marketplaceCustomer                SdCustomer?                                   @relation("ExtPlatformShopMarketplaceCustomer", fields: [marketplaceCustomerId], references: [id], onDelete: Restrict)
   defaultSettlementTreasuryAccountId String?
-  defaultSettlementTreasuryAccount   FicoTreasuryAccount?                  @relation("ExtPlatformShopSettlementTreasury", fields: [defaultSettlementTreasuryAccountId], references: [id], onDelete: Restrict)
-  isActive                           Boolean                               @default(true)
+  defaultSettlementTreasuryAccount   FicoTreasuryAccount?                          @relation("ExtPlatformShopSettlementTreasury", fields: [defaultSettlementTreasuryAccountId], references: [id], onDelete: Restrict)
+  isActive                           Boolean                                       @default(true)
   createdBy                          String?
   updatedBy                          String?
-  createdAt                          DateTime                              @default(now())
-  updatedAt                          DateTime                              @updatedAt
+  createdAt                          DateTime                                      @default(now())
+  updatedAt                          DateTime                                      @updatedAt
   productPrices                      SdExternalPlatformShopPrice[]
   feeRules                           SdExternalPlatformFeeRule[]
+  pricingTemplates                   SdExternalPlatformPricingTemplate[]
+  pricingTemplateAssignments         SdExternalPlatformPricingTemplateAssignment[]
   transactions                       SdExtPlatformTransaction[]
   auditLogs                          SdExternalPlatformShopAuditLog[]
   feeAuditLogs                       SdExternalPlatformFeeAuditLog[]
@@ -11606,50 +11616,159 @@ model SdExternalPlatformShopPrice {
   @@map("sd_external_platform_shop_prices")
 }
 
+/// Reusable, versioned marketplace pricing and fee configuration.
+model SdExternalPlatformPricingTemplate {
+  id             String                                        @id @default(cuid())
+  companyId      String
+  company        Company                                       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  salesSourceId  String
+  salesSource    SdSalesSource                                 @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
+  shopId         String?
+  shop           SdExternalPlatformShop?                       @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  name           String
+  description    String?
+  pricingMethod  String                                        @default("STANDARD_SRP")
+  pricingValue   Decimal                                       @default(0) @db.Decimal(18, 4)
+  effectiveFrom  DateTime                                      @db.Date
+  effectiveTo    DateTime?                                     @db.Date
+  status         String                                        @default("DRAFT") // DRAFT | ACTIVE | INACTIVE | ARCHIVED
+  currentVersion Int                                           @default(1)
+  createdBy      String?
+  updatedBy      String?
+  createdAt      DateTime                                      @default(now())
+  updatedAt      DateTime                                      @updatedAt
+  feeRules       SdExternalPlatformFeeRule[]
+  versions       SdExternalPlatformPricingTemplateVersion[]
+  assignments    SdExternalPlatformPricingTemplateAssignment[]
+  auditLogs      SdExternalPlatformPricingTemplateAudit[]
+
+  @@index([companyId, salesSourceId, shopId, status])
+  @@map("sd_external_platform_pricing_templates")
+}
+
+/// Immutable template version snapshot; propagation is an explicit assignment action.
+model SdExternalPlatformPricingTemplateVersion {
+  id            String                            @id @default(cuid())
+  templateId    String
+  template      SdExternalPlatformPricingTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  version       Int
+  snapshot      Json
+  effectiveFrom DateTime                          @db.Date
+  effectiveTo   DateTime?                         @db.Date
+  createdBy     String?
+  createdAt     DateTime                          @default(now())
+
+  @@unique([templateId, version])
+  @@index([templateId, effectiveFrom])
+  @@map("sd_external_platform_pricing_template_versions")
+}
+
+model SdExternalPlatformPricingTemplateAudit {
+  id             String                            @id @default(cuid())
+  templateId     String
+  template       SdExternalPlatformPricingTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  action         String
+  previousValues Json?
+  newValues      Json?
+  performedBy    String?
+  createdAt      DateTime                          @default(now())
+
+  @@index([templateId, createdAt])
+  @@map("sd_external_platform_pricing_template_audits")
+}
+
+/// Current template assignment per product; history is retained in assignment audit records.
+model SdExternalPlatformPricingTemplateAssignment {
+  id              String                                             @id @default(cuid())
+  templateId      String
+  template        SdExternalPlatformPricingTemplate                  @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  companyId       String
+  company         Company                                            @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  salesSourceId   String
+  salesSource     SdSalesSource                                      @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
+  shopId          String?
+  shop            SdExternalPlatformShop?                            @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  productId       String
+  product         SdProduct                                          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  templateVersion Int
+  pricingMethod   String
+  pricingValue    Decimal                                            @db.Decimal(18, 4)
+  status          String                                             @default("ACTIVE") // ACTIVE | INACTIVE | REMOVED
+  validFrom       DateTime                                           @db.Date
+  validTo         DateTime?                                          @db.Date
+  createdBy       String?
+  updatedBy       String?
+  createdAt       DateTime                                           @default(now())
+  updatedAt       DateTime                                           @updatedAt
+  auditLogs       SdExternalPlatformPricingTemplateAssignmentAudit[]
+
+  @@index([companyId, salesSourceId, shopId, productId, status, validFrom, validTo], map: "sd_ext_template_assignment_resolve_idx")
+  @@index([templateId, status])
+  @@map("sd_external_platform_pricing_template_assignments")
+}
+
+model SdExternalPlatformPricingTemplateAssignmentAudit {
+  id             String                                      @id @default(cuid())
+  assignmentId   String
+  assignment     SdExternalPlatformPricingTemplateAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  action         String
+  previousValues Json?
+  newValues      Json?
+  performedBy    String?
+  createdAt      DateTime                                    @default(now())
+
+  @@index([assignmentId, createdAt])
+  @@map("sd_external_platform_pricing_template_assignment_audits")
+}
+
 /// Configurable deduction/tax rule for a platform or connected shop.
 model SdExternalPlatformFeeRule {
-  id                     String                          @id @default(cuid())
+  id                     String                             @id @default(cuid())
   salesSourceId          String
-  salesSource            SdSalesSource                   @relation(fields: [salesSourceId], references: [id], onDelete: Cascade)
+  salesSource            SdSalesSource                      @relation(fields: [salesSourceId], references: [id], onDelete: Cascade)
+  templateId             String?
+  template               SdExternalPlatformPricingTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  templateVersion        Int?
   companyId              String?
-  company                Company?                        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  company                Company?                           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   shopId                 String?
-  shop                   SdExternalPlatformShop?         @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shop                   SdExternalPlatformShop?            @relation(fields: [shopId], references: [id], onDelete: Cascade)
   code                   String
   name                   String
   classification         String
-  calculationMethod      String                          @default("PERCENTAGE")
-  calculationBasis       String                          @default("GROSS_SELLING_PRICE")
-  applicationScope       String                          @default("PER_ORDER")
-  rate                   Decimal                         @default(0) @db.Decimal(18, 6)
-  fixedAmount            Decimal                         @default(0) @db.Decimal(18, 4)
-  minimumAmount          Decimal?                        @db.Decimal(18, 4)
-  maximumAmount          Decimal?                        @db.Decimal(18, 4)
+  calculationMethod      String                             @default("PERCENTAGE")
+  calculationBasis       String                             @default("GROSS_SELLING_PRICE")
+  applicationScope       String                             @default("PER_ORDER")
+  rate                   Decimal                            @default(0) @db.Decimal(18, 6)
+  fixedAmount            Decimal                            @default(0) @db.Decimal(18, 4)
+  minimumAmount          Decimal?                           @db.Decimal(18, 4)
+  maximumAmount          Decimal?                           @db.Decimal(18, 4)
   productId              String?
-  product                SdProduct?                      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product                SdProduct?                         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productIds             String[]                           @default([])
   productCategory        String?
-  taxTreatment           String                          @default("NONE")
-  taxRate                Decimal                         @default(0) @db.Decimal(18, 6)
+  taxTreatment           String                             @default("NONE")
+  taxRate                Decimal                            @default(0) @db.Decimal(18, 6)
   glAccountId            String?
-  glAccount              FicoGlAccount?                  @relation("ExternalPlatformFeeDebitAccount", fields: [glAccountId], references: [id], onDelete: Restrict)
+  glAccount              FicoGlAccount?                     @relation("ExternalPlatformFeeDebitAccount", fields: [glAccountId], references: [id], onDelete: Restrict)
   glAccountCode          String?
-  offsetDeterminationKey String                          @default("CUSTOMER_RECON")
+  offsetDeterminationKey String                             @default("CUSTOMER_RECON")
   offsetAccountId        String?
-  offsetAccount          FicoGlAccount?                  @relation("ExternalPlatformFeeOffsetAccount", fields: [offsetAccountId], references: [id], onDelete: Restrict)
+  offsetAccount          FicoGlAccount?                     @relation("ExternalPlatformFeeOffsetAccount", fields: [offsetAccountId], references: [id], onDelete: Restrict)
   taxCodeId              String?
-  taxCode                FicoTaxCode?                    @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
-  taxCalculationMethod   String                          @default("TAX_EXCLUSIVE")
-  recognitionPolicy      String                          @default("AT_SETTLEMENT")
-  recognitionMode        String                          @default("CONFIRMED")
-  settlementDeductible   Boolean                         @default(true)
-  configurationVersion   Int                             @default(1)
-  validFrom              DateTime                        @db.Date
-  validTo                DateTime?                       @db.Date
-  isActive               Boolean                         @default(true)
+  taxCode                FicoTaxCode?                       @relation(fields: [taxCodeId], references: [id], onDelete: Restrict)
+  taxCalculationMethod   String                             @default("TAX_EXCLUSIVE")
+  recognitionPolicy      String                             @default("AT_SETTLEMENT")
+  recognitionMode        String                             @default("CONFIRMED")
+  settlementDeductible   Boolean                            @default(true)
+  configurationVersion   Int                                @default(1)
+  validFrom              DateTime                           @db.Date
+  validTo                DateTime?                          @db.Date
+  isActive               Boolean                            @default(true)
   createdBy              String?
   updatedBy              String?
-  createdAt              DateTime                        @default(now())
-  updatedAt              DateTime                        @updatedAt
+  createdAt              DateTime                           @default(now())
+  updatedAt              DateTime                           @updatedAt
   auditLogs              SdExternalPlatformFeeAuditLog[]
 
   @@unique([salesSourceId, companyId, shopId, productId, code, validFrom])
@@ -11727,6 +11846,9 @@ model SdExternalPlatformTransactionFee {
   transaction            SdExtPlatformTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
   sourceRuleId           String?
   configurationVersion   Int                      @default(1)
+  sourceTemplateId       String?
+  sourceTemplateVersion  Int?
+  sourceTemplateName     String?
   companyId              String?
   lineNumber             Int?
   productId              String?
@@ -11790,50 +11912,50 @@ model SdExtPlatformStatusHistory {
 /// Marketplace payout statement recorded/imported by SD and posted through FICO.
 /// The statement is separate from the external sale so settlement cannot repost revenue.
 model SdMarketplaceSettlement {
-  id                     String                              @id @default(cuid())
-  settlementNumber       String                              @unique
-  companyId              String
-  company                Company                             @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  salesSourceId          String
-  salesSource            SdSalesSource                       @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
-  treasuryAccountId      String
-  treasuryAccount        FicoTreasuryAccount                 @relation(fields: [treasuryAccountId], references: [id], onDelete: Restrict)
-  settlementDate         DateTime                            @db.Date
-  postingDate            DateTime                            @db.Date
-  referenceNumber        String?
-  externalStatementId    String?
-  evidenceReference      String?
-  grossReceivableAmount  Decimal                             @db.Decimal(18, 4)
-  deductionTotal         Decimal                             @default(0) @db.Decimal(18, 4)
-  netPayout              Decimal                             @db.Decimal(18, 4)
-  matchedGrossAmount     Decimal                             @default(0) @db.Decimal(18, 4)
-  unmatchedAmount        Decimal                             @default(0) @db.Decimal(18, 4)
-  currencyCode           String                              @default("PHP") @db.VarChar(3)
+  id                       String                              @id @default(cuid())
+  settlementNumber         String                              @unique
+  companyId                String
+  company                  Company                             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  salesSourceId            String
+  salesSource              SdSalesSource                       @relation(fields: [salesSourceId], references: [id], onDelete: Restrict)
+  treasuryAccountId        String
+  treasuryAccount          FicoTreasuryAccount                 @relation(fields: [treasuryAccountId], references: [id], onDelete: Restrict)
+  settlementDate           DateTime                            @db.Date
+  postingDate              DateTime                            @db.Date
+  referenceNumber          String?
+  externalStatementId      String?
+  evidenceReference        String?
+  grossReceivableAmount    Decimal                             @db.Decimal(18, 4)
+  deductionTotal           Decimal                             @default(0) @db.Decimal(18, 4)
+  netPayout                Decimal                             @db.Decimal(18, 4)
+  matchedGrossAmount       Decimal                             @default(0) @db.Decimal(18, 4)
+  unmatchedAmount          Decimal                             @default(0) @db.Decimal(18, 4)
+  currencyCode             String                              @default("PHP") @db.VarChar(3)
   /// MANUAL | IMPORTED; DRAFT | UNMATCHED | MATCHED | POSTED | DISPUTED | EXCEPTION | REVERSED
-  source                 String                              @default("MANUAL")
-  status                 String                              @default("DRAFT")
-  matchingMode           String                              @default("FULL") // FULL | PARTIAL | CONSOLIDATED
-  importFingerprint      String                              @unique
-  journalEntryId         String?                             @unique
-  reversalJournalEntryId String?                             @unique
-  arPaymentId            String?                             @unique
-  bankStatementLineId    String?                             @unique
-  bankStatementLine      FicoTreasuryBankStatementLine?      @relation(fields: [bankStatementLineId], references: [id], onDelete: SetNull)
-  bankReconciliationStatus String                            @default("PENDING") // PENDING | RECONCILED
-  bankReconciledAt        DateTime?
-  bankReconciledBy        String?
-  disputeReason          String?
-  exceptionCode          String?
-  exceptionMessage       String?
-  reversalReason         String?
-  postedAt               DateTime?
-  reversedAt             DateTime?
-  reversedBy             String?
-  createdBy              String?
-  createdAt              DateTime                            @default(now())
-  updatedAt              DateTime                            @updatedAt
-  allocations            SdMarketplaceSettlementAllocation[]
-  deductions             SdMarketplaceSettlementDeduction[]
+  source                   String                              @default("MANUAL")
+  status                   String                              @default("DRAFT")
+  matchingMode             String                              @default("FULL") // FULL | PARTIAL | CONSOLIDATED
+  importFingerprint        String                              @unique
+  journalEntryId           String?                             @unique
+  reversalJournalEntryId   String?                             @unique
+  arPaymentId              String?                             @unique
+  bankStatementLineId      String?                             @unique
+  bankStatementLine        FicoTreasuryBankStatementLine?      @relation(fields: [bankStatementLineId], references: [id], onDelete: SetNull)
+  bankReconciliationStatus String                              @default("PENDING") // PENDING | RECONCILED
+  bankReconciledAt         DateTime?
+  bankReconciledBy         String?
+  disputeReason            String?
+  exceptionCode            String?
+  exceptionMessage         String?
+  reversalReason           String?
+  postedAt                 DateTime?
+  reversedAt               DateTime?
+  reversedBy               String?
+  createdBy                String?
+  createdAt                DateTime                            @default(now())
+  updatedAt                DateTime                            @updatedAt
+  allocations              SdMarketplaceSettlementAllocation[]
+  deductions               SdMarketplaceSettlementDeduction[]
 
   @@unique([companyId, salesSourceId, referenceNumber])
   @@index([companyId, status, settlementDate])

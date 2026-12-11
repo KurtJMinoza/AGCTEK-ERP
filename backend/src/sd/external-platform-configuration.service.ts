@@ -18,15 +18,21 @@ import {
     BulkExternalPlatformShopPriceDto,
     CreateExternalPlatformShopDto,
     CreateExternalPlatformShopPriceDto,
+    ApplyExternalPlatformPricingTemplateDto,
     ExternalPlatformFeePreviewDto,
+    ListExternalPlatformPricingTemplatesQueryDto,
     ListExternalPlatformFeeRulesQueryDto,
     ListExternalPlatformShopPricesQueryDto,
+    PreviewExternalPlatformPricingTemplateDto,
+    SaveExternalPlatformPricingTemplateDto,
     UpdateExternalPlatformShopPriceDto,
     UpdateExternalPlatformShopDto,
+    UpdateExternalPlatformPricingTemplateStatusDto,
 } from './dto/external-platform-configuration.dto'
 import {
     EXTERNAL_PLATFORM_FEE_METHODS,
 } from './external-platform-configuration.constants'
+import { ExternalPlatformPricingService } from './external-platform-pricing.service'
 
 const Decimal = Prisma.Decimal
 type Db = PrismaService | Prisma.TransactionClient
@@ -56,18 +62,24 @@ type FeeRuleCalculation = Pick<
     | 'companyId'
     | 'shopId'
     | 'productId'
+    | 'productIds'
     | 'productCategory'
     | 'applicationScope'
     | 'calculationBasis'
     | 'calculationMethod'
     | 'rate'
     | 'fixedAmount'
+    | 'templateId'
+    | 'templateVersion'
 >
 
 export type ResolvedExternalPlatformFees = {
     total: Prisma.Decimal
     breakdown: Array<{
         sourceRuleId: string | null
+        sourceTemplateId: string | null
+        sourceTemplateVersion: number | null
+        sourceTemplateName: string | null
         lineNumber: number | null
         lineNumbers?: number[]
         productId: string | null
@@ -137,6 +149,357 @@ export class ExternalPlatformConfigurationService {
             },
             orderBy: [{ salesSource: { sortOrder: 'asc' } }, { name: 'asc' }],
         })
+    }
+
+    async listPricingTemplates(query: ListExternalPlatformPricingTemplatesQueryDto, companyIds?: string[] | null) {
+        const rows = await this.prisma.sdExternalPlatformPricingTemplate.findMany({
+            where: {
+                ...(query.companyId ? { companyId: query.companyId } : {}),
+                ...(companyIds ? { companyId: { in: companyIds } } : {}),
+                ...(query.salesSourceId ? { salesSourceId: query.salesSourceId } : {}),
+                ...(query.shopId ? { shopId: query.shopId } : {}),
+                ...(query.status ? { status: query.status } : {}),
+            },
+            include: {
+                company: { select: { id: true, code: true, name: true } },
+                salesSource: { select: { id: true, code: true, name: true } },
+                shop: { select: { id: true, code: true, name: true } },
+                feeRules: { include: this.feeInclude, orderBy: [{ code: 'asc' }, { id: 'asc' }] },
+                versions: { select: { version: true, effectiveFrom: true, effectiveTo: true, createdAt: true, createdBy: true }, orderBy: { version: 'desc' }, take: 10 },
+                auditLogs: { orderBy: { createdAt: 'desc' }, take: 20 },
+                _count: { select: { assignments: true } },
+            },
+            orderBy: [{ updatedAt: 'desc' }, { name: 'asc' }],
+        })
+        return rows.map((row) => ({
+            ...row,
+            feeRules: row.feeRules
+                .filter((fee) => fee.templateVersion === row.currentVersion)
+                .map((fee) => this.serializeFeeRule(fee)),
+            assignmentCount: row._count.assignments,
+        }))
+    }
+
+    async pricingTemplateCompanyId(id: string) {
+        const row = await this.prisma.sdExternalPlatformPricingTemplate.findUnique({ where: { id }, select: { companyId: true } })
+        if (!row) throw new NotFoundException('Pricing template not found.')
+        return row.companyId
+    }
+
+    async savePricingTemplate(
+        templateId: string | undefined,
+        dto: SaveExternalPlatformPricingTemplateDto,
+        performedBy?: string,
+    ) {
+        await this.assertSource(dto.salesSourceId)
+        this.assertPricingValue(dto.pricingMethod, dto.pricingValue)
+        const from = dateOnly(dto.effectiveFrom)
+        const to = dto.effectiveTo ? dateOnly(dto.effectiveTo) : null
+        this.assertDateRange(from, to, 'Pricing template')
+        const [company, shop, existing] = await Promise.all([
+            this.prisma.company.findUnique({ where: { id: dto.companyId }, select: { id: true } }),
+            dto.shopId ? this.prisma.sdExternalPlatformShop.findFirst({
+                where: { id: dto.shopId, salesSourceId: dto.salesSourceId, companyId: dto.companyId },
+                select: { id: true, companyId: true },
+            }) : Promise.resolve(null),
+            templateId ? this.prisma.sdExternalPlatformPricingTemplate.findUnique({ where: { id: templateId }, include: { feeRules: true } }) : Promise.resolve(null),
+        ])
+        if (!company) throw new NotFoundException('Company not found.')
+        if (dto.shopId && !shop) throw new BadRequestException('Connected shop must belong to the selected marketplace and company.')
+        if (templateId && !existing) throw new NotFoundException('Pricing template not found.')
+        if (existing && (existing.companyId !== dto.companyId || existing.salesSourceId !== dto.salesSourceId || existing.shopId !== (dto.shopId ?? null))) {
+            throw new BadRequestException('Template company, marketplace, and shop scope cannot be changed after creation.')
+        }
+        const normalized = dto.feeRules.map((fee) => {
+            const name = fee.name.trim()
+            const code = (fee.code?.trim() || name.normalize('NFKD').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '')).toUpperCase().slice(0, 40)
+            if (!name || !code) throw new BadRequestException('Each template fee needs a name and a stable fee code.')
+            this.assertFeeInput(fee)
+            const feeFrom = dateOnly(fee.validFrom || dto.effectiveFrom)
+            const feeTo = fee.validTo ? dateOnly(fee.validTo) : to
+            this.assertDateRange(feeFrom, feeTo, `Fee ${code}`)
+            const productIds = [...new Set(fee.productIds ?? [])]
+            if (productIds.length !== (fee.productIds ?? []).length) throw new BadRequestException(`Fee ${code} contains duplicate products.`)
+            return { ...fee, productIds, name, code, classification: fee.classification ?? 'OTHER', feeFrom, feeTo }
+        })
+        const selectedProductIds = [...new Set(normalized.flatMap((fee) => fee.productIds))]
+        if (selectedProductIds.length) {
+            const products = await this.prisma.sdProduct.findMany({ where: { id: { in: selectedProductIds } }, select: { id: true } })
+            if (products.length !== selectedProductIds.length) throw new BadRequestException('One or more selected fee products are unavailable.')
+        }
+        const codes = normalized.map((fee) => fee.code)
+        if (new Set(codes).size !== codes.length) throw new BadRequestException('Fee codes must be unique inside a pricing template.')
+        const version = (existing?.currentVersion ?? 0) + 1
+        const template = await this.prisma.$transaction(async (db) => {
+            for (const fee of normalized) {
+                await this.assertFeeAccountAssignments(db, dto.companyId, {
+                    classification: fee.classification,
+                    taxTreatment: fee.taxTreatment,
+                    glAccountId: fee.glAccountId,
+                    offsetDeterminationKey: fee.offsetDeterminationKey ?? 'PAYMENT_CLEARING',
+                    offsetAccountId: fee.offsetAccountId,
+                    taxCodeId: fee.taxCodeId ?? null,
+                })
+            }
+            const saved = existing
+                ? await db.sdExternalPlatformPricingTemplate.update({
+                      where: { id: existing.id },
+                      data: {
+                          name: dto.name.trim(), description: dto.description?.trim() || null,
+                          pricingMethod: dto.pricingMethod, pricingValue: new Decimal(dto.pricingValue),
+                          effectiveFrom: from, effectiveTo: to, currentVersion: version,
+                          updatedBy: performedBy ?? null,
+                      },
+                  })
+                : await db.sdExternalPlatformPricingTemplate.create({
+                      data: {
+                          id: randomUUID(), companyId: dto.companyId, salesSourceId: dto.salesSourceId,
+                          shopId: dto.shopId ?? null, name: dto.name.trim(), description: dto.description?.trim() || null,
+                          pricingMethod: dto.pricingMethod, pricingValue: new Decimal(dto.pricingValue),
+                          effectiveFrom: from, effectiveTo: to, status: 'DRAFT', currentVersion: version,
+                          createdBy: performedBy ?? null, updatedBy: performedBy ?? null,
+                      },
+                  })
+            const snapshot = {
+                name: dto.name.trim(), description: dto.description?.trim() || null,
+                companyId: dto.companyId, salesSourceId: dto.salesSourceId, shopId: dto.shopId ?? null,
+                pricingMethod: dto.pricingMethod, pricingValue: String(dto.pricingValue),
+                effectiveFrom: from.toISOString().slice(0, 10), effectiveTo: to?.toISOString().slice(0, 10) ?? null,
+                feeRules: normalized.map(({ feeFrom, feeTo, ...fee }) => ({ ...fee, validFrom: feeFrom.toISOString().slice(0, 10), validTo: feeTo?.toISOString().slice(0, 10) ?? null })),
+            }
+            await db.sdExternalPlatformPricingTemplateVersion.create({
+                data: { id: randomUUID(), templateId: saved.id, version, snapshot: snapshot as Prisma.InputJsonValue, effectiveFrom: from, effectiveTo: to, createdBy: performedBy ?? null },
+            })
+            await db.sdExternalPlatformPricingTemplateAudit.create({ data: {
+                id: randomUUID(), templateId: saved.id, action: existing ? 'VERSION_CREATE' : 'CREATE',
+                previousValues: existing ? ({ version: existing.currentVersion, status: existing.status, pricingMethod: existing.pricingMethod, pricingValue: String(existing.pricingValue), effectiveFrom: dateText(existing.effectiveFrom), effectiveTo: existing.effectiveTo ? dateText(existing.effectiveTo) : null } as Prisma.InputJsonValue) : undefined,
+                newValues: snapshot as Prisma.InputJsonValue, performedBy: performedBy ?? null,
+            } })
+            for (const fee of normalized) {
+                const assignment = await this.assertFeeAccountAssignments(db, dto.companyId, {
+                    classification: fee.classification,
+                    taxTreatment: fee.taxTreatment,
+                    glAccountId: fee.glAccountId,
+                    offsetDeterminationKey: fee.offsetDeterminationKey ?? 'PAYMENT_CLEARING',
+                    offsetAccountId: fee.offsetAccountId,
+                    taxCodeId: fee.taxCodeId ?? null,
+                })
+                const row = await db.sdExternalPlatformFeeRule.create({
+                    data: {
+                        id: randomUUID(), salesSourceId: dto.salesSourceId, companyId: dto.companyId,
+                        shopId: dto.shopId ?? null, templateId: saved.id, templateVersion: version,
+                        code: fee.code, name: fee.name, classification: fee.classification,
+                        calculationMethod: fee.calculationMethod,
+                        calculationBasis: fee.calculationBasis ?? 'DISCOUNTED_AMOUNT',
+                        applicationScope: fee.applicationScope ?? 'PER_ITEM',
+                        rate: new Decimal(fee.rate ?? 0), fixedAmount: new Decimal(fee.fixedAmount ?? 0),
+                        minimumAmount: fee.minimumAmount === undefined ? null : new Decimal(fee.minimumAmount),
+                        maximumAmount: fee.maximumAmount === undefined ? null : new Decimal(fee.maximumAmount),
+                        productId: null, productIds: fee.productIds, productCategory: fee.productCategory?.trim() || null,
+                        taxTreatment: fee.taxTreatment ?? 'NONE', taxRate: new Decimal(fee.taxRate ?? 0),
+                        glAccountId: fee.glAccountId, glAccountCode: assignment.glAccountCode,
+                        offsetDeterminationKey: fee.offsetDeterminationKey ?? 'PAYMENT_CLEARING',
+                        offsetAccountId: fee.offsetAccountId,
+                        taxCodeId: fee.taxCodeId ?? null, taxCalculationMethod: fee.taxCalculationMethod ?? 'TAX_EXCLUSIVE',
+                        recognitionPolicy: fee.recognitionPolicy ?? 'AT_SETTLEMENT', recognitionMode: fee.recognitionMode ?? 'ESTIMATED',
+                        settlementDeductible: fee.settlementDeductible ?? true, configurationVersion: version,
+                        validFrom: fee.feeFrom, validTo: fee.feeTo, isActive: true,
+                        createdBy: performedBy ?? null, updatedBy: performedBy ?? null,
+                    },
+                    include: this.feeInclude,
+                })
+                await this.auditFee(db, {
+                    feeRuleId: row.id, salesSourceId: row.salesSourceId, shopId: row.shopId,
+                    action: 'TEMPLATE_VERSION_CREATE', newValues: this.feeAuditValues(row), performedBy,
+                })
+            }
+            return saved
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+        return this.prisma.sdExternalPlatformPricingTemplate.findUnique({
+            where: { id: template.id },
+            include: { feeRules: { where: { templateVersion: version }, include: this.feeInclude }, versions: { orderBy: { version: 'desc' }, take: 10 } },
+        })
+    }
+
+    async duplicatePricingTemplate(id: string, performedBy?: string) {
+        const source = await this.prisma.sdExternalPlatformPricingTemplate.findUnique({
+            where: { id }, include: { feeRules: { where: { templateVersion: { not: null } }, include: this.feeInclude } },
+        })
+        if (!source) throw new NotFoundException('Pricing template not found.')
+        const currentRules = source.feeRules.filter((fee) => fee.templateVersion === source.currentVersion)
+        const dto: SaveExternalPlatformPricingTemplateDto = {
+            name: `${source.name} Copy`, description: source.description ?? undefined,
+            companyId: source.companyId, salesSourceId: source.salesSourceId, shopId: source.shopId ?? undefined,
+            pricingMethod: source.pricingMethod as SaveExternalPlatformPricingTemplateDto['pricingMethod'],
+            pricingValue: Number(source.pricingValue), effectiveFrom: dateText(source.effectiveFrom),
+            effectiveTo: source.effectiveTo ? dateText(source.effectiveTo) : undefined,
+            feeRules: currentRules.map((fee) => ({
+                code: fee.code, name: fee.name, classification: fee.classification as never,
+                calculationMethod: fee.calculationMethod as never, calculationBasis: fee.calculationBasis as never,
+                applicationScope: fee.applicationScope as never, rate: Number(fee.rate), fixedAmount: Number(fee.fixedAmount),
+                minimumAmount: fee.minimumAmount ? Number(fee.minimumAmount) : undefined,
+                maximumAmount: fee.maximumAmount ? Number(fee.maximumAmount) : undefined,
+                companyId: source.companyId, productCategory: fee.productCategory ?? undefined, productIds: fee.productIds ?? [],
+                taxTreatment: fee.taxTreatment as never, taxRate: Number(fee.taxRate),
+                glAccountId: fee.glAccountId ?? '', offsetAccountId: fee.offsetAccountId ?? '',
+                offsetDeterminationKey: fee.offsetDeterminationKey as never, taxCodeId: fee.taxCodeId ?? undefined,
+                taxCalculationMethod: fee.taxCalculationMethod as never,
+                recognitionPolicy: fee.recognitionPolicy as never, recognitionMode: fee.recognitionMode as never,
+                settlementDeductible: fee.settlementDeductible,
+                validFrom: dateText(fee.validFrom), validTo: fee.validTo ? dateText(fee.validTo) : undefined,
+                isActive: fee.isActive,
+            })),
+        }
+        return this.savePricingTemplate(undefined, dto, performedBy)
+    }
+
+    async updatePricingTemplateStatus(id: string, dto: UpdateExternalPlatformPricingTemplateStatusDto, performedBy?: string) {
+        const existing = await this.prisma.sdExternalPlatformPricingTemplate.findUnique({ where: { id } })
+        if (!existing) throw new NotFoundException('Pricing template not found.')
+        if (existing.status === 'ARCHIVED' && dto.status !== 'ARCHIVED') throw new BadRequestException('Archived pricing templates cannot be reactivated; duplicate the template to use it again.')
+        if (dto.status === 'ACTIVE') {
+            const currentVersion = await this.prisma.sdExternalPlatformPricingTemplateVersion.findFirst({ where: { templateId: id, version: existing.currentVersion } })
+            if (!currentVersion) throw new BadRequestException('Save a valid template version before activating it.')
+        }
+        return this.prisma.$transaction(async (db) => {
+            const updated = await db.sdExternalPlatformPricingTemplate.update({ where: { id }, data: { status: dto.status, updatedBy: performedBy ?? null } })
+            await db.sdExternalPlatformPricingTemplateAudit.create({ data: {
+                id: randomUUID(), templateId: id, action: `STATUS_${dto.status}`,
+                previousValues: { status: existing.status, version: existing.currentVersion } as Prisma.InputJsonValue,
+                newValues: { status: updated.status, version: updated.currentVersion } as Prisma.InputJsonValue,
+                performedBy: performedBy ?? null,
+            } })
+            return updated
+        })
+    }
+
+    async listPricingTemplateVersions(id: string) {
+        const template = await this.prisma.sdExternalPlatformPricingTemplate.findUnique({ where: { id }, select: { id: true } })
+        if (!template) throw new NotFoundException('Pricing template not found.')
+        return this.prisma.sdExternalPlatformPricingTemplateVersion.findMany({ where: { templateId: id }, orderBy: { version: 'desc' } })
+    }
+
+    async previewPricingTemplateApplication(dto: PreviewExternalPlatformPricingTemplateDto) {
+        const template = dto.templateId
+            ? await this.prisma.sdExternalPlatformPricingTemplate.findUnique({ where: { id: dto.templateId } })
+            : null
+        if (!template) throw new NotFoundException('Save a template draft before previewing its product impact.')
+        if (template.companyId !== dto.companyId || (dto.shopId && template.shopId && template.shopId !== dto.shopId)) throw new BadRequestException('Template scope does not match the selected company or shop.')
+        const products = await this.resolveTemplateProducts(dto)
+        const manualPriceByProduct = new Map((dto.productPriceOverrides ?? []).map((row) => [row.productId, new Decimal(row.price)]))
+        if (template.pricingMethod === 'MANUAL' && products.some((product) => !manualPriceByProduct.has(product.id))) {
+            throw new BadRequestException('Manual pricing templates require a product-specific selling price for every selected product.')
+        }
+        const preview = []
+        const pricing = new ExternalPlatformPricingService(this.prisma)
+        for (const product of products) {
+            const variant = product.variants.find((row) => row.isDefault) ?? product.variants[0]
+            const originalSrp = new Decimal(variant?.price ?? product.price)
+            const currentPrice = (await pricing.resolveForLines(template.salesSourceId, dto.shopId ?? template.shopId ?? undefined, dto.companyId, dto.effectiveFrom, [{ productId: product.id, originalSrp }])).get(ExternalPlatformPricingService.lineKey(product.id))
+            const hasProductPriceOverride = currentPrice?.source === 'SHOP_PRICE' || currentPrice?.source === 'COMPANY_PRICE'
+            const platformPrice = manualPriceByProduct.get(product.id) ?? (hasProductPriceOverride && currentPrice
+                ? currentPrice.price
+                : ExternalPlatformPricingService.calculatePrice(originalSrp, template.pricingMethod, template.pricingValue))
+            const fees = await this.resolveFees(template.salesSourceId, dto.shopId ?? template.shopId ?? undefined, dto.effectiveFrom, [{
+                lineNumber: 1, productId: product.id, productCategory: product.category,
+                quantity: new Decimal(1), unitPrice: platformPrice, lineSubtotal: platformPrice, grossAmount: platformPrice,
+            }], dto.companyId, template.id)
+            const cost = variant?.cost ? new Decimal(variant.cost) : null
+            preview.push({
+                productId: product.id, sku: product.sku, productName: product.name, category: product.category,
+                originalSrp, platformPrice, priceSource: hasProductPriceOverride ? currentPrice?.source : 'PRICING_TEMPLATE',
+                feeBreakdown: fees.breakdown.map((fee) => ({ code: fee.code, name: fee.name, amount: fee.estimatedAmount })),
+                totalDeductions: fees.total, expectedPayout: platformPrice.minus(fees.total),
+                estimatedProfitAfterFees: cost ? platformPrice.minus(cost).minus(fees.total) : null,
+                costAvailable: Boolean(cost),
+            })
+        }
+        return { templateId: template.id, version: template.currentVersion, products: preview }
+    }
+
+    async applyPricingTemplate(id: string, dto: ApplyExternalPlatformPricingTemplateDto, performedBy?: string) {
+        const template = await this.prisma.sdExternalPlatformPricingTemplate.findUnique({ where: { id } })
+        if (!template) throw new NotFoundException('Pricing template not found.')
+        if (template.status !== 'ACTIVE') throw new BadRequestException('Only active templates can be assigned to products.')
+        if (template.companyId !== dto.companyId || (dto.shopId && template.shopId && template.shopId !== dto.shopId)) throw new BadRequestException('Template scope does not match the selected company or shop.')
+        const effectiveFrom = dateOnly(dto.effectiveFrom)
+        if (effectiveFrom < template.effectiveFrom || (template.effectiveTo && effectiveFrom > template.effectiveTo)) throw new BadRequestException('Assignment effective date must be inside the template effective period.')
+        const products = await this.resolveTemplateProducts(dto)
+        if (!products.length) throw new BadRequestException('No eligible products match this template assignment.')
+        const manualPriceByProduct = new Map((dto.productPriceOverrides ?? []).map((row) => [row.productId, row.price]))
+        if (template.pricingMethod === 'MANUAL' && products.some((product) => !manualPriceByProduct.has(product.id))) {
+            throw new BadRequestException('Manual pricing templates require a product-specific selling price for every selected product.')
+        }
+        if ([...manualPriceByProduct.keys()].some((productId) => !products.some((product) => product.id === productId))) {
+            throw new BadRequestException('A manual price override references a product outside the selected assignment scope.')
+        }
+        const assignments = await this.prisma.$transaction(async (db) => {
+            const applied = []
+            for (const product of products) {
+                const overlapping = await db.sdExternalPlatformPricingTemplateAssignment.findMany({
+                    where: {
+                        companyId: dto.companyId, salesSourceId: template.salesSourceId,
+                        shopId: dto.shopId ?? template.shopId ?? null, productId: product.id,
+                        status: 'ACTIVE', validFrom: { lte: template.effectiveTo ?? new Date('9999-12-31T00:00:00.000Z') },
+                        OR: [{ validTo: null }, { validTo: { gte: effectiveFrom } }],
+                    },
+                    orderBy: [{ validFrom: 'desc' }, { updatedAt: 'desc' }],
+                })
+                const prior = overlapping.find((row) => row.validFrom.getTime() === effectiveFrom.getTime() && row.templateId === template.id && row.templateVersion === template.currentVersion)
+                if (prior && overlapping.length === 1 && prior.templateId === template.id && prior.templateVersion === template.currentVersion && prior.validFrom.getTime() === effectiveFrom.getTime()) {
+                    applied.push(prior)
+                    continue
+                }
+                for (const priorRow of overlapping) {
+                    const previous = { templateId: priorRow.templateId, templateVersion: priorRow.templateVersion, validFrom: dateText(priorRow.validFrom), validTo: priorRow.validTo ? dateText(priorRow.validTo) : null, status: priorRow.status }
+                    const updated = priorRow.validFrom < effectiveFrom
+                        ? await db.sdExternalPlatformPricingTemplateAssignment.update({ where: { id: priorRow.id }, data: { validTo: new Date(effectiveFrom.getTime() - 86400000), updatedBy: performedBy ?? null } })
+                        : await db.sdExternalPlatformPricingTemplateAssignment.update({ where: { id: priorRow.id }, data: { status: 'INACTIVE', updatedBy: performedBy ?? null } })
+                    await db.sdExternalPlatformPricingTemplateAssignmentAudit.create({ data: { id: randomUUID(), assignmentId: updated.id, action: 'SUPERSEDE', previousValues: previous as Prisma.InputJsonValue, newValues: { status: updated.status, validTo: updated.validTo ? dateText(updated.validTo) : null } as Prisma.InputJsonValue, performedBy: performedBy ?? null } })
+                }
+                const assignment = await db.sdExternalPlatformPricingTemplateAssignment.create({
+                    data: {
+                        id: randomUUID(), templateId: template.id, companyId: template.companyId,
+                        salesSourceId: template.salesSourceId, shopId: dto.shopId ?? template.shopId,
+                        productId: product.id, templateVersion: template.currentVersion,
+                        pricingMethod: manualPriceByProduct.has(product.id) ? 'MANUAL' : template.pricingMethod,
+                        pricingValue: manualPriceByProduct.has(product.id) ? new Decimal(manualPriceByProduct.get(product.id)!) : template.pricingValue,
+                        status: 'ACTIVE', validFrom: effectiveFrom, validTo: template.effectiveTo,
+                        createdBy: performedBy ?? null, updatedBy: performedBy ?? null,
+                    },
+                })
+                await db.sdExternalPlatformPricingTemplateAssignmentAudit.create({ data: {
+                    id: randomUUID(), assignmentId: assignment.id, action: 'ASSIGN',
+                    newValues: { templateId: template.id, templateVersion: template.currentVersion, companyId: template.companyId, salesSourceId: template.salesSourceId, shopId: assignment.shopId, productId: product.id, validFrom: effectiveFrom, validTo: assignment.validTo } as Prisma.InputJsonValue,
+                    performedBy: performedBy ?? null,
+                } })
+                applied.push(assignment)
+            }
+            return applied
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+        return { assignedCount: assignments.length, assignmentIds: assignments.map((row) => row.id), templateId: template.id, templateVersion: template.currentVersion }
+    }
+
+    private async resolveTemplateProducts(dto: ApplyExternalPlatformPricingTemplateDto) {
+        if (!dto.allEligible && !dto.productIds?.length && !dto.categories?.length) throw new BadRequestException('Select products, one or more categories, or all eligible products.')
+        const requestedIds = [...new Set(dto.productIds ?? [])]
+        const where = {
+            isActive: true,
+            status: 'ACTIVE',
+            ...(dto.allEligible ? {} : requestedIds.length ? { id: { in: requestedIds } } : { category: { in: [...new Set(dto.categories ?? [])] } }),
+        }
+        const products = await this.prisma.sdProduct.findMany({
+            where,
+            select: {
+                id: true, sku: true, name: true, category: true, price: true,
+                variants: { where: { isActive: true }, select: { id: true, price: true, cost: true, isDefault: true } },
+            },
+            orderBy: [{ category: 'asc' }, { name: 'asc' }],
+            take: 5000,
+        })
+        if (requestedIds.length && products.length !== requestedIds.length) throw new BadRequestException('One or more selected products are inactive or no longer available.')
+        if (dto.allEligible && products.length === 5000) throw new BadRequestException('The all-products assignment exceeds the 5,000 product safety limit. Apply by category or smaller selected batches.')
+        return products
     }
 
     async createShop(
@@ -528,6 +891,7 @@ export class ExternalPlatformConfigurationService {
         const rows = await this.prisma.sdExternalPlatformFeeRule.findMany({
             where: {
                 salesSourceId: query.salesSourceId,
+                templateId: null,
                 ...(query.companyId !== undefined
                     ? { companyId: query.companyId || null }
                     : {}),
@@ -687,6 +1051,7 @@ export class ExternalPlatformConfigurationService {
         const rules = await this.prisma.sdExternalPlatformFeeRule.findMany({
             where: {
                 salesSourceId: tx.salesSourceId,
+                templateId: null,
                 isActive: true,
                 validFrom: { lte: dateOnly(tx.transactionDate.toISOString().slice(0, 10)) },
                 OR: [{ companyId: tx.companyId }, { companyId: null }],
@@ -853,6 +1218,7 @@ export class ExternalPlatformConfigurationService {
                         )
                     const where = {
                         salesSourceId: dto.salesSourceId,
+                        templateId: null,
                         companyId,
                         shopId: dto.shopId ?? null,
                         productId: item.productId ?? null,
@@ -894,11 +1260,11 @@ export class ExternalPlatformConfigurationService {
                         companyId,
                         {
                             classification: item.classification ?? 'OTHER',
+                            taxTreatment: item.taxTreatment ?? existing?.taxTreatment,
                             glAccountId: item.glAccountId,
-                            offsetDeterminationKey: 'PAYMENT_CLEARING',
+                            offsetDeterminationKey: item.offsetDeterminationKey ?? existing?.offsetDeterminationKey ?? 'PAYMENT_CLEARING',
                             offsetAccountId: item.offsetAccountId,
-                            taxCodeId: existing?.taxCodeId ?? null,
-                            taxTreatment: existing?.taxTreatment,
+                            taxCodeId: item.taxCodeId ?? existing?.taxCodeId ?? null,
                         },
                     )
                     const data = {
@@ -923,19 +1289,19 @@ export class ExternalPlatformConfigurationService {
                                 : new Decimal(item.maximumAmount),
                         productId: item.productId || null,
                         productCategory: item.productCategory?.trim() || null,
-                        taxTreatment: existing?.taxTreatment ?? 'NONE',
-                        taxRate: existing?.taxRate ?? new Decimal(0),
+                        taxTreatment: item.taxTreatment ?? existing?.taxTreatment ?? 'NONE',
+                        taxRate: new Decimal(item.taxRate ?? existing?.taxRate ?? 0),
                         glAccountId: item.glAccountId,
                         glAccountCode: accountAssignments.glAccountCode,
-                        offsetDeterminationKey: 'PAYMENT_CLEARING',
+                        offsetDeterminationKey: item.offsetDeterminationKey ?? existing?.offsetDeterminationKey ?? 'PAYMENT_CLEARING',
                         offsetAccountId: item.offsetAccountId,
-                        taxCodeId: existing?.taxCodeId ?? null,
-                        taxCalculationMethod: existing?.taxCalculationMethod ?? 'TAX_EXCLUSIVE',
-                        recognitionPolicy: existing?.recognitionPolicy ?? 'AT_SETTLEMENT',
+                        taxCodeId: item.taxCodeId ?? existing?.taxCodeId ?? null,
+                        taxCalculationMethod: item.taxCalculationMethod ?? existing?.taxCalculationMethod ?? 'TAX_EXCLUSIVE',
+                        recognitionPolicy: item.recognitionPolicy ?? existing?.recognitionPolicy ?? 'AT_SETTLEMENT',
                         // New calculated deductions remain estimates. Existing
                         // policy snapshots remain available for historical rules.
-                        recognitionMode: 'ESTIMATED',
-                        settlementDeductible: existing?.settlementDeductible ?? true,
+                        recognitionMode: item.recognitionMode ?? existing?.recognitionMode ?? 'ESTIMATED',
+                        settlementDeductible: item.settlementDeductible ?? existing?.settlementDeductible ?? true,
                         configurationVersion: existing
                             ? existing.configurationVersion + 1
                             : 1,
@@ -1030,6 +1396,7 @@ export class ExternalPlatformConfigurationService {
             dto.transactionDate,
             lines,
             companyId,
+            dto.templateId,
         )
         const grossSales = lines.reduce((sum, line) => sum.plus(line.grossAmount), new Decimal(0))
         return {
@@ -1046,17 +1413,72 @@ export class ExternalPlatformConfigurationService {
         transactionDate: string,
         lines: FeeLine[],
         companyId?: string,
+        previewTemplateId?: string,
     ): Promise<ResolvedExternalPlatformFees> {
         if (!salesSourceId || !lines.length)
             return { total: new Decimal(0), breakdown: [] }
         const date = dateOnly(transactionDate)
+        const productIds = [...new Set(lines.map((line) => line.productId).filter(Boolean))]
+        const assignments = !previewTemplateId && companyId
+            ? await this.prisma.sdExternalPlatformPricingTemplateAssignment.findMany({
+                  where: {
+                      companyId,
+                      salesSourceId,
+                      ...(shopId ? { OR: [{ shopId }, { shopId: null }] } : { shopId: null }),
+                      productId: { in: productIds },
+                      status: 'ACTIVE',
+                      validFrom: { lte: date },
+                      AND: [
+                          { OR: [{ validTo: null }, { validTo: { gte: date } }] },
+                           {
+                               template: {
+                                   is: {
+                                       status: 'ACTIVE',
+                                   },
+                               },
+                           },
+                      ],
+                  },
+                   select: { productId: true, templateId: true, templateVersion: true, shopId: true, validFrom: true, updatedAt: true },
+                  orderBy: [{ validFrom: 'desc' }, { updatedAt: 'desc' }],
+              })
+            : []
+        const assignmentByProduct = new Map<string, { templateId: string; templateVersion: number }>()
+        assignments.sort((a, b) =>
+            Number(b.shopId === shopId) - Number(a.shopId === shopId) ||
+            b.validFrom.getTime() - a.validFrom.getTime() ||
+            b.updatedAt.getTime() - a.updatedAt.getTime(),
+        )
+        for (const assignment of assignments) {
+            if (!assignmentByProduct.has(assignment.productId)) {
+                assignmentByProduct.set(assignment.productId, {
+                    templateId: assignment.templateId,
+                    templateVersion: assignment.templateVersion,
+                })
+            }
+        }
+        const activeTemplateId = previewTemplateId ?? null
+        let activeTemplateVersion: number | null = null
+        if (previewTemplateId) {
+            const template = await this.prisma.sdExternalPlatformPricingTemplate.findFirst({
+                where: { id: previewTemplateId, salesSourceId, ...(companyId ? { companyId } : {}), ...(shopId ? { OR: [{ shopId }, { shopId: null }] } : {}) },
+                select: { id: true, currentVersion: true },
+            })
+            if (!template) throw new BadRequestException('Pricing template does not match the selected company, marketplace, or shop.')
+            activeTemplateVersion = template.currentVersion
+        }
+        const templateIds = previewTemplateId ? [previewTemplateId] : [...new Set(assignments.map((row) => row.templateId))]
         const configuredRules = await this.prisma.sdExternalPlatformFeeRule.findMany({
             where: {
                 salesSourceId,
-                ...(companyId ? { OR: [{ companyId }, { companyId: null }] } : {}),
                 isActive: true,
                 validFrom: { lte: date },
                 AND: [
+                    ...(companyId ? [{ OR: [{ companyId }, { companyId: null }] }] : []),
+                    { OR: [
+                        { templateId: null },
+                        ...(templateIds.length ? [{ templateId: { in: templateIds } }] : []),
+                    ] },
                     shopId
                         ? { OR: [{ shopId }, { shopId: null }] }
                         : { shopId: null },
@@ -1088,6 +1510,7 @@ export class ExternalPlatformConfigurationService {
                         },
                     },
                 },
+                template: { select: { name: true } },
             },
             orderBy: [{ validFrom: 'desc' }, { code: 'asc' }, { id: 'asc' }],
         })
@@ -1099,15 +1522,22 @@ export class ExternalPlatformConfigurationService {
         const winners = new Map<string, (typeof rules)[number]>()
         for (const line of lines) {
             for (const rule of rules) {
+                if (rule.templateId) {
+                    const assignment = previewTemplateId
+                        ? { templateId: activeTemplateId!, templateVersion: activeTemplateVersion! }
+                        : assignmentByProduct.get(line.productId)
+                    if (!assignment || assignment.templateId !== rule.templateId || assignment.templateVersion !== rule.templateVersion) continue
+                }
                 if (rule.productId && rule.productId !== line.productId)
+                    continue
+                if (rule.productIds.length && !rule.productIds.includes(line.productId))
                     continue
                 if (
                     rule.productCategory &&
                     rule.productCategory !== line.productCategory
                 )
                     continue
-                const feeTypeKey = rule.classification === 'OTHER' ? rule.code : rule.classification
-                const winnerKey = `${feeTypeKey}|${line.lineNumber}`
+                const winnerKey = `${rule.code}|${line.lineNumber}`
                 const current = winners.get(winnerKey)
                 if (
                     !current ||
@@ -1130,8 +1560,7 @@ export class ExternalPlatformConfigurationService {
             rule.calculationMethod === 'FIXED_AMOUNT' && rule.applicationScope !== 'PER_ITEM',
         )
         for (const rule of fixedOrderRules) {
-            const feeTypeKey = rule.classification === 'OTHER' ? rule.code : rule.classification
-            const key = `${feeTypeKey}`
+            const key = `${rule.code}`
             const applicable = lines.filter((line) => selectedLineNumbersByRule.get(rule.id)?.includes(line.lineNumber))
             const gross = applicable.reduce((sum, line) => sum.plus(line.grossAmount), new Decimal(0))
             const group = fixedOrderFeeGroups.get(key) ?? []
@@ -1154,6 +1583,7 @@ export class ExternalPlatformConfigurationService {
             const applicableLines = lines.filter(
                 (line) => selectedLineNumbersByRule.get(rule.id)?.includes(line.lineNumber) &&
                     (!rule.productId || rule.productId === line.productId) &&
+                    (!rule.productIds.length || rule.productIds.includes(line.productId)) &&
                     (!rule.productCategory ||
                         rule.productCategory === line.productCategory),
             )
@@ -1221,6 +1651,9 @@ export class ExternalPlatformConfigurationService {
             previousFees = previousFees.plus(total)
             breakdown.push({
                 sourceRuleId: rule.id,
+                sourceTemplateId: rule.templateId,
+                sourceTemplateVersion: rule.templateVersion,
+                sourceTemplateName: rule.template?.name ?? null,
                 lineNumber:
                     rule.applicationScope === 'PER_ITEM' &&
                     applicableLines.length === 1
@@ -1336,7 +1769,8 @@ export class ExternalPlatformConfigurationService {
         return (
             (rule.companyId ? 1 : 0) +
             (shopId && rule.shopId === shopId ? 4 : 0) +
-            (rule.productId === line.productId ? 8 : 0) +
+            (rule.templateId ? 12 : 0) +
+            (rule.productId === line.productId || rule.productIds.includes(line.productId) ? 20 : 0) +
             (rule.productCategory === line.productCategory &&
             rule.productCategory
                 ? 1
@@ -1553,6 +1987,8 @@ export class ExternalPlatformConfigurationService {
             )
         if (method === 'PERCENT_MARKUP' && value > 10000)
             throw new BadRequestException('Percentage markup is too high.')
+        if (method === 'PERCENT_DISCOUNT' && value > 100)
+            throw new BadRequestException('Percentage discount cannot exceed 100%.')
     }
 
     private assertDateRange(
@@ -1767,6 +2203,7 @@ export class ExternalPlatformConfigurationService {
         | 'companyId'
         | 'shopId'
         | 'productId'
+        | 'productIds'
         | 'classification'
         | 'calculationMethod'
         | 'calculationBasis'
@@ -1794,6 +2231,7 @@ export class ExternalPlatformConfigurationService {
             companyId: row.companyId,
             shopId: row.shopId,
             productId: row.productId,
+            productIds: row.productIds,
             classification: row.classification,
             calculationMethod: row.calculationMethod,
             calculationBasis: row.calculationBasis,

@@ -159,6 +159,9 @@ type CatalogLine = Omit<
         unitPrice?: number | Prisma.Decimal
         configuredPlatformPrice?: Prisma.Decimal | null
         pricingRuleId?: string | null
+        pricingTemplateId?: string | null
+        pricingTemplateVersion?: number | null
+        pricingTemplateName?: string | null
         pricingSource?: string
         manualOverrideReason?: string | null
     }
@@ -5309,6 +5312,9 @@ export class ExtPlatformTransactionService {
                       configured: Prisma.Decimal | null
                       source: string
                       ruleId: string | null
+                      templateId: string | null
+                      templateVersion: number | null
+                      templateName: string | null
                   }
               >()
         const hasManualOverride = lines.some(
@@ -5355,6 +5361,9 @@ export class ExtPlatformTransactionService {
                 originalSrp: line.originalSrp,
                 configuredPlatformPrice: configuredPrice,
                 pricingRuleId: manual ? null : (configuredRow?.ruleId ?? null),
+                pricingTemplateId: manual ? null : (configuredRow?.templateId ?? null),
+                pricingTemplateVersion: manual ? null : (configuredRow?.templateVersion ?? null),
+                pricingTemplateName: manual ? null : (configuredRow?.templateName ?? null),
                 pricingSource: manual
                     ? 'MANUAL_OVERRIDE'
                     : (configuredRow?.source ?? 'DEFAULT_SRP'),
@@ -5414,6 +5423,9 @@ export class ExtPlatformTransactionService {
                     ? [
                           {
                               sourceRuleId: null,
+                              sourceTemplateId: null,
+                              sourceTemplateVersion: null,
+                              sourceTemplateName: null,
                               lineNumber: null,
                               productId: null,
                               code: 'MANUAL_TOTAL',
@@ -5513,6 +5525,9 @@ export class ExtPlatformTransactionService {
     ) {
         return {
             sourceRuleId: fee.sourceRuleId,
+            sourceTemplateId: fee.sourceTemplateId,
+            sourceTemplateVersion: fee.sourceTemplateVersion,
+            sourceTemplateName: fee.sourceTemplateName,
             lineNumber: fee.lineNumber,
             productId: fee.productId,
             code: fee.code,
@@ -5762,6 +5777,9 @@ export class ExtPlatformTransactionService {
                     configuredPlatformPrice:
                         line.configuredPlatformPrice ?? null,
                     pricingRuleId: line.pricingRuleId ?? null,
+                    pricingTemplateId: line.pricingTemplateId ?? null,
+                    pricingTemplateVersion: line.pricingTemplateVersion ?? null,
+                    pricingTemplateName: line.pricingTemplateName ?? null,
                     pricingSource: line.pricingSource ?? 'DEFAULT_SRP',
                     manualOverrideReason: line.manualOverrideReason ?? null,
                     discount,

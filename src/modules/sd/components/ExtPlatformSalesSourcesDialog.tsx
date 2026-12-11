@@ -341,8 +341,8 @@ export default function ExtPlatformSalesSourcesDialog({
     const [shopPrices, setShopPrices] = useState<
         Record<string, ExternalPlatformShopPrice[]>
     >({})
-    const [feeDraft, setFeeDraft] = useState<Record<string, FeeDraft>>({})
-    const [feeErrors, setFeeErrors] = useState<Record<string, FeeErrors>>({})
+    const [feeDraft, setFeeDraft] = useState<Record<string, FeeDraft[]>>({})
+    const [feeErrors, setFeeErrors] = useState<Record<string, FeeErrors[]>>({})
     const [shopPriceDraft, setShopPriceDraft] = useState<
         Record<string, ShopPriceDraft>
     >({})
@@ -355,13 +355,12 @@ export default function ExtPlatformSalesSourcesDialog({
         useState<ExternalPlatformFeeRule | null>(null)
     const [deleting, setDeleting] = useState(false)
     const [activeSourceId, setActiveSourceId] = useState('')
-    const [activeSection, setActiveSection] = useState<
-        'shop-prices' | 'fees'
-    >('shop-prices')
+    const [activeFeeIndex, setActiveFeeIndex] = useState(0)
+    const [activeSection, setActiveSection] = useState<'shop-prices' | 'fees'>('shop-prices')
     const [feeGlAccounts, setFeeGlAccounts] = useState<FicoDeterminationEligibleGlAccount[]>([])
     const [feeGlLoading, setFeeGlLoading] = useState(false)
 
-    const selectedFeeCompanyId = feeDraft[activeSourceId]?.companyId ?? ''
+    const selectedFeeCompanyId = feeDraft[activeSourceId]?.[0]?.companyId ?? ''
     useEffect(() => {
         if (!isOpen || !selectedFeeCompanyId) {
             setFeeGlAccounts([])
@@ -456,9 +455,11 @@ export default function ExtPlatformSalesSourcesDialog({
             )
             setFeeDraft(
                 Object.fromEntries(
-                    active.map((source) => [source.id, blankFee()]),
+                    active.map((source) => [source.id, [blankFee()]]),
                 ),
             )
+            setFeeErrors(Object.fromEntries(active.map((source) => [source.id, [{}]])))
+            setActiveFeeIndex(0)
             setShopPriceDraft(
                 Object.fromEntries(
                     active.map((source) => [source.id, blankShopPrice()]),
@@ -547,38 +548,54 @@ export default function ExtPlatformSalesSourcesDialog({
     }
 
     const addFee = async (source: SalesSource) => {
-        const value = feeDraft[source.id]
-        if (!value) return
-        const resolvedValue = { ...value, companyId: value.companyId }
-        const errors = validateFeeDraft(resolvedValue)
+        const values = feeDraft[source.id] ?? []
+        if (!values.length) return
+        const errors = values.map((value) => validateFeeDraft(value))
         setFeeErrors((current) => ({ ...current, [source.id]: errors }))
-        if (Object.keys(errors).length) return
+        if (errors.some((row) => Object.keys(row).length > 0)) return
         setSaving(`${source.id}:fee`)
         try {
+            const occupiedCodes = new Set(
+                (fees[source.id] ?? [])
+                    .filter((existing) => existing.productId === values[0].productId && existing.companyId === values[0].companyId)
+                    .map((existing) => existing.code.toUpperCase()),
+            )
+            const submittedCodes = new Set<string>()
             const saved = await bulkSaveExternalPlatformFeeRules({
                 salesSourceId: source.id,
-                companyId: resolvedValue.companyId || undefined,
-                items: [
-                    {
-                        code: resolvedValue.code || undefined,
-                        name: resolvedValue.name,
-                        classification: resolvedValue.classification || feeClassificationForName(resolvedValue.name),
-                        companyId: resolvedValue.companyId,
+                companyId: values[0].companyId || undefined,
+                items: values.map((value, index) => {
+                    const classification = value.classification || feeClassificationForName(value.name)
+                    const baseCode = value.code.trim() || (classification === 'OTHER'
+                        ? value.name.normalize('NFKD').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').toUpperCase()
+                        : classification)
+                    let code = baseCode.slice(0, 40) || `FEE_${index + 1}`
+                    let suffix = 2
+                    while (!value.code.trim() && (occupiedCodes.has(code) || submittedCodes.has(code))) {
+                        const tail = `_${suffix++}`
+                        code = `${baseCode.slice(0, 40 - tail.length)}${tail}`
+                    }
+                    submittedCodes.add(code.toUpperCase())
+                    return {
+                        code,
+                        name: value.name,
+                        classification,
+                        companyId: value.companyId,
                         productId: value.productId,
                         glAccountId: value.glAccountId,
                         offsetDeterminationKey: 'PAYMENT_CLEARING',
                         offsetAccountId: value.offsetAccountId,
-                        calculationMethod: resolvedValue.calculationMethod,
+                        calculationMethod: value.calculationMethod,
                         rate: asNumber(value.rate),
                         fixedAmount: asNumber(value.fixedAmount),
-                        validFrom: resolvedValue.validFrom,
-                        validTo: resolvedValue.validTo || undefined,
-                        isActive: resolvedValue.isActive,
+                        validFrom: value.validFrom,
+                        validTo: value.validTo || undefined,
+                        isActive: value.isActive,
                         recognitionPolicy: 'AT_SETTLEMENT',
                         recognitionMode: 'ESTIMATED',
                         settlementDeductible: true,
-                    },
-                ],
+                    }
+                }),
             })
             setFees((current) => ({
                 ...current,
@@ -592,11 +609,11 @@ export default function ExtPlatformSalesSourcesDialog({
                     ...saved.data,
                 ],
             }))
-            setFeeDraft((current) => ({ ...current, [source.id]: blankFee() }))
-            setFeeErrors((current) => ({ ...current, [source.id]: {} }))
+            setFeeDraft((current) => ({ ...current, [source.id]: [blankFee()] }))
+            setFeeErrors((current) => ({ ...current, [source.id]: [{}] }))
             toast.push(
-                <Notification type="success" title="Fee rule saved">
-                    The rule will populate transaction previews and snapshots.
+                <Notification type="success" title="Fee rules saved">
+                    {saved.count} fee rules for the selected product will populate transaction previews and snapshots.
                 </Notification>,
             )
         } catch (error) {
@@ -615,9 +632,10 @@ export default function ExtPlatformSalesSourcesDialog({
     const editFee = (source: SalesSource, item: ExternalPlatformFeeRule) => {
         const productId = item.productId ?? ''
         const companyId = item.companyId ?? ''
+        setActiveFeeIndex(0)
         setFeeDraft((current) => ({
             ...current,
-            [source.id]: {
+            [source.id]: [{
                 ...blankFee(),
                 productId,
                 companyId,
@@ -637,18 +655,19 @@ export default function ExtPlatformSalesSourcesDialog({
                 validFrom: item.validFrom.slice(0, 10),
                 validTo: item.validTo?.slice(0, 10) ?? null,
                 isActive: item.isActive,
-            },
+            }],
         }))
+        setFeeErrors((current) => ({ ...current, [source.id]: [{}] }))
     }
 
     useEffect(() => {
         for (const source of sources) {
             const companyIds = [...new Set((shops[source.id] ?? []).map((shop) => shop.companyId))]
-            if (companyIds.length === 1 && !feeDraft[source.id]?.companyId) {
+            if (companyIds.length === 1 && !feeDraft[source.id]?.[0]?.companyId) {
                 const companyId = companyIds[0]
                 setFeeDraft((current) => ({
                     ...current,
-                    [source.id]: { ...(current[source.id] ?? blankFee()), companyId },
+                    [source.id]: (current[source.id] ?? [blankFee()]).map((draft) => ({ ...draft, companyId })),
                 }))
             }
         }
@@ -867,14 +886,15 @@ export default function ExtPlatformSalesSourcesDialog({
                         {sources
                             .filter((source) => source.id === activeSourceId)
                             .map((source) => {
-                                const fee = feeDraft[source.id] ?? blankFee()
+                                const feeRows = feeDraft[source.id] ?? [blankFee()]
+                                const feeIndex = Math.min(activeFeeIndex, Math.max(feeRows.length - 1, 0))
+                                const fee = feeRows[feeIndex] ?? blankFee()
                                 const shopPrice =
                                     shopPriceDraft[source.id] ??
                                     blankShopPrice()
-                                const currentFeeErrors =
-                                    feeErrors[source.id] ?? {}
-                                const hasFeeErrors =
-                                    Object.keys(currentFeeErrors).length > 0
+                                const feeErrorRows = feeErrors[source.id] ?? []
+                                const currentFeeErrors = feeErrorRows[feeIndex] ?? {}
+                                const hasFeeErrors = feeErrorRows.some((errors) => Object.keys(errors).length > 0)
                                 const selectedPreviewProduct = products.find((product) => product.id === fee.productId)
                                 const previewToday = today()
                                 const applicablePriceRows = (shopPrices[source.id] ?? [])
@@ -900,21 +920,41 @@ export default function ExtPlatformSalesSourcesDialog({
                                     !account.isReconciliationAccount &&
                                     !/receivable|inventory|input.tax|withholding|cost.of.goods|shrinkage|write.off/i.test(accountPurposeName(account)),
                                 )
-                                const updateFee = (next: Partial<FeeDraft>) => {
+                                const updateFee = (next: Partial<FeeDraft>, index = feeIndex) => {
                                     const companyChanged = next.companyId !== undefined && next.companyId !== fee.companyId
-                                    const nextFee = {
-                                        ...fee,
-                                        ...next,
-                                        ...(companyChanged ? { glAccountId: '', offsetAccountId: '' } : {}),
-                                    }
+                                    const sharedChange = next.companyId !== undefined || next.productId !== undefined
+                                    const nextRows = feeRows.map((row, rowIndex) => {
+                                        const changes = rowIndex === index || sharedChange
+                                            ? next
+                                            : {}
+                                        return {
+                                            ...row,
+                                            ...changes,
+                                            ...(companyChanged ? { glAccountId: '', offsetAccountId: '' } : {}),
+                                        }
+                                    })
                                     setFeeDraft((current) => ({
                                         ...current,
-                                        [source.id]: nextFee,
+                                        [source.id]: nextRows,
                                     }))
                                     setFeeErrors((current) => ({
                                         ...current,
-                                        [source.id]: validateFeeDraft(nextFee),
+                                        [source.id]: nextRows.map(validateFeeDraft),
                                     }))
+                                }
+                                const addFeeDraft = () => {
+                                    const context = feeRows[0] ?? blankFee()
+                                    const nextRows = [...feeRows, { ...blankFee(), companyId: context.companyId, productId: context.productId }]
+                                    setFeeDraft((current) => ({ ...current, [source.id]: nextRows }))
+                                    setFeeErrors((current) => ({ ...current, [source.id]: [...feeErrorRows, validateFeeDraft(nextRows[nextRows.length - 1])] }))
+                                    setActiveFeeIndex(nextRows.length - 1)
+                                }
+                                const removeFeeDraft = (index: number) => {
+                                    const nextRows = feeRows.filter((_, rowIndex) => rowIndex !== index)
+                                    if (!nextRows.length) nextRows.push(blankFee())
+                                    setFeeDraft((current) => ({ ...current, [source.id]: nextRows }))
+                                    setFeeErrors((current) => ({ ...current, [source.id]: nextRows.map(validateFeeDraft) }))
+                                    setActiveFeeIndex(Math.max(0, Math.min(index, nextRows.length - 1)))
                                 }
                                 const updateShopPrice = (
                                     next: Partial<ShopPriceDraft>,
@@ -1204,7 +1244,23 @@ export default function ExtPlatformSalesSourcesDialog({
                                                 </div>
                                                 <p className="mb-3 text-xs text-gray-500">Errors appear beside the field that needs attention.</p>
                                                 <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800/60">
-  <h4 className="mb-4 text-sm font-semibold heading-text">Fee Rule Details</h4>
+  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h4 className="text-sm font-semibold heading-text">Fee Rule Details</h4>
+      <p className="mt-1 text-xs text-gray-500">Configure several deductions for this same product, then save them together.</p>
+    </div>
+    <Button size="sm" variant="plain" icon={<HiOutlinePlus />} onClick={addFeeDraft}>Add Fee</Button>
+  </div>
+  <div className="mb-4 flex flex-wrap items-center gap-2">
+    {feeRows.map((row, index) => (
+      <div key={`fee-tab-${index}`} className={`flex items-center rounded-lg border ${index === feeIndex ? 'border-primary bg-primary/5' : 'border-gray-200 dark:border-gray-700'}`}>
+        <button type="button" className={`px-3 py-2 text-xs font-medium ${index === feeIndex ? 'text-primary' : 'text-gray-600 dark:text-gray-300'}`} onClick={() => setActiveFeeIndex(index)}>
+          Fee {index + 1}{row.name ? ` · ${row.name}` : ''}
+        </button>
+        <button type="button" className="px-2 py-2 text-gray-400 hover:text-red-600" aria-label={`Remove fee ${index + 1}`} onClick={() => removeFeeDraft(index)}><HiOutlineTrash /></button>
+      </div>
+    ))}
+  </div>
   <div className="space-y-4">
     <section>
       <h5 className="mb-3 text-xs font-semibold text-gray-500">General Information</h5>
@@ -1213,8 +1269,8 @@ export default function ExtPlatformSalesSourcesDialog({
           <PlatformDropdown label="Fee name" value={FEE_NAME_OPTIONS.slice(0,-1).includes(fee.name) ? fee.name : fee.name ? 'Custom Fee' : ''} options={[{value:'',label:'Select fee'},...FEE_NAME_OPTIONS.map((name)=>({value:name,label:name}))]} error={currentFeeErrors.name} onChange={(name)=>updateFee({name,classification:feeClassificationForName(name)})} />
           {(fee.name === 'Custom Fee' || (fee.name && !FEE_NAME_OPTIONS.slice(0,-1).includes(fee.name))) && <div className="mt-3"><TextField label="Custom fee name" value={fee.name === 'Custom Fee' ? '' : fee.name} error={currentFeeErrors.name} placeholder="Enter fee name" onChange={(name)=>updateFee({name,classification:'OTHER'})} /></div>}
         </div>
-        <PlatformDropdown label="Company" value={fee.companyId} options={[{value:'',label:'Choose company'},...companyOptions]} error={currentFeeErrors.companyId} onChange={(companyId)=>updateFee({companyId})} />
-        <PlatformDropdown label="Product / SKU" value={fee.productId ?? ''} options={[{value:'',label:'Choose product'},...productOptions]} error={currentFeeErrors.productId} className="sm:col-span-2" onChange={(productId)=>updateFee({productId})} />
+      <PlatformDropdown label="Company" value={fee.companyId} options={[{value:'',label:'Choose company'},...companyOptions]} error={currentFeeErrors.companyId} onChange={(companyId)=>updateFee({companyId})} />
+      <PlatformDropdown label="Product / SKU" value={fee.productId ?? ''} options={[{value:'',label:'Choose product'},...productOptions]} error={currentFeeErrors.productId} onChange={(productId)=>updateFee({productId})} />
       </div>
     </section>
     <section className="border-t border-gray-100 pt-4 dark:border-gray-700">
@@ -1247,8 +1303,8 @@ export default function ExtPlatformSalesSourcesDialog({
       </div>
     </section>
     <div className="flex justify-end gap-2 border-t border-gray-100 pt-3 dark:border-gray-700">
-      <Button size="sm" variant="plain" onClick={()=>{setFeeDraft((current)=>({...current,[source.id]:blankFee()}));setFeeErrors((current)=>({...current,[source.id]:{}}))}}>Cancel</Button>
-      <Button size="sm" variant="solid" disabled={hasFeeErrors || !fee.companyId} loading={saving === `${source.id}:fee`} onClick={()=>void addFee(source)}>{fee.code ? 'Save Changes' : 'Save Fee Rule'}</Button>
+      <Button size="sm" variant="plain" onClick={()=>{setFeeDraft((current)=>({...current,[source.id]:[blankFee()]}));setFeeErrors((current)=>({...current,[source.id]:[{}]}));setActiveFeeIndex(0)}}>Clear</Button>
+      <Button size="sm" variant="solid" disabled={hasFeeErrors || feeRows.length === 0 || feeRows.some((row)=>!row.companyId || !row.productId)} loading={saving === `${source.id}:fee`} onClick={()=>void addFee(source)}>Save {feeRows.length} Fee Rule{feeRows.length === 1 ? '' : 's'}</Button>
     </div>
   </div>
 </div>                                                {(fees[source.id] ?? [])
@@ -1522,7 +1578,7 @@ export default function ExtPlatformSalesSourcesDialog({
                                                     </>
                                                 ) : (
                                                     <p className="mt-3 rounded-lg border border-dashed border-gray-200 px-3 py-3 text-xs text-gray-500 dark:border-gray-700">
-                                                        No fee rules configured
+                                                No fee rules configured
                                                         for this platform.
                                                     </p>
                                                 )}

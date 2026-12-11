@@ -7,6 +7,7 @@ const Decimal = Prisma.Decimal
 describe('External platform pricing and fee configuration', () => {
     it('resolves shop product pricing before shop defaults and SRP', async () => {
         const prisma = {
+            sdExternalPlatformPricingTemplateAssignment: { findMany: jest.fn().mockResolvedValue([]) },
             sdExternalPlatformShop: {
                 findUnique: jest
                     .fn()
@@ -171,6 +172,7 @@ describe('External platform pricing and fee configuration', () => {
             glAccountCode: null,
         }))
         const service = new ExternalPlatformConfigurationService({
+            sdExternalPlatformPricingTemplateAssignment: { findMany: jest.fn().mockResolvedValue([]) },
             sdExternalPlatformFeeRule: {
                 findMany: jest.fn().mockResolvedValue(rules),
             },
@@ -197,6 +199,7 @@ describe('External platform pricing and fee configuration', () => {
 
     it('normalizes legacy inherited fee rules without blocking previews', async () => {
         const service = new ExternalPlatformConfigurationService({
+            sdExternalPlatformPricingTemplateAssignment: { findMany: jest.fn().mockResolvedValue([]) },
             sdExternalPlatformFeeRule: {
                 findMany: jest.fn().mockResolvedValue([
                     {
@@ -261,6 +264,7 @@ describe('External platform pricing and fee configuration', () => {
             glAccountCode: null,
         })
         const service = new ExternalPlatformConfigurationService({
+            sdExternalPlatformPricingTemplateAssignment: { findMany: jest.fn().mockResolvedValue([]) },
             sdExternalPlatformFeeRule: {
                 findMany: jest.fn().mockResolvedValue([
                     rule('platform', null, null, 2),
@@ -309,6 +313,7 @@ describe('External platform pricing and fee configuration', () => {
             glAccountCode: null,
         }))
         const service = new ExternalPlatformConfigurationService({
+            sdExternalPlatformPricingTemplateAssignment: { findMany: jest.fn().mockResolvedValue([]) },
             sdExternalPlatformFeeRule: { findMany: jest.fn().mockResolvedValue(rules) },
         } as never)
 

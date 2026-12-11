@@ -14,6 +14,32 @@ const Decimal = Prisma.Decimal
 export class ExternalPlatformPricingService {
     constructor(private readonly prisma: PrismaService) {}
 
+    static calculatePrice(
+        base: Prisma.Decimal,
+        method: string,
+        value: Prisma.Decimal | number,
+    ) {
+        if (!(EXTERNAL_PLATFORM_PRICING_METHODS as readonly string[]).includes(method)) {
+            throw new BadRequestException(`Unsupported external platform pricing method: ${method}`)
+        }
+        const amount = new Decimal(value)
+        switch (method) {
+            case 'FIXED':
+            case 'MANUAL':
+                return amount
+            case 'PERCENT_MARKUP':
+                return base.plus(base.mul(amount).div(100))
+            case 'FIXED_MARKUP':
+                return base.plus(amount)
+            case 'PERCENT_DISCOUNT':
+                return Decimal.max(base.minus(base.mul(amount).div(100)), new Decimal(0))
+            case 'FIXED_DISCOUNT':
+                return Decimal.max(base.minus(amount), new Decimal(0))
+            default:
+                return base
+        }
+    }
+
     static lineKey(productId: string, variantId?: string | null) {
         return `${productId}:${variantId ?? ''}`
     }
@@ -36,6 +62,9 @@ export class ExternalPlatformPricingService {
                 configured: Prisma.Decimal | null
                 source: string
                 ruleId: string | null
+                templateId: string | null
+                templateVersion: number | null
+                templateName: string | null
             }
         >()
         if (!salesSourceId || !lines.length) return result
@@ -48,7 +77,7 @@ export class ExternalPlatformPricingService {
         }
         const productIds = [...new Set(lines.map((line) => line.productId))]
         const variantIds = [...new Set(lines.flatMap((line) => line.variantId ? [line.variantId] : []))]
-        const [shop, shopPrices] = await Promise.all([
+        const [shop, shopPrices, assignments] = await Promise.all([
             shopId
                 ? this.prisma.sdExternalPlatformShop.findUnique({
                       where: { id: shopId },
@@ -89,6 +118,24 @@ export class ExternalPlatformPricingService {
                       },
                   })
                 : Promise.resolve([]),
+            companyId
+                ? this.prisma.sdExternalPlatformPricingTemplateAssignment.findMany({
+                      where: {
+                          companyId,
+                          salesSourceId,
+                          ...(shopId ? { OR: [{ shopId }, { shopId: null }] } : { shopId: null }),
+                          productId: { in: productIds },
+                          status: 'ACTIVE',
+                          validFrom: { lte: date },
+                          AND: [
+                              { OR: [{ validTo: null }, { validTo: { gte: date } }] },
+                              { template: { status: 'ACTIVE' } },
+                          ],
+                      },
+                      include: { template: { select: { id: true, name: true } } },
+                      orderBy: [{ validFrom: 'desc' }, { updatedAt: 'desc' }],
+                  })
+                : Promise.resolve([]),
         ])
 
         if (shop && shop.salesSourceId !== salesSourceId) {
@@ -102,6 +149,11 @@ export class ExternalPlatformPricingService {
         if (shop && companyId && shop.companyId !== companyId) {
             throw new BadRequestException('The selected shop does not belong to the selected company.')
         }
+        assignments.sort((a, b) =>
+            Number(b.shopId === shopId) - Number(a.shopId === shopId) ||
+            b.validFrom.getTime() - a.validFrom.getTime() ||
+            b.updatedAt.getTime() - a.updatedAt.getTime(),
+        )
 
         for (const line of lines) {
             const base = new Decimal(line.originalSrp)
@@ -113,7 +165,7 @@ export class ExternalPlatformPricingService {
             )
             const override = effective[0]
             if (override) {
-                const price = this.applyPricing(
+                const price = ExternalPlatformPricingService.calculatePrice(
                     base,
                     override.pricingMethod,
                     override.price,
@@ -123,6 +175,24 @@ export class ExternalPlatformPricingService {
                     configured: price,
                     source: override.shopId ? 'SHOP_PRICE' : 'COMPANY_PRICE',
                     ruleId: override.id,
+                    templateId: null,
+                    templateVersion: null,
+                    templateName: null,
+                })
+                continue
+            }
+
+            const assignment = assignments.find((row) => row.productId === line.productId)
+            if (assignment) {
+                const price = ExternalPlatformPricingService.calculatePrice(base, assignment.pricingMethod, assignment.pricingValue)
+                result.set(ExternalPlatformPricingService.lineKey(line.productId, line.variantId), {
+                    price,
+                    configured: price,
+                    source: 'PRICING_TEMPLATE',
+                    ruleId: null,
+                    templateId: assignment.templateId,
+                    templateVersion: assignment.templateVersion,
+                    templateName: assignment.template.name,
                 })
                 continue
             }
@@ -131,7 +201,7 @@ export class ExternalPlatformPricingService {
                 shop?.defaultPricingMethod &&
                 shop.defaultPricingMethod !== 'STANDARD_SRP'
             if (usesShopDefault) {
-                const price = this.applyPricing(
+                const price = ExternalPlatformPricingService.calculatePrice(
                     base,
                     shop.defaultPricingMethod,
                     shop.defaultPricingValue,
@@ -141,6 +211,9 @@ export class ExternalPlatformPricingService {
                     configured: price,
                     source: 'SHOP_DEFAULT',
                     ruleId: null,
+                    templateId: null,
+                    templateVersion: null,
+                    templateName: null,
                 })
                 continue
             }
@@ -150,35 +223,12 @@ export class ExternalPlatformPricingService {
                 configured: null,
                 source: 'DEFAULT_SRP',
                 ruleId: null,
+                templateId: null,
+                templateVersion: null,
+                templateName: null,
             })
         }
         return result
     }
 
-    private applyPricing(
-        base: Prisma.Decimal,
-        method: string,
-        value: Prisma.Decimal | number,
-    ) {
-        if (
-            !(EXTERNAL_PLATFORM_PRICING_METHODS as readonly string[]).includes(
-                method,
-            )
-        ) {
-            throw new BadRequestException(
-                `Unsupported external platform pricing method: ${method}`,
-            )
-        }
-        const amount = new Decimal(value)
-        switch (method) {
-            case 'FIXED':
-                return amount
-            case 'PERCENT_MARKUP':
-                return base.plus(base.mul(amount).div(100))
-            case 'FIXED_MARKUP':
-                return base.plus(amount)
-            default:
-                return base
-        }
-    }
 }

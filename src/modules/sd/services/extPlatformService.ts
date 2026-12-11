@@ -13,6 +13,7 @@ import type {
     ExternalPlatformShop,
     ExternalPlatformFeeRule,
     ExternalPlatformShopPrice,
+    ExternalPlatformPricingTemplate,
 } from '../types/extPlatform'
 
 export type {
@@ -24,9 +25,81 @@ export type {
     ExternalPlatformShop,
     ExternalPlatformFeeRule,
     ExternalPlatformShopPrice,
+    ExternalPlatformPricingTemplate,
 }
 
 const BASE = '/sd/ext-platform'
+
+export type ExternalPlatformPricingTemplateInput = {
+    name: string
+    description?: string
+    companyId: string
+    salesSourceId: string
+    shopId?: string
+    pricingMethod: string
+    pricingValue: number
+    effectiveFrom: string
+    effectiveTo?: string
+    feeRules: Array<Record<string, unknown>>
+}
+
+export async function fetchExternalPlatformPricingTemplates(params: {
+    companyId?: string
+    salesSourceId?: string
+    shopId?: string
+    status?: string
+} = {}): Promise<ExternalPlatformPricingTemplate[]> {
+    const { data } = await ErpAxiosBase.get<ExternalPlatformPricingTemplate[]>(
+        `${BASE}/pricing-fee-templates`, { params },
+    )
+    return data
+}
+
+export async function saveExternalPlatformPricingTemplate(
+    input: ExternalPlatformPricingTemplateInput,
+    id?: string,
+): Promise<ExternalPlatformPricingTemplate> {
+    try {
+        const { data } = id
+            ? await ErpAxiosBase.patch<ExternalPlatformPricingTemplate>(`${BASE}/pricing-fee-templates/${id}`, input)
+            : await ErpAxiosBase.post<ExternalPlatformPricingTemplate>(`${BASE}/pricing-fee-templates`, input)
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to save pricing template')
+    }
+}
+
+export async function duplicateExternalPlatformPricingTemplate(id: string) {
+    const { data } = await ErpAxiosBase.post<ExternalPlatformPricingTemplate>(`${BASE}/pricing-fee-templates/${id}/duplicate`)
+    return data
+}
+
+export async function setExternalPlatformPricingTemplateStatus(id: string, status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED') {
+    const { data } = await ErpAxiosBase.patch<ExternalPlatformPricingTemplate>(`${BASE}/pricing-fee-templates/${id}/status`, { status })
+    return data
+}
+
+export async function previewExternalPlatformPricingTemplate(id: string, input: {
+    companyId: string; shopId?: string; productIds?: string[]; categories?: string[]; allEligible?: boolean; effectiveFrom: string; productPriceOverrides?: Array<{ productId: string; price: number }>
+}) {
+    const { data } = await ErpAxiosBase.post<{ templateId: string; version: number; products: Array<{
+        productId: string; sku: string; productName: string; originalSrp: number | string; platformPrice: number | string; priceSource: string;
+        totalDeductions: number | string; expectedPayout: number | string; estimatedProfitAfterFees: number | string | null; feeBreakdown: Array<{ code: string; name: string; amount: number | string }>
+    }> }>(`${BASE}/pricing-fee-templates/${id}/preview`, input)
+    return { ...data, products: data.products.map(row => ({
+        productId: row.productId, sku: row.sku, name: row.productName, originalSrp: Number(row.originalSrp),
+        platformPrice: Number(row.platformPrice), pricingSource: row.priceSource, feeTotal: Number(row.totalDeductions),
+        expectedPayout: Number(row.expectedPayout), cost: null, profitAfterFees: row.estimatedProfitAfterFees == null ? null : Number(row.estimatedProfitAfterFees),
+        feeBreakdown: row.feeBreakdown.map(fee => ({ ...fee, amount: Number(fee.amount) })),
+    })) }
+}
+
+export async function applyExternalPlatformPricingTemplate(id: string, input: {
+    companyId: string; shopId?: string; productIds?: string[]; categories?: string[]; allEligible?: boolean; effectiveFrom: string; productPriceOverrides?: Array<{ productId: string; price: number }>
+}) {
+    const { data } = await ErpAxiosBase.post<{ assignedCount: number; assignmentIds: string[]; templateId: string; templateVersion: number }>(`${BASE}/pricing-fee-templates/${id}/apply`, input)
+    return data
+}
 
 // ── Sales Sources ──
 

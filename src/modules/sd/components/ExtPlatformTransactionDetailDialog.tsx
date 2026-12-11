@@ -2059,7 +2059,13 @@ export default function ExtPlatformTransactionDetailDialog({
                                                             : line.pricingSource ===
                                                                 'PLATFORM_PRICE'
                                                               ? 'Legacy platform price'
+                                                            : line.pricingSource ===
+                                                                'PRICING_TEMPLATE'
+                                                              ? 'Inherited pricing template'
                                                               : 'Catalog SRP'}
+                                                    {line.pricingTemplateName
+                                                        ? ` · ${line.pricingTemplateName} v${line.pricingTemplateVersion ?? ''}`
+                                                        : ''}
                                                     {line.pricingRuleId
                                                         ? ` · Rule ${line.pricingRuleId}`
                                                         : ''}

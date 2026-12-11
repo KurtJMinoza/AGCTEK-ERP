@@ -38,6 +38,8 @@ import {
 import { ExternalPlatformPricingService } from './external-platform-pricing.service'
 import { ExternalPlatformConfigurationService } from './external-platform-configuration.service'
 import { FicoAccountDeterminationRulesService } from '../fico/fico-account-determination-rules.service'
+import { FicoCompanyAccessService } from '../fico/fico-company-access.service'
+import { EXTERNAL_PLATFORM_FEE_DETERMINATION_KEYS } from './external-platform-configuration.constants'
 import { ReverseJournalEntryDto } from '../fico/dto/fico.dto'
 import {
     CreateExternalPlatformShopDto,
@@ -45,10 +47,15 @@ import {
     BulkExternalPlatformFeeRulesDto,
     BulkExternalPlatformShopPriceDto,
     CreateExternalPlatformShopPriceDto,
+    ApplyExternalPlatformPricingTemplateDto,
+    ListExternalPlatformPricingTemplatesQueryDto,
     ExternalPlatformFeePreviewDto,
     ListExternalPlatformFeeRulesQueryDto,
     ListExternalPlatformShopPricesQueryDto,
+    PreviewExternalPlatformPricingTemplateDto,
+    SaveExternalPlatformPricingTemplateDto,
     UpdateExternalPlatformShopPriceDto,
+    UpdateExternalPlatformPricingTemplateStatusDto,
 } from './dto/external-platform-configuration.dto'
 
 @Controller(['sd/ext-platform', 'mm/warehouse/ext-platform'])
@@ -60,6 +67,7 @@ export class ExtPlatformTransactionController {
         private readonly settlement: SdExtPlatformSettlementService,
         private readonly platformConfiguration: ExternalPlatformConfigurationService,
         private readonly ficoAccountRules: FicoAccountDeterminationRulesService,
+        private readonly companyAccess: FicoCompanyAccessService,
     ) {}
 
     // ── Sales Sources ────────────────────────────────────────────
@@ -127,6 +135,69 @@ export class ExtPlatformTransactionController {
         return this.platformConfiguration.deleteShop(id)
     }
 
+    @Get('pricing-fee-templates')
+    @RequirePermission('sd.pricing-conditions', 'read')
+    async listPricingTemplates(@Query() query: ListExternalPlatformPricingTemplatesQueryDto, @CurrentUser() user: AuthRequestUser) {
+        if (query.companyId) {
+            await this.companyAccess.assertAccess(user, query.companyId)
+            return this.platformConfiguration.listPricingTemplates(query)
+        }
+        const accessible = await this.companyAccess.accessibleCompanyIds(user)
+        return this.platformConfiguration.listPricingTemplates(query, accessible)
+    }
+
+    @Post('pricing-fee-templates')
+    @RequirePermission('sd.pricing-conditions', 'create')
+    async savePricingTemplate(@Body() dto: SaveExternalPlatformPricingTemplateDto, @CurrentUser() user: AuthRequestUser) {
+        await this.companyAccess.assertAccess(user, dto.companyId)
+        return this.platformConfiguration.savePricingTemplate(undefined, dto, user?.id)
+    }
+
+    @Patch('pricing-fee-templates/:id')
+    @RequirePermission('sd.pricing-conditions', 'update')
+    async updatePricingTemplate(@Param('id') id: string, @Body() dto: SaveExternalPlatformPricingTemplateDto, @CurrentUser() user: AuthRequestUser) {
+        await this.companyAccess.assertAccess(user, dto.companyId)
+        await this.companyAccess.assertAccess(user, await this.platformConfiguration.pricingTemplateCompanyId(id))
+        return this.platformConfiguration.savePricingTemplate(id, dto, user?.id)
+    }
+
+    @Post('pricing-fee-templates/:id/duplicate')
+    @RequirePermission('sd.pricing-conditions', 'create')
+    async duplicatePricingTemplate(@Param('id') id: string, @CurrentUser() user: AuthRequestUser) {
+        await this.companyAccess.assertAccess(user, await this.platformConfiguration.pricingTemplateCompanyId(id))
+        return this.platformConfiguration.duplicatePricingTemplate(id, user?.id)
+    }
+
+    @Patch('pricing-fee-templates/:id/status')
+    @RequirePermission('sd.pricing-conditions', 'update')
+    async updatePricingTemplateStatus(@Param('id') id: string, @Body() dto: UpdateExternalPlatformPricingTemplateStatusDto, @CurrentUser() user: AuthRequestUser) {
+        await this.companyAccess.assertAccess(user, await this.platformConfiguration.pricingTemplateCompanyId(id))
+        return this.platformConfiguration.updatePricingTemplateStatus(id, dto, user?.id)
+    }
+
+    @Get('pricing-fee-templates/:id/versions')
+    @RequirePermission('sd.pricing-conditions', 'read')
+    async listPricingTemplateVersions(@Param('id') id: string, @CurrentUser() user: AuthRequestUser) {
+        await this.companyAccess.assertAccess(user, await this.platformConfiguration.pricingTemplateCompanyId(id))
+        return this.platformConfiguration.listPricingTemplateVersions(id)
+    }
+
+    @Post('pricing-fee-templates/:id/preview')
+    @RequirePermission('sd.pricing-conditions', 'read')
+    async previewPricingTemplateApplication(@Param('id') id: string, @Body() dto: PreviewExternalPlatformPricingTemplateDto, @CurrentUser() user: AuthRequestUser) {
+        await this.companyAccess.assertAccess(user, dto.companyId)
+        await this.companyAccess.assertAccess(user, await this.platformConfiguration.pricingTemplateCompanyId(id))
+        return this.platformConfiguration.previewPricingTemplateApplication({ ...dto, templateId: id })
+    }
+
+    @Post('pricing-fee-templates/:id/apply')
+    @RequirePermission('sd.pricing-conditions', 'update')
+    async applyPricingTemplate(@Param('id') id: string, @Body() dto: ApplyExternalPlatformPricingTemplateDto, @CurrentUser() user: AuthRequestUser) {
+        await this.companyAccess.assertAccess(user, dto.companyId)
+        await this.companyAccess.assertAccess(user, await this.platformConfiguration.pricingTemplateCompanyId(id))
+        return this.platformConfiguration.applyPricingTemplate(id, dto, user?.id)
+    }
+
     @Get('fee-rules')
     @RequirePermission('sd.pricing-conditions', 'read')
     listFeeRules(@Query() query: ListExternalPlatformFeeRulesQueryDto) {
@@ -147,6 +218,7 @@ export class ExtPlatformTransactionController {
             'PAYMENT_CLEARING',
             'INPUT_TAX',
             'WITHHOLDING_RECEIVABLE',
+            ...new Set(Object.values(EXTERNAL_PLATFORM_FEE_DETERMINATION_KEYS)),
         ]
         const determined = await Promise.all(
             keys.map(async (transactionKeyCode) => [
@@ -160,6 +232,14 @@ export class ExtPlatformTransactionController {
         )
         const options = Object.fromEntries(determined)
         const accounts = {
+            ...Object.fromEntries(
+                [...new Set(Object.values(EXTERNAL_PLATFORM_FEE_DETERMINATION_KEYS))].map((key) => [
+                    key,
+                    (options[key] ?? []).filter((account) =>
+                        account.accountType === 'EXPENSE' && !account.isReconciliationAccount,
+                    ),
+                ]),
+            ),
             BANK_CHARGES: (options.BANK_CHARGES ?? []).filter((account) =>
                 account.accountType === 'EXPENSE' &&
                 !/(^|[_ -])COGS($|[_ -])|INVENTORY.*(WRITE.?OFF|SHRINK|LOSS)|(WRITE.?OFF|SHRINK|LOSS).*INVENTORY/i.test(account.accountGroupCode),

@@ -13,6 +13,28 @@ export type ExternalPlatformPricingMethod =
     | 'FIXED'
     | 'PERCENT_MARKUP'
     | 'FIXED_MARKUP'
+    | 'PERCENT_DISCOUNT'
+    | 'FIXED_DISCOUNT'
+    | 'MANUAL'
+
+export type ExternalPlatformPricingTemplate = {
+    id: string
+    companyId: string
+    salesSourceId: string
+    shopId: string | null
+    name: string
+    description?: string | null
+    pricingMethod: ExternalPlatformPricingMethod
+    pricingValue: number | string
+    effectiveFrom: string
+    effectiveTo: string | null
+    status: 'DRAFT' | 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'
+    currentVersion: number
+    feeRules: ExternalPlatformFeeRule[]
+    assignmentCount?: number
+    versions?: Array<{ version: number; effectiveFrom: string; effectiveTo: string | null; createdAt: string; createdBy: string | null }>
+    auditLogs?: Array<{ id: string; action: string; performedBy: string | null; createdAt: string; previousValues?: unknown; newValues?: unknown }>
+}
 
 export type ExtPlatformOrderStatus =
     | 'DRAFT'
@@ -133,6 +155,7 @@ export type ExternalPlatformFeeRule = {
     minimumAmount?: number | string | null
     maximumAmount?: number | string | null
     productId?: string | null
+    productIds?: string[]
     productCategory?: string | null
     product?: { id: string; sku: string; name: string; category?: string }
     taxTreatment: string
@@ -236,6 +259,9 @@ export type ExtPlatformTransactionLine = {
     /** Active company/platform or connected-shop price captured at transaction time. */
     configuredPlatformPrice?: number | null
     pricingRuleId?: string | null
+    pricingTemplateId?: string | null
+    pricingTemplateVersion?: number | null
+    pricingTemplateName?: string | null
     pricingSource?:
         | 'DEFAULT_SRP'
         | 'SHOP_PRICE'
