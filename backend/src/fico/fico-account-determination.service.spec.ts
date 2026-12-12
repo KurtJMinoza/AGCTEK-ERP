@@ -31,6 +31,9 @@ describe('FicoAccountDeterminationService', () => {
         validate: jest.fn().mockResolvedValue({}),
     }
     const prisma = {
+        mmMaterial: {
+            findMany: jest.fn().mockResolvedValue([]),
+        },
         ficoCompanyAccountingSettings: {
             findUnique: jest.fn(),
         },
@@ -71,6 +74,27 @@ describe('FicoAccountDeterminationService', () => {
         await expect(service.resolveMmPosting(payload)).rejects.toBeInstanceOf(
             BadRequestException,
         )
+    })
+
+    it('reports zero-valued returns without trying account determination', async () => {
+        prisma.ficoCompanyAccountingSettings.findUnique.mockResolvedValue({
+            status: 'ACTIVE',
+            chartOfAccountsId: 'coa-1',
+            chartOfAccounts: { id: 'coa-1', status: 'ACTIVE' },
+            accountDeterminationProfileId: 'profile-1',
+            accountDeterminationProfile: { id: 'profile-1', status: 'ACTIVE' },
+        })
+        const zeroReturn = {
+            ...payload,
+            eventType: 'CustomerReturnPosted',
+            lines: payload.lines.map((line) => ({ ...line, unitCost: 0, totalCost: 0 })),
+        }
+
+        await expect(service.resolveMmPosting(zeroReturn)).rejects.toThrow(
+            'Automatic accounting requires at least one non-zero valued source line.',
+        )
+        expect(prisma.ficoMmAccountMapping.findMany).not.toHaveBeenCalled()
+        expect(postingValidation.validate).not.toHaveBeenCalled()
     })
 
     it('uses valuation-specific mappings and validates both company accounts', async () => {

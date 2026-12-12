@@ -139,6 +139,11 @@ export class FicoAccountDeterminationService {
         if (Number.isNaN(postingDate.getTime())) {
             throw new BadRequestException('Automatic accounting requires a valid posting date.')
         }
+        if (!payload.lines.some((line) => !new Decimal(line.totalCost ?? 0).isZero())) {
+            throw new BadRequestException(
+                'Automatic accounting requires at least one non-zero valued source line.',
+            )
+        }
         const transactionKey = this.transactionKey(payload)
         const currency = payload.currencyCode.trim().toUpperCase()
 
