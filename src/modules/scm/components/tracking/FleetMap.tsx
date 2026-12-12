@@ -184,6 +184,7 @@ export default function FleetMap({
 
                 <EnsureGeofencePane />
                 <EnsureFleetMarkerPane />
+                <ResizeFleetMap />
 
                 <FitFleetBounds
                     vehiclePoints={positioned}
@@ -331,6 +332,19 @@ export default function FleetMap({
             <MapPinLegend />
         </div>
     )
+}
+
+/** Leaflet must remeasure when the monitor or side panels change size. */
+function ResizeFleetMap() {
+    const map = useMap()
+    useEffect(() => {
+        const observer = new ResizeObserver(() => {
+            map.invalidateSize({ pan: false })
+        })
+        observer.observe(map.getContainer())
+        return () => observer.disconnect()
+    }, [map])
+    return null
 }
 
 function MapPinLegend() {

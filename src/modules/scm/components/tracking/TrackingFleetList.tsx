@@ -41,7 +41,7 @@ export default function TrackingFleetList({
     })
 
     return (
-        <div className="flex h-full flex-col">
+        <div className="flex min-h-0 flex-1 flex-col">
             <div className="border-b border-gray-200 px-4 py-3 dark:border-gray-700">
                 <h5 className="text-sm font-semibold">Fleet units</h5>
                 <p className="text-xs text-gray-500">
@@ -58,7 +58,7 @@ export default function TrackingFleetList({
                     No vehicles match the current filters.
                 </div>
             ) : (
-                <ScrollBar className="max-h-[min(520px,55vh)] flex-1">
+                <ScrollBar className="min-h-0 max-h-[min(520px,55vh)] flex-1 xl:max-h-none">
                     <ul className="divide-y divide-gray-200 dark:divide-gray-700">
                         {sorted.map((item) => {
                             const kind = fleetMarkerKind(item)
