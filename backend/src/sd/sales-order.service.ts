@@ -388,7 +388,7 @@ export class SalesOrderService {
                 take: limit,
                 include: {
                     lines: { orderBy: { lineNumber: 'asc' } },
-                    company: { select: { id: true, name: true } },
+                    company: { select: { id: true, code: true, name: true } },
                 },
             }),
             this.prisma.sdSalesOrder.count({ where }),

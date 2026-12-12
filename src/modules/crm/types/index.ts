@@ -227,6 +227,7 @@ export type LinkedSalesOrder = {
     createdAt: string
     /** Document company when present (SD-owned). */
     companyId?: string | null
+    company?: { id: string; code?: string | null; name: string } | null
     companyName?: string | null
     /** GET :id/sales-order only: read-only O2C status from SD (CRM never writes these). */
     signals?: SalesOrderSignals
