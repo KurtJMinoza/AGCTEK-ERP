@@ -8,6 +8,7 @@ import {
     HiOutlineDocumentAdd,
     HiOutlineEye,
     HiOutlinePencil,
+    HiOutlineCog,
     HiOutlineRefresh,
     HiOutlineSearch,
     HiOutlineTrash,
@@ -42,15 +43,20 @@ import {
 } from '../components/extPlatformTableUi'
 import ExtPlatformTransactionDialog from '../components/ExtPlatformTransactionDialog'
 import ExtPlatformTransactionDetailDialog from '../components/ExtPlatformTransactionDetailDialog'
-import { SourceBadge } from '../components/extPlatformUi'
+import ExtPlatformSalesSourcesDialog from '../components/ExtPlatformSalesSourcesDialog'
+import {
+    isExternalPlatformSource,
+    SourceBadge,
+} from '../components/extPlatformUi'
 import POSVoidDialog from '../components/POSVoidDialog'
 import useResourceAccess from '@/utils/hooks/useResourceAccess'
 import { orgService } from '@/modules/mm/material-master/services/referenceService'
 import {
     fetchSalesSources,
+    fetchExtPlatformTransaction,
     fetchExtPlatformTransactions,
     fetchExtPlatformReportSummary,
-    updateExtPlatformTransactionStatus,
+    confirmExtPlatformOrder,
     deleteExtPlatformTransaction,
     voidExtPlatformTransaction,
 } from '../services/extPlatformService'
@@ -82,17 +88,23 @@ export default function ExtPlatformSalesDashboard() {
     const { canUpdate } = useResourceAccess('sd.ext-platform-sales')
     // Master data
     const [sources, setSources] = useState<SalesSource[]>([])
-    const [companies, setCompanies] = useState<{ value: string; label: string }[]>([])
+    const [companies, setCompanies] = useState<
+        { value: string; label: string }[]
+    >([])
 
     // List state
-    const [transactions, setTransactions] = useState<ExtPlatformTransaction[]>([])
+    const [transactions, setTransactions] = useState<ExtPlatformTransaction[]>(
+        [],
+    )
     const [total, setTotal] = useState(0)
     const [loading, setLoading] = useState(true)
     const [search, setSearch] = useState('')
     const [filterSource, setFilterSource] = useState('')
     const [filterCompany, setFilterCompany] = useState('')
     const [filterStatus, setFilterStatus] = useState('')
-    const [summary, setSummary] = useState<ExtPlatformReportSummary | null>(null)
+    const [summary, setSummary] = useState<ExtPlatformReportSummary | null>(
+        null,
+    )
 
     // Entry dialog: closed, new transaction, or a draft being edited
     const [entry, setEntry] = useState<
@@ -100,14 +112,19 @@ export default function ExtPlatformSalesDashboard() {
     >(null)
 
     // Detail dialog
-    const [detailTx, setDetailTx] = useState<ExtPlatformTransaction | null>(null)
+    const [detailTx, setDetailTx] = useState<ExtPlatformTransaction | null>(
+        null,
+    )
 
     // Delete confirm
-    const [deleteTx, setDeleteTx] = useState<ExtPlatformTransaction | null>(null)
+    const [deleteTx, setDeleteTx] = useState<ExtPlatformTransaction | null>(
+        null,
+    )
 
     // Void (confirmed / approved sales; needs a reason)
     const [voidTx, setVoidTx] = useState<ExtPlatformTransaction | null>(null)
     const [voiding, setVoiding] = useState(false)
+    const [sourcesOpen, setSourcesOpen] = useState(false)
 
     // ── Load master data ──
 
@@ -172,10 +189,33 @@ export default function ExtPlatformSalesDashboard() {
         () => [
             { value: '', label: 'All Sources' },
             ...sources
-                .filter((s) => s.isActive)
+                .filter((s) => s.isActive && isExternalPlatformSource(s))
                 .map((s) => ({ value: s.id, label: s.name })),
         ],
         [sources],
+    )
+
+    // ── Detail ──
+
+    /**
+     * Opens the detail with the full record. The list does not carry the MM
+     * warehouse records, and the detail load is what mirrors MM picking and
+     * packing progress back onto the SD order.
+     */
+    const openDetail = useCallback(
+        async (tx: ExtPlatformTransaction) => {
+            setDetailTx(tx)
+            try {
+                const full = await fetchExtPlatformTransaction(tx.id)
+                setDetailTx((current) =>
+                    current?.id === full.id ? full : current,
+                )
+                if (full.status !== tx.status) loadTransactions()
+            } catch {
+                // Keep the row snapshot; actions surface any API error.
+            }
+        },
+        [loadTransactions],
     )
 
     // ── Table columns ──
@@ -192,11 +232,13 @@ export default function ExtPlatformSalesDashboard() {
                     <button
                         type="button"
                         className="min-w-0 text-left"
-                        onClick={() => setDetailTx(row.original)}
+                        onClick={() => void openDetail(row.original)}
                     >
                         <SdDocCell
                             primary={row.original.transactionNumber}
-                            secondary={dayjs(row.original.transactionDate).format('MMM D, YYYY')}
+                            secondary={dayjs(
+                                row.original.transactionDate,
+                            ).format('MMM D, YYYY')}
                         />
                     </button>
                 ),
@@ -207,7 +249,9 @@ export default function ExtPlatformSalesDashboard() {
                 size: 170,
                 minSize: 150,
                 enableSorting: false,
-                cell: ({ row }) => <SourceBadge source={row.original.salesSource} />,
+                cell: ({ row }) => (
+                    <SourceBadge source={row.original.salesSource} />
+                ),
             },
             {
                 header: 'Reference',
@@ -245,7 +289,9 @@ export default function ExtPlatformSalesDashboard() {
                             row.original.customer?.companyName ||
                             row.original.customerName
                         }
-                        subtitle={row.original.customer?.customerNumber ?? undefined}
+                        subtitle={
+                            row.original.customer?.customerNumber ?? undefined
+                        }
                     />
                 ),
             },
@@ -256,7 +302,9 @@ export default function ExtPlatformSalesDashboard() {
                 minSize: 96,
                 enableSorting: false,
                 cell: ({ row }) => (
-                    <ExtPlatformLinesCell count={row.original.lines?.length ?? 0} />
+                    <ExtPlatformLinesCell
+                        count={row.original.lines?.length ?? 0}
+                    />
                 ),
             },
             {
@@ -281,7 +329,10 @@ export default function ExtPlatformSalesDashboard() {
                 cell: ({ row }) => (
                     <ExtPlatformTrackingCell
                         variant="batch"
-                        values={uniqueLineValues(row.original.lines, 'batchNumber')}
+                        values={uniqueLineValues(
+                            row.original.lines,
+                            'batchNumber',
+                        )}
                     />
                 ),
             },
@@ -294,7 +345,26 @@ export default function ExtPlatformSalesDashboard() {
                 cell: ({ row }) => (
                     <ExtPlatformTrackingCell
                         variant="lot"
-                        values={uniqueLineValues(row.original.lines, 'lotNumber')}
+                        values={uniqueLineValues(
+                            row.original.lines,
+                            'lotNumber',
+                        )}
+                    />
+                ),
+            },
+            {
+                header: 'Expiry',
+                id: 'lineExpiry',
+                size: 130,
+                minSize: 112,
+                enableSorting: false,
+                cell: ({ row }) => (
+                    <ExtPlatformTrackingCell
+                        variant="batch"
+                        values={uniqueLineValues(
+                            row.original.lines,
+                            'expiryDate',
+                        ).map((v) => (v ? dayjs(v).format('YYYY-MM-DD') : ''))}
                     />
                 ),
             },
@@ -308,6 +378,8 @@ export default function ExtPlatformSalesDashboard() {
                     <ExtPlatformTotalCell
                         total={Number(row.original.grandTotal)}
                         tax={Number(row.original.taxTotal)}
+                        saleTaxPolicy={row.original.salesSource?.saleTaxPolicy}
+                        lines={row.original.lines}
                     />
                 ),
             },
@@ -322,6 +394,20 @@ export default function ExtPlatformSalesDashboard() {
                 ),
             },
             {
+                header: 'Financial status',
+                id: 'financialStatuses',
+                size: 190,
+                minSize: 170,
+                enableSorting: false,
+                cell: ({ row }) => {
+                    const tx = row.original
+                    const accounting = tx.accountingPostingStatus ?? tx.accountingStatus ?? 'NOT_POSTED'
+                    const settlement = tx.financialSettlementStatus ?? (tx.settlementStatus === 'PARTIAL' ? 'PARTIALLY_SETTLED' : tx.settlementStatus ?? 'PENDING')
+                    const canRecordPayout = settlement === 'PENDING' && ['SHIPPED', 'DELIVERED', 'COMPLETED', 'APPROVED'].includes(tx.status)
+                    return <div className="space-y-1 text-[11px]"><div><span className="text-gray-500">Accounting </span><span className="font-medium">{accounting.replaceAll('_', ' ')}</span></div><div><span className="text-gray-500">Settlement </span><span className="font-medium">{settlement.replaceAll('_', ' ')}</span></div>{canRecordPayout ? <div className="pt-0.5"><p className="text-gray-500">Awaiting actual marketplace payout.</p><Button size="xs" variant="plain" className="!h-6 !px-0 !text-blue-600" onClick={() => void openDetail(tx)}>Open transaction</Button></div> : null}</div>
+                },
+            },
+            {
                 header: '',
                 id: 'actions',
                 size: 148,
@@ -334,7 +420,7 @@ export default function ExtPlatformSalesDashboard() {
                             variant="plain"
                             title="View"
                             icon={<HiOutlineEye />}
-                            onClick={() => setDetailTx(row.original)}
+                            onClick={() => void openDetail(row.original)}
                         />
                         {row.original.status === 'DRAFT' && (
                             <>
@@ -344,7 +430,10 @@ export default function ExtPlatformSalesDashboard() {
                                     title="Edit draft"
                                     icon={<HiOutlinePencil />}
                                     onClick={() =>
-                                        setEntry({ mode: 'edit', tx: row.original })
+                                        setEntry({
+                                            mode: 'edit',
+                                            tx: row.original,
+                                        })
                                     }
                                 />
                                 <Button
@@ -363,18 +452,10 @@ export default function ExtPlatformSalesDashboard() {
                                 />
                             </>
                         )}
-                        {row.original.status === 'CONFIRMED' && (
-                            <Button
-                                size="xs"
-                                variant="plain"
-                                title="Approve"
-                                icon={<HiOutlineClipboardCheck />}
-                                onClick={() => handleApprove(row.original)}
-                            />
-                        )}
                         {canUpdate &&
-                            (row.original.status === 'CONFIRMED' ||
-                                row.original.status === 'APPROVED') && (
+                            row.original.status !== 'DRAFT' &&
+                            row.original.status !== 'CANCELLED' &&
+                            row.original.settlementStatus !== 'SETTLED' && (
                                 <Button
                                     size="xs"
                                     variant="plain"
@@ -390,7 +471,7 @@ export default function ExtPlatformSalesDashboard() {
         ],
         // Row actions reload with the current filters.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [loadTransactions, loadSummary, canUpdate],
+        [loadTransactions, loadSummary, canUpdate, openDetail],
     )
 
     const transactionsMobile = useMemo(
@@ -410,19 +491,22 @@ export default function ExtPlatformSalesDashboard() {
                     tone: meta?.tone ?? ('default' as const),
                 }
             },
-            onPress: (tx: ExtPlatformTransaction) => setDetailTx(tx),
+            onPress: (tx: ExtPlatformTransaction) => void openDetail(tx),
             fields: [
                 {
                     label: 'Total',
-                    value: (tx: ExtPlatformTransaction) => formatMoney(tx.grandTotal),
+                    value: (tx: ExtPlatformTransaction) =>
+                        formatMoney(tx.grandTotal),
                 },
                 {
                     label: 'Items',
-                    value: (tx: ExtPlatformTransaction) => tx.lines?.length ?? 0,
+                    value: (tx: ExtPlatformTransaction) =>
+                        tx.lines?.length ?? 0,
                 },
                 {
                     label: 'Reference',
-                    value: (tx: ExtPlatformTransaction) => tx.externalOrderRef || '—',
+                    value: (tx: ExtPlatformTransaction) =>
+                        tx.externalOrderRef || '—',
                 },
                 {
                     label: 'Customer',
@@ -437,50 +521,31 @@ export default function ExtPlatformSalesDashboard() {
                 {
                     label: 'Batch #',
                     value: (tx: ExtPlatformTransaction) =>
-                        uniqueLineValues(tx.lines, 'batchNumber').join(', ') || '—',
+                        uniqueLineValues(tx.lines, 'batchNumber').join(', ') ||
+                        '—',
                 },
                 {
                     label: 'Lot #',
                     value: (tx: ExtPlatformTransaction) =>
-                        uniqueLineValues(tx.lines, 'lotNumber').join(', ') || '—',
+                        uniqueLineValues(tx.lines, 'lotNumber').join(', ') ||
+                        '—',
                 },
             ],
         }),
-        [],
+        [openDetail],
     )
 
     // ── Actions ──
 
     const handleConfirm = async (tx: ExtPlatformTransaction) => {
         try {
-            await updateExtPlatformTransactionStatus(tx.id, 'CONFIRMED')
+            await confirmExtPlatformOrder(tx.id)
             toast.push(
                 <Notification type="success" title="Confirmed">
-                    {tx.transactionNumber} confirmed.
+                    {tx.transactionNumber} confirmed and inventory reserved.
                 </Notification>,
             )
             loadTransactions()
-        } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Unknown error'
-            toast.push(
-                <Notification type="danger" title="Error">
-                    {msg}
-                </Notification>,
-            )
-        }
-    }
-
-    const handleApprove = async (tx: ExtPlatformTransaction) => {
-        try {
-            await updateExtPlatformTransactionStatus(tx.id, 'APPROVED')
-            toast.push(
-                <Notification type="success" title="Approved">
-                    {tx.transactionNumber} approved
-                    {tx.isCompanyInventory ? ' — stock deducted from MM.' : ' (third-party stock, no MM deduction).'}
-                </Notification>,
-            )
-            loadTransactions()
-            loadSummary()
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'Unknown error'
             toast.push(
@@ -641,19 +706,31 @@ export default function ExtPlatformSalesDashboard() {
                 />
                 <Select
                     size="sm"
-                    className="min-w-[140px]"
+                    className="min-w-[160px]"
                     options={[
                         { value: '', label: 'All Statuses' },
                         { value: 'DRAFT', label: 'Draft' },
                         { value: 'CONFIRMED', label: 'Confirmed' },
-                        { value: 'APPROVED', label: 'Approved' },
+                        { value: 'PICKING', label: 'Picking' },
+                        { value: 'PICKED', label: 'Picked' },
+                        { value: 'PACKING', label: 'Packing' },
+                        { value: 'PACKED', label: 'Packed' },
+                        { value: 'SHIPPED', label: 'Shipped' },
+                        { value: 'DELIVERED', label: 'Delivered' },
+                        { value: 'COMPLETED', label: 'Completed' },
                         { value: 'CANCELLED', label: 'Cancelled' },
                     ]}
                     value={[
                         { value: '', label: 'All Statuses' },
                         { value: 'DRAFT', label: 'Draft' },
                         { value: 'CONFIRMED', label: 'Confirmed' },
-                        { value: 'APPROVED', label: 'Approved' },
+                        { value: 'PICKING', label: 'Picking' },
+                        { value: 'PICKED', label: 'Picked' },
+                        { value: 'PACKING', label: 'Packing' },
+                        { value: 'PACKED', label: 'Packed' },
+                        { value: 'SHIPPED', label: 'Shipped' },
+                        { value: 'DELIVERED', label: 'Delivered' },
+                        { value: 'COMPLETED', label: 'Completed' },
                         { value: 'CANCELLED', label: 'Cancelled' },
                     ].find((o) => o.value === filterStatus)}
                     onChange={(opt) => setFilterStatus(opt?.value ?? '')}
@@ -667,7 +744,17 @@ export default function ExtPlatformSalesDashboard() {
                         loadSummary()
                     }}
                 />
-                <div className="ml-auto">
+                <div className="ml-auto flex flex-wrap gap-2">
+                    {canUpdate ? (
+                        <Button
+                            size="sm"
+                            variant="default"
+                            icon={<HiOutlineCog />}
+                            onClick={() => setSourcesOpen(true)}
+                        >
+                            Platform pricing &amp; fees
+                        </Button>
+                    ) : null}
                     <Button
                         size="sm"
                         variant="solid"
@@ -708,8 +795,9 @@ export default function ExtPlatformSalesDashboard() {
                                     No transactions found
                                 </p>
                                 <p className="max-w-md text-sm text-gray-500">
-                                    Adjust the filters or record a sale made on Shopee,
-                                    Lazada, TikTok Shop or another channel.
+                                    Adjust the filters or record a sale made on
+                                    Shopee, Lazada, TikTok Shop or another
+                                    channel.
                                 </p>
                             </div>
                         }
@@ -729,18 +817,16 @@ export default function ExtPlatformSalesDashboard() {
             {/* ── Detail dialog ── */}
             <ExtPlatformTransactionDetailDialog
                 transaction={detailTx}
+                canUpdate={canUpdate}
                 onClose={() => setDetailTx(null)}
+                onUpdated={(updated) => {
+                    setDetailTx(updated)
+                    loadTransactions()
+                    loadSummary()
+                }}
                 onEdit={(tx) => {
                     setDetailTx(null)
                     setEntry({ mode: 'edit', tx })
-                }}
-                onConfirm={(tx) => {
-                    setDetailTx(null)
-                    void handleConfirm(tx)
-                }}
-                onApprove={(tx) => {
-                    setDetailTx(null)
-                    void handleApprove(tx)
                 }}
                 onDelete={(tx) => {
                     setDetailTx(null)
@@ -763,15 +849,23 @@ export default function ExtPlatformSalesDashboard() {
                 receiptNumber={voidTx?.transactionNumber}
                 amount={voidTx ? Number(voidTx.grandTotal) : undefined}
                 consequence={
-                    voidTx?.status === 'APPROVED' && voidTx.isCompanyInventory
+                    ['SHIPPED', 'DELIVERED', 'COMPLETED', 'APPROVED'].includes(
+                        voidTx?.status ?? '',
+                    ) && voidTx?.isCompanyInventory
                         ? 'is voided: the MM goods issue is reversed and the stock returns to inventory.'
-                        : 'is voided and leaves the sales totals. No stock moves.'
+                        : 'is voided and any reserved stock is released.'
                 }
                 reasons={VOID_REASONS}
                 saving={voiding}
                 onVoid={handleVoid}
                 onClose={() => setVoidTx(null)}
                 formatPrice={formatMoney}
+            />
+
+            <ExtPlatformSalesSourcesDialog
+                isOpen={sourcesOpen}
+                onClose={() => setSourcesOpen(false)}
+                onSaved={setSources}
             />
 
             {/* ── Delete confirm ── */}

@@ -21,6 +21,7 @@ import {
     HiOutlinePlus,
     HiOutlinePrinter,
     HiOutlineClipboardList,
+    HiOutlineCog,
     HiOutlineQrcode,
     HiOutlineSearch,
     HiOutlineShoppingCart,
@@ -66,6 +67,7 @@ import {
     closePosSession,
     completePendingPosSale,
     completePosCheckout,
+    correctPosTransactionDate,
     createPosCustomer,
     discardPosHold,
     getPosReceipt,
@@ -79,28 +81,36 @@ import {
     pricePOSCart,
     quotePosCart,
     resumePosHold,
+    setPosSessionBusinessDate,
     voidPosSale,
+    verifyPendingPayment,
     type PosHold,
     type PosQuote,
     type PosReceipt,
     type PosSession,
     type PosSessionCollections,
 } from '../services/posService'
-import { PosHoldPayloadSchema, type PosTenderInput } from '../types/pos.schema'
+import { PosHoldPayloadSchema } from '../types/pos.schema'
 import POSReceiptSheet from '../components/POSReceiptSheet'
 import POSCheckoutPanel, {
     type POSCustomerOption,
 } from '../components/POSCheckoutPanel'
-import POSTenderDialog, { type TenderResult } from '../components/POSTenderDialog'
+import POSTenderDialog, {
+    type TenderResult,
+} from '../components/POSTenderDialog'
 import POSCustomerDialog, {
     type PosCustomerDetails,
 } from '../components/POSCustomerDialog'
 import POSCollectionDialog from '../components/POSCollectionDialog'
+import PosTransactionAccountingDialog from '../components/PosTransactionAccountingDialog'
 import POSTransactionsDialog, {
     POSTransactionsCountBadge,
     posReceiptKey,
 } from '../components/POSTransactionsDialog'
 import POSVoidDialog from '../components/POSVoidDialog'
+import POSPaymentCorrectionDialog from '../components/POSPaymentCorrectionDialog'
+import POSTransactionSettingsDialog from '../components/POSTransactionSettingsDialog'
+import POSCorrectTransactionDateDialog from '../components/POSCorrectTransactionDateDialog'
 import { PcProductThumbnail } from '../components/ProductCatalogTableCells'
 import {
     POS_GATEWAY_PATH,
@@ -109,6 +119,7 @@ import {
 import { printPosReceipt } from '../utils/printPosReceipt'
 import useCurrentSession from '@/utils/hooks/useCurrentSession'
 import useResourceAccess from '@/utils/hooks/useResourceAccess'
+import usePermissions from '@/utils/hooks/usePermissions'
 
 const CameraBarcodeScanner = dynamic(
     () => import('@/modules/mm/barcode-rfid/components/CameraBarcodeScanner'),
@@ -141,7 +152,11 @@ const POSDashboard = () => {
     const router = useRouter()
     const { hydrated, branch } = useActivePOSBranch()
     const branchId = branch?.id ?? null
-    const { canCreate } = useResourceAccess('sd.pos')
+    const { canCreate, canUpdate, canDelete } = useResourceAccess('sd.pos')
+    const { role } = usePermissions()
+    const canCorrectPayment =
+        canUpdate &&
+        ['admin', 'super_admin'].includes((role ?? '').trim().toLowerCase())
     const { session } = useCurrentSession()
     const cashierUserId = session?.user?.id ?? null
     const { branches } = useSalesBranches()
@@ -207,6 +222,9 @@ const POSDashboard = () => {
 
     /** Collection dialog for partially paid sales. */
     const [collectTarget, setCollectTarget] = useState<PosReceipt | null>(null)
+    const [accountingTarget, setAccountingTarget] = useState<PosReceipt | null>(
+        null,
+    )
 
     /** Tender screen state. */
     const [tenderOpen, setTenderOpen] = useState(false)
@@ -245,11 +263,24 @@ const POSDashboard = () => {
     /** The sale that is voided (the void dialog). */
     const [voidTarget, setVoidTarget] = useState<PosReceipt | null>(null)
     const [voiding, setVoiding] = useState(false)
+    const [paymentCorrectionTarget, setPaymentCorrectionTarget] =
+        useState<PosReceipt | null>(null)
+    const [paymentCorrectionSaving, setPaymentCorrectionSaving] = useState(false)
+    /** Cashier business-date override for new sales in the open shift. */
+    const [txSettingsOpen, setTxSettingsOpen] = useState(false)
+    const [txSettingsSaving, setTxSettingsSaving] = useState(false)
+    /** Supervisor correction of a posted receipt's commercial date. */
+    const [correctDateTarget, setCorrectDateTarget] =
+        useState<PosReceipt | null>(null)
+    const [correctDateSaving, setCorrectDateSaving] = useState(false)
     /** Sale whose checkout stopped and is being finished. */
     const [completingId, setCompletingId] = useState<string | null>(null)
     const [markingPaidId, setMarkingPaidId] = useState<string | null>(null)
     /** Last scanned code, shown next to the scan field for feedback. */
-    const [lastScan, setLastScan] = useState<{ code: string; at: number } | null>(null)
+    const [lastScan, setLastScan] = useState<{
+        code: string
+        at: number
+    } | null>(null)
 
     /** Live search over the loaded catalog plus the central barcode registry. */
     const search = usePOSCatalogSearch(catalog.products, sku, companyId)
@@ -354,6 +385,84 @@ const POSDashboard = () => {
                     ? error.message
                     : 'Unable to close the shift',
             )
+        }
+    }
+
+    const handleSaveTransactionSettings = async (input: {
+        businessDate: string | null
+        reason: string
+    }) => {
+        if (!shift) return
+        setTxSettingsSaving(true)
+        try {
+            const updated = await setPosSessionBusinessDate(shift.id, {
+                businessDate: input.businessDate,
+                reason: input.reason,
+                setBy: cashierUserId,
+            })
+            setShift(updated)
+            setTxSettingsOpen(false)
+            notify(
+                'success',
+                'Transaction settings saved',
+                updated.businessDate
+                    ? `New sales will use ${updated.businessDate}.`
+                    : 'New sales will use today.',
+            )
+        } catch (error) {
+            notify(
+                'danger',
+                'Could not update settings',
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to update the POS business date',
+            )
+            throw error
+        } finally {
+            setTxSettingsSaving(false)
+        }
+    }
+
+    const handleCorrectTransactionDate = async (input: {
+        transactionDate: string
+        reason: string
+    }) => {
+        if (!correctDateTarget || !cashierUserId) {
+            throw new Error('Supervisor session is required.')
+        }
+        setCorrectDateSaving(true)
+        try {
+            const result = await correctPosTransactionDate(
+                correctDateTarget.salesOrderId,
+                {
+                    transactionDate: input.transactionDate,
+                    reason: input.reason,
+                    supervisorUserId: cashierUserId,
+                },
+            )
+            const skipped = result.linkedUpdates.filter(
+                (row) => row.status === 'SKIPPED',
+            ).length
+            setCorrectDateTarget(null)
+            await loadTransactions(true)
+            notify(
+                'success',
+                'Transaction date corrected',
+                skipped > 0
+                    ? `Updated to ${input.transactionDate}. ${skipped} linked posting date(s) kept immutable.`
+                    : `Updated to ${input.transactionDate}.`,
+            )
+        } catch (error) {
+            notify(
+                'danger',
+                'Could not correct date',
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to correct the transaction date',
+            )
+            throw error
+        } finally {
+            setCorrectDateSaving(false)
         }
     }
 
@@ -563,7 +672,9 @@ const POSDashboard = () => {
                 })
                 if (markNew && receiptsRef.current.length) {
                     const seen = new Set(receiptsRef.current.map(posReceiptKey))
-                    const added = rows.map(posReceiptKey).filter((key) => !seen.has(key))
+                    const added = rows
+                        .map(posReceiptKey)
+                        .filter((key) => !seen.has(key))
                     if (added.length) setNewReceiptKeys(new Set(added))
                 }
                 receiptsRef.current = rows
@@ -628,6 +739,35 @@ const POSDashboard = () => {
         }
     }
 
+    const handleVerifyPendingPayment = async (
+        row: PosReceipt,
+        paymentId: string,
+    ) => {
+        if (!cashierUserId) return
+        try {
+            const updated = await verifyPendingPayment(paymentId, cashierUserId)
+            if (receipt?.salesOrderId === row.salesOrderId) {
+                setReceipt(await getPosReceipt(row.salesOrderId))
+            }
+            await loadTransactions(true)
+            await loadShift()
+            notify(
+                'success',
+                'Payment verified',
+                `${updated.collectionNumber} was posted and the POS receivable was reduced.`,
+            )
+        } catch (error) {
+            notify(
+                'danger',
+                'Payment not verified',
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to verify the pending payment',
+            )
+        } finally {
+        }
+    }
+
     /** Finishes a sale whose checkout stopped after the order was recorded. */
     const handleCompletePending = async (row: PosReceipt) => {
         setCompletingId(row.salesOrderId)
@@ -679,6 +819,17 @@ const POSDashboard = () => {
             )
         } finally {
             setVoiding(false)
+        }
+    }
+
+    const handlePaymentCorrection = async () => {
+        setPaymentCorrectionSaving(true)
+        try {
+            setPaymentCorrectionTarget(null)
+            await loadTransactions(true)
+            await loadShift()
+        } finally {
+            setPaymentCorrectionSaving(false)
         }
     }
 
@@ -790,8 +941,23 @@ const POSDashboard = () => {
     )
 
     /** Preview of the amount due — the server quote owns the amount due. */
+    const lineDiscountAmount = quote?.lineDiscountAmount ?? 0
+    const quotedLineByCartKey = useMemo(() => {
+        const lines = new Map<
+            string,
+            PosQuote['lines'][number]
+        >()
+        for (const line of quote?.lines ?? []) {
+            const key = line.variantId
+                ? `${line.sku}#${line.variantId}`
+                : line.sku
+            lines.set(key, line)
+        }
+        return lines
+    }, [quote])
     const amountDue =
-        quote?.total ?? Number((subtotal - discountAmount).toFixed(2))
+        quote?.total ??
+        Number((subtotal - lineDiscountAmount - discountAmount).toFixed(2))
     const canCheckout =
         items.length > 0 &&
         amountDue > 0 &&
@@ -825,6 +991,7 @@ const POSDashboard = () => {
             )
             const result = await quotePosCart({
                 companyId,
+                branchId,
                 divisionId: RETAIL_DIVISION_ID,
                 discountAmount: discountAmount || undefined,
                 lines: priced.lines.map((line) => ({
@@ -853,7 +1020,7 @@ const POSDashboard = () => {
         } finally {
             setQuoting(false)
         }
-    }, [companyId, items, discountAmount])
+    }, [branchId, companyId, items, discountAmount])
 
     // Keep the quote in step with the cart.
     useEffect(() => {
@@ -1273,7 +1440,9 @@ const POSDashboard = () => {
                 ...(paymentMode ? { paymentMode } : {}),
                 ...(downPaymentType ? { downPaymentType } : {}),
                 ...(downPaymentPct !== undefined ? { downPaymentPct } : {}),
-                ...(downPaymentAmount !== undefined ? { downPaymentAmount } : {}),
+                ...(downPaymentAmount !== undefined
+                    ? { downPaymentAmount }
+                    : {}),
                 ...(dueDate ? { dueDate } : {}),
                 ...(remarks ? { remarks } : {}),
             })
@@ -1492,17 +1661,43 @@ const POSDashboard = () => {
                 size: 130,
                 meta: { className: 'text-right' },
                 cell: ({ row }) => {
-                    const unitPrice =
+                    const catalogUnitPrice =
                         row.original.variant?.unitPrice ??
                         row.original.product.basePrice
+                    const quotedLine = quotedLineByCartKey.get(
+                        posLineKey(row.original),
+                    )
+                    const unitPrice = quotedLine?.unitPrice ?? catalogUnitPrice
+                    const lineTotal = quotedLine?.lineTotal ?? row.original.itemTotal
+                    const automaticDiscount =
+                        quotedLine?.discountAmount ?? 0
                     return (
                         <div className="text-right">
                             <div className="whitespace-nowrap text-base font-bold tabular-nums heading-text">
-                                {formatPrice(row.original.itemTotal)}
+                                {formatPrice(lineTotal)}
                             </div>
-                            <div className="whitespace-nowrap text-xs text-gray-500 tabular-nums">
-                                {formatPrice(unitPrice)} each
-                            </div>
+                            {automaticDiscount > 0 ? (
+                                <>
+                                    <div className="whitespace-nowrap text-xs tabular-nums text-gray-500">
+                                        <span className="line-through">
+                                            {formatPrice(
+                                                quotedLine?.listUnitPrice ??
+                                                    catalogUnitPrice,
+                                            )}
+                                        </span>{' '}
+                                        {formatPrice(unitPrice)} each
+                                    </div>
+                                    <div className="whitespace-nowrap text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                        {quotedLine?.discountCode ??
+                                            'Automatic discount'}{' '}
+                                        −{formatPrice(automaticDiscount)} each
+                                    </div>
+                                </>
+                            ) : (
+                                <div className="whitespace-nowrap text-xs text-gray-500 tabular-nums">
+                                    {formatPrice(unitPrice)} each
+                                </div>
+                            )}
                         </div>
                     )
                 },
@@ -1527,7 +1722,13 @@ const POSDashboard = () => {
                 },
             },
         ],
-        [availableFor, increaseQuantity, removeItem, updateQuantity],
+        [
+            availableFor,
+            increaseQuantity,
+            quotedLineByCartKey,
+            removeItem,
+            updateQuantity,
+        ],
     )
 
     if (!hydrated || !branch) {
@@ -1589,8 +1790,8 @@ const POSDashboard = () => {
                                     Scan items
                                 </h3>
                                 <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                                    Scan with a USB barcode scanner at any time —
-                                    no need to click the field first. You can
+                                    Scan with a USB barcode scanner at any time
+                                    — no need to click the field first. You can
                                     also type the SKU or product name to search
                                     live, or scan with your device camera.
                                 </p>
@@ -1629,6 +1830,29 @@ const POSDashboard = () => {
                                             Tenders{' '}
                                             {collections?.tenderCount ?? 0}
                                         </span>
+                                        {shift.businessDate ? (
+                                            <span
+                                                className="rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:bg-amber-500/10 dark:text-amber-200"
+                                                title={
+                                                    shift.businessDateReason ??
+                                                    undefined
+                                                }
+                                            >
+                                                Biz date {shift.businessDate}
+                                            </span>
+                                        ) : null}
+                                        {canUpdate ? (
+                                            <Button
+                                                size="sm"
+                                                variant="plain"
+                                                icon={<HiOutlineCog />}
+                                                onClick={() =>
+                                                    setTxSettingsOpen(true)
+                                                }
+                                            >
+                                                Tx settings
+                                            </Button>
+                                        ) : null}
                                         <Button
                                             size="sm"
                                             variant="plain"
@@ -1926,11 +2150,18 @@ const POSDashboard = () => {
                             {items.length > 0 ? (
                                 <div className="text-right">
                                     <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
-                                        Subtotal
+                                        {lineDiscountAmount > 0
+                                            ? 'Items after discounts'
+                                            : 'Subtotal'}
                                     </div>
                                     <div className="text-lg font-bold tabular-nums heading-text">
-                                        {formatPrice(subtotal)}
+                                        {formatPrice(quote?.subtotal ?? subtotal)}
                                     </div>
+                                    {lineDiscountAmount > 0 ? (
+                                        <div className="text-xs tabular-nums text-gray-500 line-through">
+                                            {formatPrice(subtotal)}
+                                        </div>
+                                    ) : null}
                                 </div>
                             ) : null}
                         </div>
@@ -1978,6 +2209,7 @@ const POSDashboard = () => {
                         itemCount={itemCount}
                         lineCount={items.length}
                         subtotal={subtotal}
+                        lineDiscountAmount={lineDiscountAmount}
                         discountAmount={discountAmount}
                         onDiscountChange={setDiscountAmount}
                         amountDue={quote?.total ?? null}
@@ -2121,10 +2353,42 @@ const POSDashboard = () => {
                     setCollectTarget(row)
                     closeTransactions()
                 }}
+                onAccounting={(row) => {
+                    setAccountingTarget(row)
+                }}
+                onCorrectDate={
+                    canDelete ? (row) => setCorrectDateTarget(row) : undefined
+                }
+                onCorrectPayment={
+                    canCorrectPayment
+                        ? (row) => {
+                              setPaymentCorrectionTarget(row)
+                              closeTransactions()
+                          }
+                        : undefined
+                }
+                onVerifyPendingPayment={
+                    canUpdate
+                        ? (row, paymentId) =>
+                              void handleVerifyPendingPayment(row, paymentId)
+                        : undefined
+                }
                 onClose={closeTransactions}
                 completingId={completingId}
                 markingPaidId={markingPaidId}
                 formatPrice={formatPrice}
+            />
+            <PosTransactionAccountingDialog
+                isOpen={Boolean(accountingTarget)}
+                receipt={accountingTarget}
+                companyId={companyId}
+                canRetryPosting={canUpdate}
+                formatPrice={formatPrice}
+                onCollect={(row) => {
+                    setCollectTarget(row)
+                    setAccountingTarget(null)
+                }}
+                onClose={() => setAccountingTarget(null)}
             />
             <POSCollectionDialog
                 isOpen={Boolean(collectTarget)}
@@ -2151,6 +2415,32 @@ const POSDashboard = () => {
                     formatPrice={formatPrice}
                 />
             ) : null}
+
+            <POSPaymentCorrectionDialog
+                isOpen={Boolean(paymentCorrectionTarget)}
+                receipt={paymentCorrectionTarget}
+                posSessionId={shift?.id ?? null}
+                saving={paymentCorrectionSaving}
+                onCorrect={handlePaymentCorrection}
+                onClose={() => setPaymentCorrectionTarget(null)}
+                formatPrice={formatPrice}
+            />
+
+            <POSTransactionSettingsDialog
+                isOpen={txSettingsOpen}
+                shift={shift}
+                saving={txSettingsSaving}
+                onSave={handleSaveTransactionSettings}
+                onClose={() => setTxSettingsOpen(false)}
+            />
+
+            <POSCorrectTransactionDateDialog
+                isOpen={Boolean(correctDateTarget)}
+                receipt={correctDateTarget}
+                saving={correctDateSaving}
+                onCorrect={handleCorrectTransactionDate}
+                onClose={() => setCorrectDateTarget(null)}
+            />
 
             {/* Customer form — a customer who is not in the master yet. */}
             {customerDialogOpen ? (
@@ -2261,18 +2551,39 @@ const POSDashboard = () => {
 
                 {/* ── Cash section ── */}
                 <div className="mb-4 rounded-xl border border-gray-200 p-3 dark:border-gray-700">
-                    <h6 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">Cash</h6>
+                    <h6 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                        Cash
+                    </h6>
                     <div className="space-y-1 text-sm">
-                        <div className="flex justify-between"><span className="text-gray-500">Opening float</span><span className="tabular-nums font-semibold">{formatPrice(shift?.openingCash ?? 0)}</span></div>
-                        <div className="flex justify-between"><span className="text-gray-500">Cash tendered</span><span className="tabular-nums">{formatPrice(collections?.cashCollected ?? 0)}</span></div>
-                        <div className="flex justify-between"><span className="text-gray-500">Change given</span><span className="tabular-nums">− {formatPrice(collections?.cashChange ?? 0)}</span></div>
+                        <div className="flex justify-between">
+                            <span className="text-gray-500">Opening float</span>
+                            <span className="tabular-nums font-semibold">
+                                {formatPrice(shift?.openingCash ?? 0)}
+                            </span>
+                        </div>
+                        <div className="flex justify-between">
+                            <span className="text-gray-500">Cash tendered</span>
+                            <span className="tabular-nums">
+                                {formatPrice(collections?.cashCollected ?? 0)}
+                            </span>
+                        </div>
+                        <div className="flex justify-between">
+                            <span className="text-gray-500">Change given</span>
+                            <span className="tabular-nums">
+                                − {formatPrice(collections?.cashChange ?? 0)}
+                            </span>
+                        </div>
                         <div className="flex justify-between border-t border-gray-100 pt-1 font-semibold dark:border-gray-700">
                             <span>Expected cash in drawer</span>
-                            <span className="tabular-nums">{formatPrice(expectedCash)}</span>
+                            <span className="tabular-nums">
+                                {formatPrice(expectedCash)}
+                            </span>
                         </div>
                     </div>
                     <div className="mt-3">
-                        <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500">Counted cash</label>
+                        <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            Counted cash
+                        </label>
                         <NumericInput
                             placeholder="0.00"
                             thousandSeparator=","
@@ -2280,14 +2591,23 @@ const POSDashboard = () => {
                             fixedDecimalScale
                             allowNegative={false}
                             value={countedCash}
-                            onValueChange={(v) => setCountedCash(v.value ?? '0')}
+                            onValueChange={(v) =>
+                                setCountedCash(v.value ?? '0')
+                            }
                         />
                         {(() => {
-                            const variance = Number(countedCash || 0) - expectedCash
+                            const variance =
+                                Number(countedCash || 0) - expectedCash
                             return (
-                                <p className={`mt-1 text-xs font-semibold ${variance === 0 ? 'text-emerald-600' : variance > 0 ? 'text-amber-600' : 'text-red-600'}`}>
+                                <p
+                                    className={`mt-1 text-xs font-semibold ${variance === 0 ? 'text-emerald-600' : variance > 0 ? 'text-amber-600' : 'text-red-600'}`}
+                                >
                                     Variance: {formatPrice(variance)}
-                                    {variance === 0 ? ' ✓' : variance > 0 ? ' (over)' : ' (short)'}
+                                    {variance === 0
+                                        ? ' ✓'
+                                        : variance > 0
+                                          ? ' (over)'
+                                          : ' (short)'}
                                 </p>
                             )
                         })()}
@@ -2295,27 +2615,60 @@ const POSDashboard = () => {
                 </div>
 
                 {/* ── Non-cash collections ── */}
-                {collections && Object.keys(collections.net).filter(m => m !== 'CASH').length > 0 ? (
+                {collections &&
+                Object.keys(collections.net).filter((m) => m !== 'CASH')
+                    .length > 0 ? (
                     <div className="mb-4 rounded-xl border border-gray-200 p-3 dark:border-gray-700">
-                        <h6 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">Non-cash collections</h6>
+                        <h6 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            Non-cash collections
+                        </h6>
                         <table className="w-full text-sm">
                             <thead>
                                 <tr className="text-left text-[11px] uppercase tracking-wide text-gray-400">
                                     <th className="pb-1">Method</th>
-                                    <th className="pb-1 text-right">Collected</th>
+                                    <th className="pb-1 text-right">
+                                        Collected
+                                    </th>
                                     <th className="pb-1 text-right">Pending</th>
                                     <th className="pb-1 text-right">Net</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {Object.keys(collections.net).filter(m => m !== 'CASH').map(method => (
-                                    <tr key={method} className="border-t border-gray-100 dark:border-gray-700">
-                                        <td className="py-1 font-medium">{method.replace(/_/g, ' ')}</td>
-                                        <td className="py-1 text-right tabular-nums">{formatPrice(collections.collected[method] ?? 0)}</td>
-                                        <td className="py-1 text-right tabular-nums text-amber-600">{(collections.pending[method] ?? 0) > 0 ? formatPrice(collections.pending[method]) : '—'}</td>
-                                        <td className="py-1 text-right tabular-nums font-semibold">{formatPrice(collections.net[method] ?? 0)}</td>
-                                    </tr>
-                                ))}
+                                {Object.keys(collections.net)
+                                    .filter((m) => m !== 'CASH')
+                                    .map((method) => (
+                                        <tr
+                                            key={method}
+                                            className="border-t border-gray-100 dark:border-gray-700"
+                                        >
+                                            <td className="py-1 font-medium">
+                                                {method.replace(/_/g, ' ')}
+                                            </td>
+                                            <td className="py-1 text-right tabular-nums">
+                                                {formatPrice(
+                                                    collections.collected[
+                                                        method
+                                                    ] ?? 0,
+                                                )}
+                                            </td>
+                                            <td className="py-1 text-right tabular-nums text-amber-600">
+                                                {(collections.pending[method] ??
+                                                    0) > 0
+                                                    ? formatPrice(
+                                                          collections.pending[
+                                                              method
+                                                          ],
+                                                      )
+                                                    : '—'}
+                                            </td>
+                                            <td className="py-1 text-right tabular-nums font-semibold">
+                                                {formatPrice(
+                                                    collections.net[method] ??
+                                                        0,
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))}
                             </tbody>
                         </table>
                     </div>
@@ -2324,16 +2677,27 @@ const POSDashboard = () => {
                 {/* ── Receivables ── */}
                 {collections && collections.totalReceivable > 0 ? (
                     <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/50 p-3 dark:border-amber-500/30 dark:bg-amber-500/5">
-                        <h6 className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">Salary-loan receivables</h6>
-                        {Object.entries(collections.receivable).map(([method, amount]) => (
-                            <div key={method} className="flex justify-between text-sm">
-                                <span>{method.replace(/_/g, ' ')}</span>
-                                <span className="tabular-nums font-semibold">{formatPrice(amount)}</span>
-                            </div>
-                        ))}
+                        <h6 className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                            Salary-loan receivables
+                        </h6>
+                        {Object.entries(collections.receivable).map(
+                            ([method, amount]) => (
+                                <div
+                                    key={method}
+                                    className="flex justify-between text-sm"
+                                >
+                                    <span>{method.replace(/_/g, ' ')}</span>
+                                    <span className="tabular-nums font-semibold">
+                                        {formatPrice(amount)}
+                                    </span>
+                                </div>
+                            ),
+                        )}
                         <div className="mt-1 flex justify-between border-t border-amber-200 pt-1 text-sm font-semibold dark:border-amber-500/30">
                             <span>Total receivable</span>
-                            <span className="tabular-nums">{formatPrice(collections.totalReceivable)}</span>
+                            <span className="tabular-nums">
+                                {formatPrice(collections.totalReceivable)}
+                            </span>
                         </div>
                     </div>
                 ) : null}
@@ -2341,18 +2705,52 @@ const POSDashboard = () => {
                 {/* ── Summary ── */}
                 {collections ? (
                     <div className="mb-4 space-y-1 text-sm">
-                        <div className="flex justify-between"><span className="text-gray-500">Total collected</span><span className="tabular-nums font-semibold">{formatPrice(collections.totalCollected)}</span></div>
-                        <div className="flex justify-between"><span className="text-gray-500">Total pending</span><span className="tabular-nums text-amber-600">{formatPrice(collections.totalPending)}</span></div>
+                        <div className="flex justify-between">
+                            <span className="text-gray-500">
+                                Total collected
+                            </span>
+                            <span className="tabular-nums font-semibold">
+                                {formatPrice(collections.totalCollected)}
+                            </span>
+                        </div>
+                        <div className="flex justify-between">
+                            <span className="text-gray-500">Total pending</span>
+                            <span className="tabular-nums text-amber-600">
+                                {formatPrice(collections.totalPending)}
+                            </span>
+                        </div>
                         {collections.totalRefunded > 0 ? (
-                            <div className="flex justify-between"><span className="text-gray-500">Total refunded</span><span className="tabular-nums text-red-600">− {formatPrice(collections.totalRefunded)}</span></div>
+                            <div className="flex justify-between">
+                                <span className="text-gray-500">
+                                    Total refunded
+                                </span>
+                                <span className="tabular-nums text-red-600">
+                                    − {formatPrice(collections.totalRefunded)}
+                                </span>
+                            </div>
                         ) : null}
-                        <div className="flex justify-between"><span className="text-gray-500">Tenders processed</span><span className="tabular-nums">{collections.tenderCount}</span></div>
+                        <div className="flex justify-between">
+                            <span className="text-gray-500">
+                                Tenders processed
+                            </span>
+                            <span className="tabular-nums">
+                                {collections.tenderCount}
+                            </span>
+                        </div>
                     </div>
                 ) : null}
 
                 <div className="flex justify-end gap-2">
-                    <Button size="sm" onClick={() => setCloseShiftOpen(false)}>Cancel</Button>
-                    <Button size="sm" variant="solid" onClick={() => void handleCloseShift()}>Close shift</Button>
+                    <Button size="sm" onClick={() => setCloseShiftOpen(false)}>
+                        Cancel
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="solid"
+                        onClick={() => void handleCloseShift()}
+                    >
+                        Close shift
+                    </Button>
                 </div>
             </Dialog>
 

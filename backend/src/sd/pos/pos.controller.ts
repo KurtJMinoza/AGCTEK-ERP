@@ -9,6 +9,7 @@ import {
     Query,
 } from '@nestjs/common'
 import { RequirePermission } from '../../permissions/permission.guard'
+import { CurrentUser, type AuthRequestUser } from '../../auth/auth.decorator'
 import { PosCheckoutService } from './pos-checkout.service'
 import { PosCustomerService } from './pos-customer.service'
 import { PosVoidService } from './pos-void.service'
@@ -18,17 +19,24 @@ import { PosPaymentMethodService } from './pos-payment-method.service'
 import { PosRefundService, type CreatePosRefundInput } from './pos-refund.service'
 import { PosEmployeeService } from './pos-employee.service'
 import { PosCollectionService, type CollectPaymentInput } from './pos-collection.service'
+import { PosDepositService } from './pos-deposit.service'
+import { PosAccountingService } from './pos-accounting.service'
+import { PosPaymentCorrectionService } from './pos-payment-correction.service'
 import {
     ClosePosSessionDto,
     HoldPosSaleDto,
     ListPosHoldsQueryDto,
     ListPosSessionsQueryDto,
     OpenPosSessionDto,
+    SetPosSessionBusinessDateDto,
+    CorrectPosTransactionDateDto,
     PosCheckoutDto,
     PosCustomerDto,
     PosCompleteDto,
     PosQuoteDto,
     PosVoidDto,
+    PosPaymentCorrectionDto,
+    PosDepositDto,
 } from './dto/pos.dto'
 
 /**
@@ -49,7 +57,34 @@ export class PosController {
         private readonly refunds: PosRefundService,
         private readonly employees: PosEmployeeService,
         private readonly collections: PosCollectionService,
+        private readonly deposits: PosDepositService,
+        private readonly posAccounting: PosAccountingService,
+        private readonly paymentCorrections: PosPaymentCorrectionService,
     ) {}
+
+    @Get('orders/:id/accounting')
+    @RequirePermission('sd.pos', 'read')
+    getOrderAccounting(@Param('id') id: string) {
+        return this.posAccounting.getSaleAccounting(id)
+    }
+
+  @Post('orders/:id/accounting/reconcile')
+  @RequirePermission('sd.pos', 'update')
+  reconcileOrderAccounting(
+    @Param('id') id: string,
+    @Query('dryRun') dryRun?: string,
+  ) {
+        return this.posAccounting.reconcileSaleAccountingById(
+            id,
+            dryRun !== 'false',
+        )
+    }
+
+    @Post('deposits')
+    @RequirePermission('sd.pos', 'update')
+    recordCustomerDeposit(@Body() dto: PosDepositDto) {
+        return this.deposits.recordDeposit(dto)
+    }
 
     /** Search HR employees by name for salary-deduction checkout. */
     @Get('employees')
@@ -109,6 +144,16 @@ export class PosController {
         @Body() dto: Omit<CollectPaymentInput, 'salesOrderId'>,
     ) {
         return this.collections.collect({ ...dto, salesOrderId: id })
+    }
+
+    /** Verify a pending checkout tender and post it as an AR collection. */
+    @Post('payments/:id/verify')
+    @RequirePermission('sd.pos', 'update')
+    verifyPendingPayment(
+        @Param('id') id: string,
+        @Body() dto: { verifiedBy?: string },
+    ) {
+        return this.collections.verifyPendingPayment(id, dto.verifiedBy)
     }
 
     @Get('collections/:id/receipt')
@@ -185,6 +230,28 @@ export class PosController {
         @Body() dto: PosVoidDto,
     ) {
         return this.voids.voidSale(id, dto)
+    }
+
+    /** Preview the balanced payment/AR reclassification before posting it. */
+    @Post('orders/:id/payment-correction/preview')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'update')
+    previewPaymentCorrection(
+        @Param('id') id: string,
+        @Body() dto: PosPaymentCorrectionDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentCorrections.preview(id, dto, user)
+    }
+
+    /** Apply an authorized payment correction without changing posted revenue. */
+    @Post('orders/:id/payment-correction')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'update')
+    correctPayment(
+        @Param('id') id: string,
+        @Body() dto: PosPaymentCorrectionDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentCorrections.apply(id, dto, user)
     }
 
     /** Finish a sale whose checkout stopped before the stock left the shelf. */
@@ -272,6 +339,40 @@ export class PosController {
         @Body() dto: ClosePosSessionDto,
     ) {
         return this.sessions.close(id, dto)
+    }
+
+    /**
+     * Cashier transaction settings: set/clear the business date for new sales
+     * in an open shift (backdating forgotten encodings).
+     */
+    @Patch('sessions/:id/business-date')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'update')
+    setSessionBusinessDate(
+        @Param('id') id: string,
+        @Body() dto: SetPosSessionBusinessDateDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.sessions.setBusinessDate(id, {
+            ...dto,
+            setBy: dto.setBy ?? user?.id,
+        })
+    }
+
+    /**
+     * Supervisor correction of a completed POS receipt's commercial date,
+     * cascading linked MM/FICO document dates where safe.
+     */
+    @Post('receipts/:id/correct-transaction-date')
+    @RequirePermission(['sd.pos', 'sd.sales-orders'], 'delete')
+    correctTransactionDate(
+        @Param('id') id: string,
+        @Body() dto: CorrectPosTransactionDateDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.checkout.correctTransactionDate(id, {
+            ...dto,
+            supervisorUserId: dto.supervisorUserId || user?.id || '',
+        })
     }
 
     /** Park the current cart while another customer is served. */

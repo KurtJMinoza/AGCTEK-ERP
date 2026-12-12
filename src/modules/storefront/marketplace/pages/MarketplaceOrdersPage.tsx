@@ -32,6 +32,8 @@ import Select from '@/components/ui/Select'
 import { FormItem } from '@/components/ui/Form'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import MarketplaceHeader from '../components/MarketplaceHeader'
+import MarketplacePageHeading from '../components/MarketplacePageHeading'
+import { MarketplaceFooter } from '../components/MarketplaceLandingSections'
 import {
     CUSTOMER_CANCEL_REASONS,
     PAYMENT_METHOD_LABEL,
@@ -138,10 +140,16 @@ const orderBucket = (
     order: SalesOrderRecord,
     tracking: OrderTracking | undefined,
 ): Exclude<OrdersFilter, 'all'> => {
-    if (order.status === 'Cancelled' || tracking?.customerStatus === 'CANCELLED')
+    if (
+        order.status === 'Cancelled' ||
+        tracking?.customerStatus === 'CANCELLED'
+    )
         return 'Cancelled'
     if (order.status === 'Completed') return 'Completed'
-    if (order.status === 'Delivered' || tracking?.customerStatus === 'DELIVERED')
+    if (
+        order.status === 'Delivered' ||
+        tracking?.customerStatus === 'DELIVERED'
+    )
         return 'Delivered'
     if (tracking?.customerStatus === 'IN_TRANSIT') return 'In Transit'
     return 'Pending Delivery'
@@ -202,7 +210,8 @@ const ReturnsFeed = ({
                                     {request.requestNumber}
                                 </span>
                                 <span className="text-xs text-gray-400">
-                                    Order #{request.salesOrder?.orderNumber ?? '—'}
+                                    Order #
+                                    {request.salesOrder?.orderNumber ?? '—'}
                                 </span>
                             </div>
                             <p className="mt-0.5 text-xs text-gray-400">
@@ -215,7 +224,8 @@ const ReturnsFeed = ({
                             </span>
                             {request.refundStatus !== 'NONE' && (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 ring-1 ring-sky-200">
-                                    Refund: {request.refundStatus.replace(/_/g, ' ')}
+                                    Refund:{' '}
+                                    {request.refundStatus.replace(/_/g, ' ')}
                                 </span>
                             )}
                         </div>
@@ -237,10 +247,11 @@ const ReturnsFeed = ({
                                     </p>
                                     <p className="text-[11px] text-gray-400">
                                         Reason:{' '}
-                                        {(line.reason ?? request.reason ?? '—').replace(
-                                            /_/g,
-                                            ' ',
-                                        )}
+                                        {(
+                                            line.reason ??
+                                            request.reason ??
+                                            '—'
+                                        ).replace(/_/g, ' ')}
                                     </p>
                                 </div>
                                 <span className="shrink-0 text-sm font-semibold text-gray-700">
@@ -269,7 +280,10 @@ const ReturnsFeed = ({
                             {request.refunds[0].creditMemo ? (
                                 <span className="text-shop-700">
                                     Credit memo{' '}
-                                    {request.refunds[0].creditMemo.creditMemoNumber}
+                                    {
+                                        request.refunds[0].creditMemo
+                                            .creditMemoNumber
+                                    }
                                 </span>
                             ) : null}
                         </div>
@@ -336,9 +350,9 @@ const MarketplaceOrdersPage = () => {
     const [view, setView] = useState<'orders' | 'returns'>(() =>
         searchParams.get('view') === 'returns' ? 'returns' : 'orders',
     )
-    const [returns, setReturns] = useState<CustomerReturnRequestRecord[] | null>(
-        null,
-    )
+    const [returns, setReturns] = useState<
+        CustomerReturnRequestRecord[] | null
+    >(null)
     const [returnsLoading, setReturnsLoading] = useState(false)
 
     useEffect(() => {
@@ -360,9 +374,13 @@ const MarketplaceOrdersPage = () => {
         }
     }, [view, sessionToken])
 
-    const [returnOrder, setReturnOrder] = useState<SalesOrderRecord | null>(null)
+    const [returnOrder, setReturnOrder] = useState<SalesOrderRecord | null>(
+        null,
+    )
     const [returnMessage, setReturnMessage] = useState<string | null>(null)
-    const [cancelOrder, setCancelOrder] = useState<SalesOrderRecord | null>(null)
+    const [cancelOrder, setCancelOrder] = useState<SalesOrderRecord | null>(
+        null,
+    )
     const [cancelReason, setCancelReason] = useState<string>(
         CUSTOMER_CANCEL_REASONS[0],
     )
@@ -396,7 +414,10 @@ const MarketplaceOrdersPage = () => {
         () =>
             new Map(
                 myReviews.map((review) => [
-                    productLookupKey(review.product.divisionId, review.product.sku),
+                    productLookupKey(
+                        review.product.divisionId,
+                        review.product.sku,
+                    ),
                     review,
                 ]),
             ),
@@ -435,7 +456,11 @@ const MarketplaceOrdersPage = () => {
                                 return [
                                     t.orderId,
                                     kept?.map
-                                        ? { ...t, destination: kept.destination, map: kept.map }
+                                        ? {
+                                              ...t,
+                                              destination: kept.destination,
+                                              map: kept.map,
+                                          }
                                         : t,
                                 ]
                             }),
@@ -449,7 +474,9 @@ const MarketplaceOrdersPage = () => {
             }
         } catch (err) {
             setError(
-                err instanceof Error ? err.message : 'Unable to load your orders',
+                err instanceof Error
+                    ? err.message
+                    : 'Unable to load your orders',
             )
         } finally {
             setLoading(false)
@@ -469,7 +496,8 @@ const MarketplaceOrdersPage = () => {
                 const fresh = await getOrderTracking(orderId, sessionToken)
                 setTrackingById((prev) => ({ ...prev, [orderId]: fresh }))
             } catch (err) {
-                if (err instanceof RetailSessionExpiredError) setError(err.message)
+                if (err instanceof RetailSessionExpiredError)
+                    setError(err.message)
             } finally {
                 setTrackingLoadingId(null)
             }
@@ -486,22 +514,35 @@ const MarketplaceOrdersPage = () => {
             if (!sessionToken) return
             setSharingId(orderId)
             try {
-                const { token } = await createOrderTrackingLink(orderId, sessionToken)
+                const { token } = await createOrderTrackingLink(
+                    orderId,
+                    sessionToken,
+                )
                 const url = `${window.location.origin}${marketplaceTrackHref(token)}`
                 if (typeof navigator.share === 'function') {
                     try {
                         await navigator.share({ title: 'Track my order', url })
                         return
                     } catch (err) {
-                        if (err instanceof DOMException && err.name === 'AbortError') return
+                        if (
+                            err instanceof DOMException &&
+                            err.name === 'AbortError'
+                        )
+                            return
                     }
                 }
                 await navigator.clipboard.writeText(url)
                 setSharedId(orderId)
                 window.setTimeout(() => setSharedId(null), 2500)
             } catch (err) {
-                if (err instanceof RetailSessionExpiredError) setError(err.message)
-                else setError(err instanceof Error ? err.message : 'Unable to share tracking')
+                if (err instanceof RetailSessionExpiredError)
+                    setError(err.message)
+                else
+                    setError(
+                        err instanceof Error
+                            ? err.message
+                            : 'Unable to share tracking',
+                    )
             } finally {
                 setSharingId(null)
             }
@@ -518,10 +559,14 @@ const MarketplaceOrdersPage = () => {
         const id = window.setInterval(() => {
             getOrderTracking(expandedId, sessionToken)
                 .then((fresh) =>
-                    setTrackingById((prev) => ({ ...prev, [expandedId]: fresh })),
+                    setTrackingById((prev) => ({
+                        ...prev,
+                        [expandedId]: fresh,
+                    })),
                 )
                 .catch((err) => {
-                    if (err instanceof RetailSessionExpiredError) setError(err.message)
+                    if (err instanceof RetailSessionExpiredError)
+                        setError(err.message)
                 })
         }, TRACKING_POLL_MS)
         return () => window.clearInterval(id)
@@ -635,7 +680,7 @@ const MarketplaceOrdersPage = () => {
 
     if (!signedInClient) {
         return (
-            <div className="min-h-screen bg-gray-50 flex flex-col">
+            <div className="min-h-screen bg-shop-50 flex flex-col">
                 <MarketplaceHeader />
                 <div className="mx-auto flex flex-1 w-full max-w-md flex-col items-center justify-center gap-5 px-4 py-16 text-center">
                     <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-shop-50 text-shop-600 shadow-inner">
@@ -646,8 +691,8 @@ const MarketplaceOrdersPage = () => {
                             Track Your Orders
                         </h1>
                         <p className="mt-1.5 text-sm text-gray-500 leading-relaxed">
-                            Sign in to your account to review live delivery status,
-                            order history, and receipts.
+                            Sign in to your account to review live delivery
+                            status, order history, and receipts.
                         </p>
                     </div>
                     <Link
@@ -665,60 +710,53 @@ const MarketplaceOrdersPage = () => {
     }
 
     return (
-        <div className="min-h-screen bg-[#f8fafc] text-gray-700 flex flex-col antialiased">
+        <div className="flex min-h-screen flex-col bg-shop-50 text-shop-900 antialiased">
             <MarketplaceHeader />
 
-            <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-                {/* Breadcrumbs & Page Header */}
-                <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                    <div>
-                        <nav className="flex items-center gap-2 text-xs font-medium text-gray-400 mb-1.5">
+            <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+                <MarketplacePageHeading
+                    eyebrow="Purchase history"
+                    title="My Orders"
+                    subtitle={
+                        <span>
+                            Logged in as{' '}
+                            <span className="font-semibold text-shop-700">
+                                {signedInClient.fullName ??
+                                    signedInClient.email}
+                            </span>
+                        </span>
+                    }
+                    actions={
+                        <>
+                            <span className="rounded-full bg-shop-100 px-2.5 py-1 text-xs font-semibold text-shop-800">
+                                {summary.total}{' '}
+                                {summary.total === 1 ? 'Order' : 'Orders'}
+                            </span>
+                            <Button
+                                size="sm"
+                                loading={loading}
+                                icon={
+                                    <HiOutlineRefresh
+                                        className={
+                                            loading ? 'animate-spin' : ''
+                                        }
+                                    />
+                                }
+                                onClick={() => void load()}
+                                className="!rounded-xl !border-shop-200 !bg-white text-shop-700 shadow-sm hover:!bg-shop-50"
+                            >
+                                Refresh
+                            </Button>
                             <Link
                                 href={MARKETPLACE_PATH}
-                                className="hover:text-shop-600 transition-colors"
+                                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-shop-950 px-4 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-shop-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-shop-500 focus-visible:ring-offset-2"
                             >
-                                Shop
+                                <HiOutlineShoppingBag className="text-sm" />
+                                Browse Shop
                             </Link>
-                            <span>/</span>
-                            <span className="text-gray-700 font-semibold">
-                                My Orders
-                            </span>
-                        </nav>
-                        <div className="flex items-center gap-3">
-                            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-gray-900">
-                                My Orders
-                            </h1>
-                            <span className="rounded-full bg-shop-100/80 px-2.5 py-0.5 text-xs font-bold text-shop-800">
-                                {summary.total} {summary.total === 1 ? 'Order' : 'Orders'}
-                            </span>
-                        </div>
-                        <p className="mt-0.5 text-sm text-gray-500">
-                            Logged in as{' '}
-                            <span className="font-semibold text-gray-800">
-                                {signedInClient.fullName ?? signedInClient.email}
-                            </span>
-                        </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                        <Button
-                            size="sm"
-                            loading={loading}
-                            icon={<HiOutlineRefresh className={loading ? 'animate-spin' : ''} />}
-                            onClick={() => void load()}
-                            className="!rounded-xl !border-gray-200 !bg-white hover:!bg-gray-50 text-gray-700 shadow-sm"
-                        >
-                            Refresh
-                        </Button>
-                        <Link
-                            href={MARKETPLACE_PATH}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-shop-600 to-leaf-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:from-shop-700 hover:to-leaf-700 transition-all"
-                        >
-                            <HiOutlineShoppingBag className="text-sm" />
-                            Browse Shop
-                        </Link>
-                    </div>
-                </div>
+                        </>
+                    }
+                />
 
                 {/* Elevated Metric Cards */}
                 <div className="mb-8 grid grid-cols-2 gap-3.5 sm:grid-cols-4">
@@ -840,7 +878,8 @@ const MarketplaceOrdersPage = () => {
                     <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar rounded-2xl bg-gray-100/90 p-1.5">
                         {FILTERS.map((tabKey) => {
                             const config = FILTER_CONFIG[tabKey]
-                            const isActive = view === 'orders' && filter === tabKey
+                            const isActive =
+                                view === 'orders' && filter === tabKey
                             const count = countFor(tabKey)
                             const TabIcon = config.icon
 
@@ -883,7 +922,9 @@ const MarketplaceOrdersPage = () => {
                             type="button"
                             onClick={() =>
                                 setView((current) =>
-                                    current === 'returns' ? 'orders' : 'returns',
+                                    current === 'returns'
+                                        ? 'orders'
+                                        : 'returns',
                                 )
                             }
                             className={`flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all duration-200 ${
@@ -921,482 +962,664 @@ const MarketplaceOrdersPage = () => {
                     />
                 ) : (
                     <>
-                    {/* Orders Content Feed */}
-                {loading && !orders ? (
-                    <div className="flex h-64 flex-col items-center justify-center gap-3">
-                        <Spinner size="lg" />
-                        <span className="text-xs font-medium text-gray-400">
-                            Loading your orders...
-                        </span>
-                    </div>
-                ) : visibleOrders.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-gray-200 bg-white py-16 px-4 text-center shadow-sm">
-                        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gray-50 text-gray-400 mb-3">
-                            <HiOutlineClipboardList className="text-3xl" />
-                        </div>
-                        <h3 className="text-base font-bold text-gray-900">
-                            No {FILTER_CONFIG[filter].label.toLowerCase()} found
-                        </h3>
-                        <p className="mt-1 max-w-sm text-xs text-gray-500 leading-relaxed">
-                            {searchQuery
-                                ? `No orders matched "${searchQuery}". Try a different keyword.`
-                                : "You haven't placed any orders in this category yet."}
-                        </p>
-                        <Link
-                            href={MARKETPLACE_PATH}
-                            className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-shop-600 to-leaf-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:from-shop-700 hover:to-leaf-700 transition-all hover:scale-105"
-                        >
-                            <HiOutlineShoppingBag className="text-sm" />
-                            Start shopping now
-                        </Link>
-                    </div>
-                ) : (
-                    <div className="space-y-5">
-                        {visibleOrders.map((order) => {
-                            const payment = order.payment
-                            const ship = order.shippingAddress
-                            const tracking = trackingById[order.id]
-                            const bucket =
-                                bucketById.get(order.id) ?? 'Pending Delivery'
-                            const isPending = bucket === 'Pending Delivery'
-                            const isDelivered =
-                                order.status === 'Delivered' ||
-                                order.status === 'Completed'
-                            const canReview = Boolean(sessionToken) && isDelivered
-                            // Backend allows one pending (REQUESTED) return per order.
-                            const canRequestReturn =
-                                canReview &&
-                                !order.customerReturns?.some(
-                                    (r) => r.status === 'REQUESTED',
-                                )
-                            const expanded = expandedId === order.id
-                            const currentCheckpoint = tracking?.checkpoints.find(
-                                (c) => c.current,
-                            )
-
-                            return (
-                                <article
-                                    key={order.id}
-                                    className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm hover:shadow-md transition-all duration-200"
+                        {/* Orders Content Feed */}
+                        {loading && !orders ? (
+                            <div className="flex h-64 flex-col items-center justify-center gap-3">
+                                <Spinner size="lg" />
+                                <span className="text-xs font-medium text-gray-400">
+                                    Loading your orders...
+                                </span>
+                            </div>
+                        ) : visibleOrders.length === 0 ? (
+                            <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-gray-200 bg-white py-16 px-4 text-center shadow-sm">
+                                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-gray-50 text-gray-400 mb-3">
+                                    <HiOutlineClipboardList className="text-3xl" />
+                                </div>
+                                <h3 className="text-base font-bold text-gray-900">
+                                    No{' '}
+                                    {FILTER_CONFIG[filter].label.toLowerCase()}{' '}
+                                    found
+                                </h3>
+                                <p className="mt-1 max-w-sm text-xs text-gray-500 leading-relaxed">
+                                    {searchQuery
+                                        ? `No orders matched "${searchQuery}". Try a different keyword.`
+                                        : "You haven't placed any orders in this category yet."}
+                                </p>
+                                <Link
+                                    href={MARKETPLACE_PATH}
+                                    className="mt-5 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-shop-600 to-leaf-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:from-shop-700 hover:to-leaf-700 transition-all hover:scale-105"
                                 >
-                                    {/* Order Top Ribbon */}
-                                    <div className="border-b border-gray-100 bg-gray-50/80 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                                        <div className="flex flex-wrap items-center gap-3 text-xs">
-                                            <div className="flex items-center gap-1.5">
-                                                <span className="font-mono font-bold text-gray-900 text-sm">
-                                                    #{order.orderId}
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => copyOrderNumber(order.orderId)}
-                                                    className="rounded p-1 text-gray-400 hover:bg-gray-200/60 hover:text-gray-700 transition-colors"
-                                                    title="Copy order number"
-                                                >
-                                                    {copiedOrderId === order.orderId ? (
-                                                        <HiOutlineCheck className="text-shop-600 text-sm" />
-                                                    ) : (
-                                                        <HiOutlineDuplicate className="text-sm" />
-                                                    )}
-                                                </button>
-                                            </div>
+                                    <HiOutlineShoppingBag className="text-sm" />
+                                    Start shopping now
+                                </Link>
+                            </div>
+                        ) : (
+                            <div className="space-y-5">
+                                {visibleOrders.map((order) => {
+                                    const payment = order.payment
+                                    const ship = order.shippingAddress
+                                    const tracking = trackingById[order.id]
+                                    const bucket =
+                                        bucketById.get(order.id) ??
+                                        'Pending Delivery'
+                                    const isPending =
+                                        bucket === 'Pending Delivery'
+                                    const isDelivered =
+                                        order.status === 'Delivered' ||
+                                        order.status === 'Completed'
+                                    const canReview =
+                                        Boolean(sessionToken) && isDelivered
+                                    // Backend allows one pending (REQUESTED) return per order.
+                                    const canRequestReturn =
+                                        canReview &&
+                                        !order.customerReturns?.some(
+                                            (r) => r.status === 'REQUESTED',
+                                        )
+                                    const expanded = expandedId === order.id
+                                    const currentCheckpoint =
+                                        tracking?.checkpoints.find(
+                                            (c) => c.current,
+                                        )
 
-                                            <span className="text-gray-300">|</span>
-
-                                            <span className="text-gray-500 flex items-center gap-1">
-                                                <HiOutlineClock className="text-xs text-gray-400" />
-                                                {formatDate(order.createdAt)}
-                                            </span>
-
-                                            <span className="text-gray-300">|</span>
-
-                                            <span className="text-gray-500">
-                                                Sold by{' '}
-                                                <span className="font-semibold text-gray-800">
-                                                    {order.company?.name || 'Amalgated Shop'}
-                                                </span>
-                                            </span>
-                                        </div>
-
-                                        {/* Status Tag Pill */}
-                                        <div className="flex items-center gap-2">
-                                            <OrderStatusPill
-                                                tracking={tracking}
-                                                bucket={bucket}
-                                            />
-                                        </div>
-                                    </div>
-
-                                    {/* Order Tracking */}
-                                    <div className="px-5 py-3 border-b border-gray-50 bg-white">
-                                        {tracking && (
-                                            <div className="mb-2">
-                                                <OrderProgressStepper
-                                                    checkpoints={tracking.checkpoints}
-                                                />
-                                            </div>
-                                        )}
-                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="min-w-0 text-xs text-gray-500">
-                                                {currentCheckpoint ? (
-                                                    <>
-                                                        <span className="font-semibold text-gray-800">
-                                                            {currentCheckpoint.label}
+                                    return (
+                                        <article
+                                            key={order.id}
+                                            className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm hover:shadow-md transition-all duration-200"
+                                        >
+                                            {/* Order Top Ribbon */}
+                                            <div className="border-b border-gray-100 bg-gray-50/80 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                                                <div className="flex flex-wrap items-center gap-3 text-xs">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="font-mono font-bold text-gray-900 text-sm">
+                                                            #{order.orderId}
                                                         </span>
-                                                        {currentCheckpoint.at && (
-                                                            <> · {formatDate(currentCheckpoint.at)}</>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                copyOrderNumber(
+                                                                    order.orderId,
+                                                                )
+                                                            }
+                                                            className="rounded p-1 text-gray-400 hover:bg-gray-200/60 hover:text-gray-700 transition-colors"
+                                                            title="Copy order number"
+                                                        >
+                                                            {copiedOrderId ===
+                                                            order.orderId ? (
+                                                                <HiOutlineCheck className="text-shop-600 text-sm" />
+                                                            ) : (
+                                                                <HiOutlineDuplicate className="text-sm" />
+                                                            )}
+                                                        </button>
+                                                    </div>
+
+                                                    <span className="text-gray-300">
+                                                        |
+                                                    </span>
+
+                                                    <span className="text-gray-500 flex items-center gap-1">
+                                                        <HiOutlineClock className="text-xs text-gray-400" />
+                                                        {formatDate(
+                                                            order.createdAt,
                                                         )}
-                                                    </>
-                                                ) : (
-                                                    'Tracking details unavailable'
-                                                )}
+                                                    </span>
+
+                                                    <span className="text-gray-300">
+                                                        |
+                                                    </span>
+
+                                                    <span className="text-gray-500">
+                                                        Sold by{' '}
+                                                        <span className="font-semibold text-gray-800">
+                                                            {order.company
+                                                                ?.name ||
+                                                                'Amalgated Shop'}
+                                                        </span>
+                                                    </span>
+                                                </div>
+
+                                                {/* Status Tag Pill */}
+                                                <div className="flex items-center gap-2">
+                                                    <OrderStatusPill
+                                                        tracking={tracking}
+                                                        bucket={bucket}
+                                                    />
+                                                </div>
                                             </div>
-                                            {sessionToken && (
-                                                <div className="flex items-center gap-1">
-                                                    {tracking &&
-                                                        tracking.customerStatus !== 'CANCELLED' && (
+
+                                            {/* Order Tracking */}
+                                            <div className="px-5 py-3 border-b border-gray-50 bg-white">
+                                                {tracking && (
+                                                    <div className="mb-2">
+                                                        <OrderProgressStepper
+                                                            checkpoints={
+                                                                tracking.checkpoints
+                                                            }
+                                                        />
+                                                    </div>
+                                                )}
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="min-w-0 text-xs text-gray-500">
+                                                        {currentCheckpoint ? (
+                                                            <>
+                                                                <span className="font-semibold text-gray-800">
+                                                                    {
+                                                                        currentCheckpoint.label
+                                                                    }
+                                                                </span>
+                                                                {currentCheckpoint.at && (
+                                                                    <>
+                                                                        {' '}
+                                                                        ·{' '}
+                                                                        {formatDate(
+                                                                            currentCheckpoint.at,
+                                                                        )}
+                                                                    </>
+                                                                )}
+                                                            </>
+                                                        ) : (
+                                                            'Tracking details unavailable'
+                                                        )}
+                                                    </div>
+                                                    {sessionToken && (
+                                                        <div className="flex items-center gap-1">
+                                                            {tracking &&
+                                                                tracking.customerStatus !==
+                                                                    'CANCELLED' && (
+                                                                    <Button
+                                                                        size="xs"
+                                                                        variant="plain"
+                                                                        loading={
+                                                                            sharingId ===
+                                                                            order.id
+                                                                        }
+                                                                        icon={
+                                                                            sharedId ===
+                                                                            order.id ? (
+                                                                                <HiOutlineCheck />
+                                                                            ) : (
+                                                                                <HiOutlineShare />
+                                                                            )
+                                                                        }
+                                                                        onClick={() =>
+                                                                            void shareTracking(
+                                                                                order.id,
+                                                                            )
+                                                                        }
+                                                                        className="!rounded-lg font-semibold !text-gray-600 hover:!bg-gray-100"
+                                                                    >
+                                                                        {sharedId ===
+                                                                        order.id
+                                                                            ? 'Link copied'
+                                                                            : 'Share tracking'}
+                                                                    </Button>
+                                                                )}
                                                             <Button
                                                                 size="xs"
                                                                 variant="plain"
-                                                                loading={sharingId === order.id}
+                                                                loading={
+                                                                    trackingLoadingId ===
+                                                                    order.id
+                                                                }
                                                                 icon={
-                                                                    sharedId === order.id ? (
-                                                                        <HiOutlineCheck />
-                                                                    ) : (
-                                                                        <HiOutlineShare />
+                                                                    <HiOutlineTruck />
+                                                                }
+                                                                onClick={() =>
+                                                                    void toggleTracking(
+                                                                        order.id,
                                                                     )
                                                                 }
-                                                                onClick={() => void shareTracking(order.id)}
-                                                                className="!rounded-lg font-semibold !text-gray-600 hover:!bg-gray-100"
+                                                                className="!rounded-lg font-semibold !text-shop-700 hover:!bg-shop-50"
                                                             >
-                                                                {sharedId === order.id
-                                                                    ? 'Link copied'
-                                                                    : 'Share tracking'}
+                                                                {expanded
+                                                                    ? 'Hide tracking'
+                                                                    : 'Track order'}
                                                             </Button>
-                                                        )}
-                                                    <Button
-                                                        size="xs"
-                                                        variant="plain"
-                                                        loading={trackingLoadingId === order.id}
-                                                        icon={<HiOutlineTruck />}
-                                                        onClick={() => void toggleTracking(order.id)}
-                                                        className="!rounded-lg font-semibold !text-shop-700 hover:!bg-shop-50"
-                                                    >
-                                                        {expanded ? 'Hide tracking' : 'Track order'}
-                                                    </Button>
-                                                </div>
-                                            )}
-                                        </div>
-                                        {expanded &&
-                                            tracking?.customerStatus === 'IN_TRANSIT' &&
-                                            tracking.map && (
-                                            <div className="mt-4">
-                                                <DeliveryMapPanel tracking={tracking} />
-                                            </div>
-                                        )}
-                                        {expanded && tracking?.courier && (
-                                            <div className="mt-4">
-                                                <CourierTrackingPanel tracking={tracking} />
-                                            </div>
-                                        )}
-                                        {expanded && tracking && (
-                                            <div className="mt-4 pl-1">
-                                                <OrderTrackingTimeline
-                                                    checkpoints={tracking.checkpoints}
-                                                />
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    {/* Products Line Items */}
-                                    <div className="px-5 py-4 divide-y divide-gray-100">
-                                        {order.lines.map((line) => {
-                                            const product = productsByKey.get(
-                                                productLookupKey(
-                                                    line.divisionId,
-                                                    line.sku === '—' ? '' : line.sku,
-                                                ),
-                                            )
-                                            const image =
-                                                line.productImage || product?.imageUrl
-                                            const review = reviewByProduct.get(
-                                                productLookupKey(
-                                                    line.divisionId ?? order.divisionId,
-                                                    line.sku,
-                                                ),
-                                            )
-
-                                            return (
-                                                <div
-                                                    key={line.lineId}
-                                                    className="flex items-center gap-4 py-3.5 first:pt-0 last:pb-0"
-                                                >
-                                                    {image ? (
-                                                        <img
-                                                            src={image}
-                                                            alt={line.productName ?? line.name}
-                                                            className="h-16 w-16 shrink-0 rounded-xl border border-gray-100 bg-gray-50 object-cover shadow-sm"
-                                                        />
-                                                    ) : (
-                                                        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-gray-100 bg-gray-50 text-gray-300">
-                                                            <HiOutlineShoppingBag className="text-2xl" />
                                                         </div>
                                                     )}
-
-                                                    <div className="min-w-0 flex-1">
-                                                        <h4 className="truncate text-sm font-semibold text-gray-900">
-                                                            {line.productName ?? line.name}
-                                                        </h4>
-                                                        {line.variantName &&
-                                                            line.variantName.trim().toLowerCase() !==
-                                                                (line.productName ?? line.name)
-                                                                    .trim()
-                                                                    .toLowerCase() && (
-                                                                <span className="inline-block mt-0.5 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">
-                                                                    {line.variantName}
-                                                                </span>
-                                                            )}
-                                                        <div className="mt-1 flex items-center gap-2 text-xs text-gray-500 font-mono">
-                                                            <span>SKU: {line.sku}</span>
-                                                            <span>·</span>
-                                                            <span>
-                                                                {line.quantity} × {formatPrice(line.unitPrice)}
-                                                            </span>
+                                                </div>
+                                                {expanded &&
+                                                    tracking?.customerStatus ===
+                                                        'IN_TRANSIT' &&
+                                                    tracking.map && (
+                                                        <div className="mt-4">
+                                                            <DeliveryMapPanel
+                                                                tracking={
+                                                                    tracking
+                                                                }
+                                                            />
                                                         </div>
+                                                    )}
+                                                {expanded &&
+                                                    tracking?.courier && (
+                                                        <div className="mt-4">
+                                                            <CourierTrackingPanel
+                                                                tracking={
+                                                                    tracking
+                                                                }
+                                                            />
+                                                        </div>
+                                                    )}
+                                                {expanded && tracking && (
+                                                    <div className="mt-4 pl-1">
+                                                        <OrderTrackingTimeline
+                                                            checkpoints={
+                                                                tracking.checkpoints
+                                                            }
+                                                        />
+                                                    </div>
+                                                )}
+                                            </div>
 
-                                                        {/* Sales Return status under the item */}
-                                                        {order.customerReturns
-                                                            ?.filter((r) =>
-                                                                r.lines.some(
-                                                                    (rl) =>
-                                                                        rl.salesOrderLineId ===
-                                                                        line.lineId,
-                                                                ),
-                                                            )
-                                                            .map((r) => (
-                                                                <div
-                                                                    key={r.id}
-                                                                    className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]"
-                                                                >
-                                                                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-700 ring-1 ring-amber-200">
-                                                                        <HiOutlineReply className="text-[11px]" />
-                                                                        Return:{' '}
-                                                                        {r.status.replace(/_/g, ' ')}
-                                                                    </span>
-                                                                    {r.refundStatus !== 'NONE' && (
-                                                                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 font-semibold text-sky-700 ring-1 ring-sky-200">
-                                                                            Refund:{' '}
-                                                                            {r.refundStatus.replace(/_/g, ' ')}
+                                            {/* Products Line Items */}
+                                            <div className="px-5 py-4 divide-y divide-gray-100">
+                                                {order.lines.map((line) => {
+                                                    const product =
+                                                        productsByKey.get(
+                                                            productLookupKey(
+                                                                line.divisionId,
+                                                                line.sku === '—'
+                                                                    ? ''
+                                                                    : line.sku,
+                                                            ),
+                                                        )
+                                                    const image =
+                                                        line.productImage ||
+                                                        product?.imageUrl
+                                                    const review =
+                                                        reviewByProduct.get(
+                                                            productLookupKey(
+                                                                line.divisionId ??
+                                                                    order.divisionId,
+                                                                line.sku,
+                                                            ),
+                                                        )
+
+                                                    return (
+                                                        <div
+                                                            key={line.lineId}
+                                                            className="flex items-center gap-4 py-3.5 first:pt-0 last:pb-0"
+                                                        >
+                                                            {image ? (
+                                                                <img
+                                                                    src={image}
+                                                                    alt={
+                                                                        line.productName ??
+                                                                        line.name
+                                                                    }
+                                                                    className="h-16 w-16 shrink-0 rounded-xl border border-gray-100 bg-gray-50 object-cover shadow-sm"
+                                                                />
+                                                            ) : (
+                                                                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-gray-100 bg-gray-50 text-gray-300">
+                                                                    <HiOutlineShoppingBag className="text-2xl" />
+                                                                </div>
+                                                            )}
+
+                                                            <div className="min-w-0 flex-1">
+                                                                <h4 className="truncate text-sm font-semibold text-gray-900">
+                                                                    {line.productName ??
+                                                                        line.name}
+                                                                </h4>
+                                                                {line.variantName &&
+                                                                    line.variantName
+                                                                        .trim()
+                                                                        .toLowerCase() !==
+                                                                        (
+                                                                            line.productName ??
+                                                                            line.name
+                                                                        )
+                                                                            .trim()
+                                                                            .toLowerCase() && (
+                                                                        <span className="inline-block mt-0.5 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-600">
+                                                                            {
+                                                                                line.variantName
+                                                                            }
                                                                         </span>
                                                                     )}
+                                                                <div className="mt-1 flex items-center gap-2 text-xs text-gray-500 font-mono">
+                                                                    <span>
+                                                                        SKU:{' '}
+                                                                        {
+                                                                            line.sku
+                                                                        }
+                                                                    </span>
+                                                                    <span>
+                                                                        ·
+                                                                    </span>
+                                                                    <span>
+                                                                        {
+                                                                            line.quantity
+                                                                        }{' '}
+                                                                        ×{' '}
+                                                                        {formatPrice(
+                                                                            line.unitPrice,
+                                                                        )}
+                                                                    </span>
                                                                 </div>
-                                                            ))}
-                                                    </div>
 
-                                                    <div className="flex shrink-0 flex-col items-end gap-2 text-right">
-                                                        <div className="text-sm font-bold text-gray-900">
-                                                            {formatPrice(line.lineTotal)}
+                                                                {/* Sales Return status under the item */}
+                                                                {order.customerReturns
+                                                                    ?.filter(
+                                                                        (r) =>
+                                                                            r.lines.some(
+                                                                                (
+                                                                                    rl,
+                                                                                ) =>
+                                                                                    rl.salesOrderLineId ===
+                                                                                    line.lineId,
+                                                                            ),
+                                                                    )
+                                                                    .map(
+                                                                        (r) => (
+                                                                            <div
+                                                                                key={
+                                                                                    r.id
+                                                                                }
+                                                                                className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]"
+                                                                            >
+                                                                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-semibold text-amber-700 ring-1 ring-amber-200">
+                                                                                    <HiOutlineReply className="text-[11px]" />
+                                                                                    Return:{' '}
+                                                                                    {r.status.replace(
+                                                                                        /_/g,
+                                                                                        ' ',
+                                                                                    )}
+                                                                                </span>
+                                                                                {r.refundStatus !==
+                                                                                    'NONE' && (
+                                                                                    <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 font-semibold text-sky-700 ring-1 ring-sky-200">
+                                                                                        Refund:{' '}
+                                                                                        {r.refundStatus.replace(
+                                                                                            /_/g,
+                                                                                            ' ',
+                                                                                        )}
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+                                                                        ),
+                                                                    )}
+                                                            </div>
+
+                                                            <div className="flex shrink-0 flex-col items-end gap-2 text-right">
+                                                                <div className="text-sm font-bold text-gray-900">
+                                                                    {formatPrice(
+                                                                        line.lineTotal,
+                                                                    )}
+                                                                </div>
+                                                                {canReview &&
+                                                                review ? (
+                                                                    <span
+                                                                        className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200"
+                                                                        title={
+                                                                            review.comment
+                                                                        }
+                                                                    >
+                                                                        <HiStar className="text-xs text-amber-400" />
+                                                                        Reviewed
+                                                                        ·{' '}
+                                                                        {
+                                                                            review.rating
+                                                                        }
+                                                                        /5
+                                                                    </span>
+                                                                ) : null}
+                                                                {canReview &&
+                                                                !review &&
+                                                                line.lineId ? (
+                                                                    <Button
+                                                                        size="xs"
+                                                                        variant="default"
+                                                                        icon={
+                                                                            <HiOutlineStar />
+                                                                        }
+                                                                        className="!rounded-lg !border-amber-400 !text-amber-700 hover:!bg-amber-50 font-semibold"
+                                                                        onClick={() =>
+                                                                            setReviewTarget(
+                                                                                {
+                                                                                    salesOrderId:
+                                                                                        order.id,
+                                                                                    orderNumber:
+                                                                                        order.orderId,
+                                                                                    salesOrderLineId:
+                                                                                        line.lineId,
+                                                                                    productName:
+                                                                                        line.productName ??
+                                                                                        line.name,
+                                                                                    variantName:
+                                                                                        line.variantName,
+                                                                                    image:
+                                                                                        image ??
+                                                                                        null,
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        Rate
+                                                                        &amp;
+                                                                        review
+                                                                    </Button>
+                                                                ) : null}
+                                                            </div>
                                                         </div>
-                                                        {canReview && review ? (
-                                                            <span
-                                                                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200"
-                                                                title={review.comment}
-                                                            >
-                                                                <HiStar className="text-xs text-amber-400" />
-                                                                Reviewed · {review.rating}/5
-                                                            </span>
-                                                        ) : null}
-                                                        {canReview && !review && line.lineId ? (
-                                                            <Button
-                                                                size="xs"
-                                                                variant="default"
-                                                                icon={<HiOutlineStar />}
-                                                                className="!rounded-lg !border-amber-400 !text-amber-700 hover:!bg-amber-50 font-semibold"
-                                                                onClick={() =>
-                                                                    setReviewTarget({
-                                                                        salesOrderId: order.id,
-                                                                        orderNumber: order.orderId,
-                                                                        salesOrderLineId: line.lineId,
-                                                                        productName:
-                                                                            line.productName ?? line.name,
-                                                                        variantName: line.variantName,
-                                                                        image: image ?? null,
-                                                                    })
-                                                                }
-                                                            >
-                                                                Rate &amp; review
-                                                            </Button>
-                                                        ) : null}
-                                                    </div>
-                                                </div>
-                                            )
-                                        })}
-                                    </div>
+                                                    )
+                                                })}
+                                            </div>
 
-                                    {/* Order Metadata & Summary Bar */}
-                                    <div className="border-t border-gray-100 bg-gray-50/40 px-5 py-4">
-                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                                            {/* Delivery Address */}
-                                            <div className="space-y-1">
-                                                <span className="font-bold text-gray-400 uppercase tracking-wider text-[10px] flex items-center gap-1">
-                                                    <HiOutlineLocationMarker className="text-shop-600 text-xs" />
-                                                    Delivery Address
-                                                </span>
-                                                {ship ? (
-                                                    <div>
-                                                        <p className="font-semibold text-gray-900">
-                                                            {ship.name}
-                                                        </p>
-                                                        <p className="text-gray-500 line-clamp-2 leading-relaxed mt-0.5">
-                                                            {[
-                                                                ship.line1,
-                                                                ship.city,
-                                                                ship.region,
-                                                                ship.postalCode,
-                                                            ]
-                                                                .filter(Boolean)
-                                                                .join(', ')}
-                                                        </p>
-                                                        {ship.phone && (
-                                                            <p className="text-gray-400 font-mono mt-0.5">
-                                                                {ship.phone}
+                                            {/* Order Metadata & Summary Bar */}
+                                            <div className="border-t border-gray-100 bg-gray-50/40 px-5 py-4">
+                                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                                                    {/* Delivery Address */}
+                                                    <div className="space-y-1">
+                                                        <span className="font-bold text-gray-400 uppercase tracking-wider text-[10px] flex items-center gap-1">
+                                                            <HiOutlineLocationMarker className="text-shop-600 text-xs" />
+                                                            Delivery Address
+                                                        </span>
+                                                        {ship ? (
+                                                            <div>
+                                                                <p className="font-semibold text-gray-900">
+                                                                    {ship.name}
+                                                                </p>
+                                                                <p className="text-gray-500 line-clamp-2 leading-relaxed mt-0.5">
+                                                                    {[
+                                                                        ship.line1,
+                                                                        ship.city,
+                                                                        ship.region,
+                                                                        ship.postalCode,
+                                                                    ]
+                                                                        .filter(
+                                                                            Boolean,
+                                                                        )
+                                                                        .join(
+                                                                            ', ',
+                                                                        )}
+                                                                </p>
+                                                                {ship.phone && (
+                                                                    <p className="text-gray-400 font-mono mt-0.5">
+                                                                        {
+                                                                            ship.phone
+                                                                        }
+                                                                    </p>
+                                                                )}
+                                                            </div>
+                                                        ) : (
+                                                            <p className="text-gray-400 italic">
+                                                                Standard
+                                                                fulfillment
+                                                                address
                                                             </p>
                                                         )}
                                                     </div>
-                                                ) : (
-                                                    <p className="text-gray-400 italic">
-                                                        Standard fulfillment address
-                                                    </p>
-                                                )}
-                                            </div>
 
-                                            {/* Payment Information */}
-                                            <div className="space-y-1">
-                                                <span className="font-bold text-gray-400 uppercase tracking-wider text-[10px] flex items-center gap-1">
-                                                    <HiOutlineCreditCard className="text-shop-600 text-xs" />
-                                                    Payment Method
-                                                </span>
-                                                {payment ? (
-                                                    <div>
-                                                        <div className="flex items-center gap-2">
-                                                            <span className="font-semibold text-gray-900">
-                                                                {paymentLabel(payment.method)}
+                                                    {/* Payment Information */}
+                                                    <div className="space-y-1">
+                                                        <span className="font-bold text-gray-400 uppercase tracking-wider text-[10px] flex items-center gap-1">
+                                                            <HiOutlineCreditCard className="text-shop-600 text-xs" />
+                                                            Payment Method
+                                                        </span>
+                                                        {payment ? (
+                                                            <div>
+                                                                <div className="flex items-center gap-2">
+                                                                    <span className="font-semibold text-gray-900">
+                                                                        {paymentLabel(
+                                                                            payment.method,
+                                                                        )}
+                                                                    </span>
+                                                                    {payment.isDemo && (
+                                                                        <span className="rounded bg-gray-200/70 px-1.5 py-0.2 text-[9px] font-bold uppercase text-gray-500">
+                                                                            Demo
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <div className="mt-1 flex items-center gap-1.5">
+                                                                    <span className="text-gray-400">
+                                                                        Status:
+                                                                    </span>
+                                                                    <span
+                                                                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                                            payment.status ===
+                                                                            'Paid'
+                                                                                ? 'bg-shop-100 text-shop-800'
+                                                                                : 'bg-amber-100 text-amber-800'
+                                                                        }`}
+                                                                    >
+                                                                        {payment.status ??
+                                                                            'Pending'}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+                                                        ) : (
+                                                            <p className="text-gray-400 italic">
+                                                                Standard payment
+                                                            </p>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Price Breakdown */}
+                                                    <div className="md:text-right space-y-1">
+                                                        <div className="flex justify-between md:justify-end gap-3 text-gray-500">
+                                                            <span>
+                                                                Subtotal:
                                                             </span>
-                                                            {payment.isDemo && (
-                                                                <span className="rounded bg-gray-200/70 px-1.5 py-0.2 text-[9px] font-bold uppercase text-gray-500">
-                                                                    Demo
+                                                            <span className="font-medium text-gray-800">
+                                                                {formatPrice(
+                                                                    order.subtotal,
+                                                                )}
+                                                            </span>
+                                                        </div>
+                                                        {order.discountAmount >
+                                                            0 && (
+                                                            <div className="flex justify-between md:justify-end gap-3 text-shop-600">
+                                                                <span>
+                                                                    Discount (
+                                                                    {order.promoCode ??
+                                                                        'promo'}
+                                                                    ):
+                                                                </span>
+                                                                <span className="font-semibold">
+                                                                    −
+                                                                    {formatPrice(
+                                                                        order.discountAmount,
+                                                                    )}
+                                                                </span>
+                                                            </div>
+                                                        )}
+                                                        <div className="flex justify-between md:justify-end gap-3 text-gray-500">
+                                                            <span>
+                                                                Delivery Fee:
+                                                            </span>
+                                                            <span className="font-medium text-gray-800">
+                                                                {order.shipping >
+                                                                0
+                                                                    ? formatPrice(
+                                                                          order.shipping,
+                                                                      )
+                                                                    : 'FREE'}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex justify-between md:justify-end gap-3 pt-1 border-t border-gray-200 text-sm font-extrabold text-gray-900">
+                                                            <span>Total:</span>
+                                                            <span className="text-shop-700 text-base">
+                                                                {formatPrice(
+                                                                    order.totalAmount,
+                                                                )}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Actions Footer */}
+                                                <div className="mt-4 pt-3.5 border-t border-gray-200/80 flex flex-wrap items-center justify-between gap-3">
+                                                    <div className="text-xs text-gray-400">
+                                                        {isPending &&
+                                                            !order
+                                                                .customerCancel
+                                                                ?.canCancel && (
+                                                                <span className="flex items-center gap-1 text-gray-400">
+                                                                    <HiOutlineExclamationCircle className="text-amber-500 text-sm" />
+                                                                    Processing
+                                                                    in warehouse
+                                                                    · Cannot be
+                                                                    cancelled
                                                                 </span>
                                                             )}
-                                                        </div>
-                                                        <div className="mt-1 flex items-center gap-1.5">
-                                                            <span className="text-gray-400">Status:</span>
-                                                            <span
-                                                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                                                    payment.status === 'Paid'
-                                                                        ? 'bg-shop-100 text-shop-800'
-                                                                        : 'bg-amber-100 text-amber-800'
-                                                                }`}
+                                                    </div>
+
+                                                    <div className="flex items-center gap-2.5 ml-auto">
+                                                        {order.customerCancel
+                                                            ?.canCancel && (
+                                                            <Button
+                                                                size="xs"
+                                                                variant="plain"
+                                                                className="!text-rose-600 hover:!bg-rose-50 !rounded-lg px-2.5 font-semibold"
+                                                                onClick={() => {
+                                                                    setCancelOrder(
+                                                                        order,
+                                                                    )
+                                                                    setCancelReason(
+                                                                        CUSTOMER_CANCEL_REASONS[0],
+                                                                    )
+                                                                    setCancelError(
+                                                                        null,
+                                                                    )
+                                                                }}
                                                             >
-                                                                {payment.status ?? 'Pending'}
-                                                            </span>
-                                                        </div>
+                                                                Cancel order
+                                                            </Button>
+                                                        )}
+
+                                                        {canRequestReturn && (
+                                                            <Button
+                                                                size="xs"
+                                                                variant="default"
+                                                                className="!rounded-lg !border-shop-600 !text-shop-700 hover:!bg-shop-50 font-semibold"
+                                                                onClick={() => {
+                                                                    setReturnMessage(
+                                                                        null,
+                                                                    )
+                                                                    setReturnOrder(
+                                                                        order,
+                                                                    )
+                                                                }}
+                                                            >
+                                                                Return items
+                                                            </Button>
+                                                        )}
+
+                                                        <Link
+                                                            href={
+                                                                MARKETPLACE_PATH
+                                                            }
+                                                            className="inline-flex items-center gap-1 rounded-lg bg-gray-100 hover:bg-gray-200/80 px-3 py-1.5 text-xs font-semibold text-gray-700 transition-colors"
+                                                        >
+                                                            Buy Again &rarr;
+                                                        </Link>
                                                     </div>
-                                                ) : (
-                                                    <p className="text-gray-400 italic">
-                                                        Standard payment
-                                                    </p>
-                                                )}
-                                            </div>
-
-                                            {/* Price Breakdown */}
-                                            <div className="md:text-right space-y-1">
-                                                <div className="flex justify-between md:justify-end gap-3 text-gray-500">
-                                                    <span>Subtotal:</span>
-                                                    <span className="font-medium text-gray-800">
-                                                        {formatPrice(order.subtotal)}
-                                                    </span>
-                                                </div>
-                                                {order.discountAmount > 0 && (
-                                                    <div className="flex justify-between md:justify-end gap-3 text-shop-600">
-                                                        <span>
-                                                            Discount ({order.promoCode ?? 'promo'}):
-                                                        </span>
-                                                        <span className="font-semibold">
-                                                            −{formatPrice(order.discountAmount)}
-                                                        </span>
-                                                    </div>
-                                                )}
-                                                <div className="flex justify-between md:justify-end gap-3 text-gray-500">
-                                                    <span>Delivery Fee:</span>
-                                                    <span className="font-medium text-gray-800">
-                                                        {order.shipping > 0
-                                                            ? formatPrice(order.shipping)
-                                                            : 'FREE'}
-                                                    </span>
-                                                </div>
-                                                <div className="flex justify-between md:justify-end gap-3 pt-1 border-t border-gray-200 text-sm font-extrabold text-gray-900">
-                                                    <span>Total:</span>
-                                                    <span className="text-shop-700 text-base">
-                                                        {formatPrice(order.totalAmount)}
-                                                    </span>
                                                 </div>
                                             </div>
-                                        </div>
-
-                                        {/* Actions Footer */}
-                                        <div className="mt-4 pt-3.5 border-t border-gray-200/80 flex flex-wrap items-center justify-between gap-3">
-                                            <div className="text-xs text-gray-400">
-                                                {isPending && !order.customerCancel?.canCancel && (
-                                                    <span className="flex items-center gap-1 text-gray-400">
-                                                        <HiOutlineExclamationCircle className="text-amber-500 text-sm" />
-                                                        Processing in warehouse · Cannot be cancelled
-                                                    </span>
-                                                )}
-                                            </div>
-
-                                            <div className="flex items-center gap-2.5 ml-auto">
-                                                {order.customerCancel?.canCancel && (
-                                                    <Button
-                                                        size="xs"
-                                                        variant="plain"
-                                                        className="!text-rose-600 hover:!bg-rose-50 !rounded-lg px-2.5 font-semibold"
-                                                        onClick={() => {
-                                                            setCancelOrder(order)
-                                                            setCancelReason(CUSTOMER_CANCEL_REASONS[0])
-                                                            setCancelError(null)
-                                                        }}
-                                                    >
-                                                        Cancel order
-                                                    </Button>
-                                                )}
-
-                                                {canRequestReturn && (
-                                                    <Button
-                                                        size="xs"
-                                                        variant="default"
-                                                        className="!rounded-lg !border-shop-600 !text-shop-700 hover:!bg-shop-50 font-semibold"
-                                                        onClick={() => {
-                                                            setReturnMessage(null)
-                                                            setReturnOrder(order)
-                                                        }}
-                                                    >
-                                                        Return items
-                                                    </Button>
-                                                )}
-
-                                                <Link
-                                                    href={MARKETPLACE_PATH}
-                                                    className="inline-flex items-center gap-1 rounded-lg bg-gray-100 hover:bg-gray-200/80 px-3 py-1.5 text-xs font-semibold text-gray-700 transition-colors"
-                                                >
-                                                    Buy Again &rarr;
-                                                </Link>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </article>
-                            )
-                        })}
-                    </div>
-                )}
+                                        </article>
+                                    )
+                                })}
+                            </div>
+                        )}
                     </>
                 )}
             </main>
@@ -1407,7 +1630,9 @@ const MarketplaceOrdersPage = () => {
                     isOpen={cancelOrder !== null}
                     type="danger"
                     title="Cancel Sales Order"
-                    confirmText={cancelling ? 'Cancelling...' : 'Confirm Cancellation'}
+                    confirmText={
+                        cancelling ? 'Cancelling...' : 'Confirm Cancellation'
+                    }
                     cancelText="Keep Order"
                     confirmButtonProps={{
                         customColorClass: () =>
@@ -1433,7 +1658,8 @@ const MarketplaceOrdersPage = () => {
                             <strong className="text-gray-900 font-mono">
                                 #{cancelOrder.orderId}
                             </strong>
-                            ? Reserved warehouse items will be returned to available inventory.
+                            ? Reserved warehouse items will be returned to
+                            available inventory.
                         </p>
                         <FormItem label="Reason for cancellation">
                             <Select
@@ -1487,6 +1713,8 @@ const MarketplaceOrdersPage = () => {
                     }}
                 />
             )}
+
+            <MarketplaceFooter />
         </div>
     )
 }

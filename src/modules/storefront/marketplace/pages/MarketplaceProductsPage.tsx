@@ -33,6 +33,7 @@ import MarketplaceFilters, {
     type FilterOption,
 } from '../components/MarketplaceFilters'
 import MarketplaceHeader from '../components/MarketplaceHeader'
+import { MarketplaceFooter } from '../components/MarketplaceLandingSections'
 import { discountPercent } from '../components/MarketplaceProductCard'
 import { MARKETPLACE_PATH } from '../host'
 import { useMarketplace } from '../MarketplaceProvider'
@@ -67,7 +68,8 @@ const SORT_OPTIONS: SortOption[] = [
 const PAGE_SIZE = 24
 const SEARCH_URL_DELAY_MS = 300
 
-const GRID = 'grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6 lg:gap-7 xl:grid-cols-3'
+const GRID =
+    'grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6 lg:gap-7 xl:grid-cols-3'
 
 const CRUMB_BUTTON =
     'cursor-pointer truncate font-medium text-shop-700 hover:underline focus:outline-none focus-visible:underline'
@@ -101,6 +103,7 @@ const FilterChip = ({
 type CompanyFilterOption = FilterOption & {
     name: string
     code: string
+    logoUrl: string | null
 }
 
 const GridSkeleton = () => (
@@ -213,6 +216,7 @@ const MarketplaceProductsPage = () => {
                 label: product.company.code || product.company.name,
                 name: product.company.name,
                 code: product.company.code,
+                logoUrl: product.company.logoUrl,
                 count: 1,
             })
         }
@@ -406,7 +410,7 @@ const MarketplaceProductsPage = () => {
         : `${visibleProducts.length} product${visibleProducts.length === 1 ? '' : 's'}`
 
     return (
-        <div className="min-h-screen bg-gray-50">
+        <div className="flex min-h-screen flex-col bg-shop-50 text-shop-900">
             <MarketplaceHeader
                 onSearchSubmit={() =>
                     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -786,6 +790,8 @@ const MarketplaceProductsPage = () => {
             >
                 {filters}
             </Drawer>
+
+            <MarketplaceFooter />
         </div>
     )
 }

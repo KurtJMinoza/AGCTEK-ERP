@@ -1,7 +1,15 @@
 import { useId, type ComponentType, type CSSProperties } from 'react'
 import { SiFacebook, SiShopee, SiTiktok } from 'react-icons/si'
-import { MdOutlineLocalShipping, MdOutlinePointOfSale, MdOutlineStorefront } from 'react-icons/md'
-import { HiOutlineGlobeAlt, HiOutlineTag, HiOutlineUserGroup } from 'react-icons/hi'
+import {
+    MdOutlineLocalShipping,
+    MdOutlinePointOfSale,
+    MdOutlineStorefront,
+} from 'react-icons/md'
+import {
+    HiOutlineGlobeAlt,
+    HiOutlineTag,
+    HiOutlineUserGroup,
+} from 'react-icons/hi'
 import Tag from '@/components/ui/Tag'
 import Tooltip from '@/components/ui/Tooltip'
 
@@ -11,7 +19,12 @@ type IconProps = { className?: string; style?: CSSProperties }
 function LazadaIcon({ className, style }: IconProps) {
     const gradientId = useId()
     return (
-        <svg viewBox="0 0 24 24" className={className} style={style} aria-hidden="true">
+        <svg
+            viewBox="0 0 24 24"
+            className={className}
+            style={style}
+            aria-hidden="true"
+        >
             <defs>
                 <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
                     <stop offset="0%" stopColor="#FFA200" />
@@ -23,13 +36,20 @@ function LazadaIcon({ className, style }: IconProps) {
                 fill={`url(#${gradientId})`}
                 d="M12 21.6 3.4 14.2A5.6 5.6 0 0 1 12 6.5a5.6 5.6 0 0 1 8.6 7.7Z"
             />
-            <path fill="#fff" d="M12 10.4 9.3 12.9 12 15.6l2.7-2.7Z" opacity=".9" />
+            <path
+                fill="#fff"
+                d="M12 10.4 9.3 12.9 12 15.6l2.7-2.7Z"
+                opacity=".9"
+            />
         </svg>
     )
 }
 
 /** Brand logos keep their brand colour; generic channels inherit the text colour. */
-const SOURCE_ICONS: Record<string, { Icon: ComponentType<IconProps>; color?: string }> = {
+const SOURCE_ICONS: Record<
+    string,
+    { Icon: ComponentType<IconProps>; color?: string }
+> = {
     POS: { Icon: MdOutlinePointOfSale },
     OWN_ECOMMERCE: { Icon: MdOutlineStorefront },
     SHOPEE: { Icon: SiShopee, color: '#EE4D2D' },
@@ -42,7 +62,13 @@ const SOURCE_ICONS: Record<string, { Icon: ComponentType<IconProps>; color?: str
 }
 
 /** Channel logo by sales source code; admin-added sources get a generic tag. */
-export function SourceIcon({ code, className }: { code?: string | null; className?: string }) {
+export function SourceIcon({
+    code,
+    className,
+}: {
+    code?: string | null
+    className?: string
+}) {
     const { Icon, color } = SOURCE_ICONS[code ?? ''] ?? { Icon: HiOutlineTag }
     return <Icon className={className} style={color ? { color } : undefined} />
 }
@@ -77,6 +103,10 @@ export function SourceBadge({
     )
 }
 
+/** POS is a separate order-entry flow and is not an external-platform source. */
+export const isExternalPlatformSource = (source: { code?: string | null }) =>
+    source.code?.trim().toUpperCase() !== 'POS'
+
 /** How the platform sale was paid / settled. */
 export const PAYMENT_METHODS: Array<{ value: string; label: string }> = [
     { value: 'PLATFORM_PAYOUT', label: 'Platform payout' },
@@ -92,9 +122,26 @@ export const paymentMethodLabel = (value?: string | null) =>
     PAYMENT_METHODS.find((p) => p.value === value)?.label ?? value ?? '—'
 
 const TAX_CLASS_META: Record<string, { label: string; className: string }> = {
-    VATABLE: { label: 'VATable', className: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300' },
-    VAT_EXEMPT: { label: 'VAT-exempt', className: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300' },
-    ZERO_RATED: { label: 'Zero-rated', className: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' },
+    NON_VAT: {
+        label: 'Non-VAT',
+        className:
+            'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200',
+    },
+    VATABLE: {
+        label: 'VATable',
+        className:
+            'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
+    },
+    VAT_EXEMPT: {
+        label: 'VAT-exempt',
+        className:
+            'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300',
+    },
+    ZERO_RATED: {
+        label: 'Zero-rated',
+        className:
+            'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300',
+    },
 }
 
 /** Tax classification chip; the rate is appended for VATable lines. */
@@ -110,7 +157,7 @@ export function TaxClassTag({
     const meta = classification ? TAX_CLASS_META[classification] : undefined
     if (!meta) {
         return (
-            <Tooltip title="No tax classification or FICO tax code on this material. Set it in MM Material Master.">
+            <Tooltip title="No valid tax treatment was determined. Configure the company, material, or transaction tax policy before financial posting.">
                 <Tag className="bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300">
                     No tax setup
                 </Tag>

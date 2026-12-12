@@ -8,7 +8,10 @@ const TRANSITIONS: Record<CourierConsignmentStatus, CourierConsignmentStatus[]> 
     BOOKED: [S.PICKED_UP, S.EXCEPTION, S.CANCELLED],
     PICKED_UP: [S.IN_TRANSIT, S.OUT_FOR_DELIVERY, S.DELIVERED, S.EXCEPTION, S.RETURNED],
     IN_TRANSIT: [S.OUT_FOR_DELIVERY, S.DELIVERED, S.EXCEPTION, S.RETURNED],
-    OUT_FOR_DELIVERY: [S.IN_TRANSIT, S.DELIVERED, S.EXCEPTION, S.RETURNED],
+    // Once a courier reports out-for-delivery, the same consignment cannot
+    // regress to the earlier in-transit state. A later route leg is a new event
+    // only when the carrier explicitly reports an exception and resumes.
+    OUT_FOR_DELIVERY: [S.DELIVERED, S.EXCEPTION, S.RETURNED],
     EXCEPTION: [
         S.PICKED_UP,
         S.IN_TRANSIT,

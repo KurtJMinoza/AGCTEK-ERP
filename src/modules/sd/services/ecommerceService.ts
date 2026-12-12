@@ -3,9 +3,6 @@ import {
     type EcommerceOrder,
     type EcommerceOrderItem,
 } from '../types/ecommerce.schema'
-import { RETAIL_DIVISION_ID } from '@/types/storefront/retail'
-import { LPG_DIVISION_ID } from '../catalogs/lpgCatalog'
-import { APPLIANCES_DIVISION_ID } from '../catalogs/mconpincoCatalog'
 import {
     SALES_DIVISION_IDS,
     loadPricingCatalog,
@@ -19,13 +16,6 @@ import {
     newIdempotencyKey,
     type SalesOrderRecord,
 } from './salesOrderDashboardService'
-
-/** Promo codes are issued by one division and only discount that division's items. */
-const PROMO_CODES: Record<SalesDivisionId, Record<string, number>> = {
-    [RETAIL_DIVISION_ID]: { AWIC10: 0.1 },
-    [LPG_DIVISION_ID]: {},
-    [APPLIANCES_DIVISION_ID]: {},
-}
 
 export type PricingItem = EcommerceOrderItem
 
@@ -63,10 +53,9 @@ const sumMoney = (values: number[]) =>
     roundMoney(values.reduce((sum, value) => sum + value, 0))
 
 /**
- * SD pricing for Lane B — the only place storefront totals are computed.
- * Items are grouped by division; per division: Σ price × quantity → promo
- * (when that division issued the code) → flat freight. Throws when the code
- * is not valid for any division in the cart.
+ * SD cart totals for Lane B (client preview).
+ * Line unit prices are catalog list prices; Discount Management templates are
+ * applied server-side at checkout. Hardcoded promo codes are retired.
  */
 export function calculateCartPricing(
     items: ReadonlyArray<PricingItem>,
@@ -78,36 +67,26 @@ export function calculateCartPricing(
         items: items.filter((item) => item.divisionId === divisionId),
     })).filter((group) => group.items.length > 0)
 
-    if (
-        code &&
-        !groups.some(
-            (group) => PROMO_CODES[group.divisionId][code] !== undefined,
-        )
-    ) {
-        throw new Error(`Invalid discount code: ${code}`)
-    }
-
     const divisions = groups.map<DivisionCartPricing>(
         ({ divisionId, items: groupItems }) => {
             const { lines, subtotal } = priceLines(groupItems, divisionId)
-            const promoRate = code ? PROMO_CODES[divisionId][code] : undefined
-            const discountAmount = roundMoney(subtotal * (promoRate ?? 0))
             const shipping = ECOMMERCE_FREIGHT_PHP
             return {
                 divisionId,
                 lines,
-                promoCode: promoRate === undefined ? null : code,
+                promoCode: null,
                 subtotal,
-                discountAmount,
+                discountAmount: 0,
                 shipping,
-                grandTotal: roundMoney(subtotal - discountAmount + shipping),
+                grandTotal: roundMoney(subtotal + shipping),
             }
         },
     )
 
     return {
         divisions,
-        promoCode: divisions.some((d) => d.promoCode) ? code : null,
+        // Kept for API compatibility; no longer drives money math.
+        promoCode: code,
         subtotal: sumMoney(divisions.map((d) => d.subtotal)),
         discountAmount: sumMoney(divisions.map((d) => d.discountAmount)),
         shipping: sumMoney(divisions.map((d) => d.shipping)),

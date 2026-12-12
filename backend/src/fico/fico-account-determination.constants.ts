@@ -58,12 +58,14 @@ export const FICO_MM_DETERMINATION_TYPES = [
     { code: 'INVENTORY_DECREASE', label: 'Inventory Decrease' },
     { code: 'INVENTORY_WRITE_OFF', label: 'Inventory Write-off' },
     { code: 'SUPPLIER_RETURN', label: 'Supplier Return' },
+    { code: 'INVENTORY_REVALUATION', label: 'Inventory Revaluation' },
 ] as const
 
 /** SD transaction types mapped by Phase 1. */
 export const FICO_SD_DETERMINATION_TYPES = [
     { code: 'CUSTOMER_BILLING', label: 'Customer Billing' },
     { code: 'ACCOUNTS_RECEIVABLE', label: 'Accounts Receivable' },
+    { code: 'CONTRACT_ASSET', label: 'Contract Asset' },
     { code: 'SALES_REVENUE', label: 'Sales Revenue' },
     { code: 'COGS', label: 'Cost of Goods Sold' },
     { code: 'INVENTORY_REDUCTION', label: 'Inventory Reduction' },
@@ -243,11 +245,14 @@ export const FICO_TRANSACTION_KEY_ENTITY_TYPE = 'FICO_TRANSACTION_KEY'
 export const FICO_DETERMINATION_DIMENSIONS = [
     'valuationClassId',
     'materialTypeCode',
+    'materialGroupCode',
     'movementType',
     'customerAccountGroup',
     'supplierAccountGroup',
     'salesOrganization',
     'distributionChannel',
+    'salesChannelCode',
+    'taxCodeId',
     'paymentMethodCode',
     'bankAccountId',
     'paymentProviderCode',

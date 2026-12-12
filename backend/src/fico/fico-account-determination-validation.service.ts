@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
 import {
+    ficoAccountingCategoryForLine,
     ficoAssertAccountTypeForCategory,
     ficoCatalogEntryForKey,
     ficoRuleLineSignature,
@@ -29,11 +30,14 @@ type RuleForValidation = {
     status: string
     valuationClassId: string | null
     materialTypeCode: string | null
+    materialGroupCode: string | null
     movementType: string | null
     customerAccountGroup: string | null
     supplierAccountGroup: string | null
     salesOrganization: string | null
     distributionChannel: string | null
+    salesChannelCode: string | null
+    taxCodeId: string | null
     paymentMethodCode: string | null
     bankAccountId: string | null
     paymentProviderCode: string | null
@@ -130,7 +134,7 @@ export class FicoAccountDeterminationValidationService {
             }
             if (keyEntry) {
                 ficoAssertAccountTypeForCategory(
-                    keyEntry.accountingCategory,
+                    ficoAccountingCategoryForLine(keyEntry, line.side),
                     line.glAccount.accountType,
                     line.glAccount.accountCode,
                 )

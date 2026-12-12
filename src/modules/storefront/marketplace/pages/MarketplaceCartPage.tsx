@@ -12,6 +12,8 @@ import {
 } from '../store/useMarketplaceCartStore'
 import MarketplaceHeader from '../components/MarketplaceHeader'
 import MarketplaceCartDrawer from '../components/MarketplaceCartDrawer'
+import MarketplacePageHeading from '../components/MarketplacePageHeading'
+import { MarketplaceFooter } from '../components/MarketplaceLandingSections'
 import { LPG_DIVISION_ID, isLpgAddon } from '@/modules/sd/catalogs/lpgCatalog'
 import {
     calculateCartPricing,
@@ -23,9 +25,7 @@ import { notify } from '../MarketplaceProvider'
 
 const MarketplaceCartPageContent = () => {
     const router = useRouter()
-    const {
-        signedInClient,
-    } = useMarketplace()
+    const { signedInClient } = useMarketplace()
 
     const items = useMarketplaceCartStore((s) => s.items)
     const selectedKeys = useMarketplaceCartStore((s) => s.selectedKeys)
@@ -102,7 +102,7 @@ const MarketplaceCartPageContent = () => {
     }
 
     return (
-        <div className="min-h-screen bg-gray-50/50 pb-16">
+        <div className="flex min-h-screen flex-col bg-shop-50 pb-16 text-shop-900">
             <MarketplaceHeader />
 
             {/* Breadcrumb navigation */}
@@ -124,7 +124,12 @@ const MarketplaceCartPageContent = () => {
             </div>
 
             {/* Standalone Full-Page Cart */}
-            <main>
+            <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-6 sm:px-6 lg:px-8">
+                <MarketplacePageHeading
+                    eyebrow="Your basket"
+                    title="Shopping Cart"
+                    subtitle="Review your items and choose what to check out."
+                />
                 <MarketplaceCartDrawer
                     items={items}
                     pricing={pricing}
@@ -189,9 +194,12 @@ const MarketplaceCartPageContent = () => {
                 }}
             >
                 <p className="text-sm text-gray-600">
-                    This will remove all items from your shopping cart. This action cannot be undone.
+                    This will remove all items from your shopping cart. This
+                    action cannot be undone.
                 </p>
             </ConfirmDialog>
+
+            <MarketplaceFooter />
         </div>
     )
 }

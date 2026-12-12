@@ -22,6 +22,13 @@ export const EXT_PLATFORM_STATUS: Record<
 > = {
     DRAFT: { label: 'DRAFT', tone: 'default' },
     CONFIRMED: { label: 'CONFIRMED', tone: 'info' },
+    PICKING: { label: 'PICKING', tone: 'warning' },
+    PICKED: { label: 'PICKED', tone: 'info' },
+    PACKING: { label: 'PACKING', tone: 'warning' },
+    PACKED: { label: 'PACKED', tone: 'info' },
+    SHIPPED: { label: 'SHIPPED', tone: 'success' },
+    DELIVERED: { label: 'DELIVERED', tone: 'success' },
+    COMPLETED: { label: 'COMPLETED', tone: 'success' },
     APPROVED: { label: 'APPROVED', tone: 'success' },
     CANCELLED: { label: 'CANCELLED', tone: 'danger' },
 }
@@ -151,22 +158,36 @@ export function ExtPlatformTrackingCell({
 export function ExtPlatformTotalCell({
     total,
     tax,
+    saleTaxPolicy,
+    lines,
 }: {
     total: number
     tax: number
+    /** When FOLLOW_MATERIAL and lines lack tax, show "Tax not set" instead of "No VAT". */
+    saleTaxPolicy?: string | null
+    lines?: Array<{ taxClassification?: string | null; taxCodeId?: string | null }>
 }) {
-    return (
-        <SdMoneyCell
-            amount={total}
-            emphasize
-            subline={tax > 0 ? `incl. VAT ${tax.toLocaleString('en-PH', { style: 'currency', currency: 'PHP' })}` : 'No VAT'}
-        />
-    )
+    const policy = saleTaxPolicy ?? 'FOLLOW_MATERIAL'
+    const taxUnconfigured =
+        policy === 'FOLLOW_MATERIAL' &&
+        tax <= 0 &&
+        (lines ?? []).some((l) => !l.taxClassification || !l.taxCodeId)
+
+    const subline =
+        tax > 0
+            ? `incl. VAT ${tax.toLocaleString('en-PH', { style: 'currency', currency: 'PHP' })}`
+            : taxUnconfigured
+              ? 'Tax not set'
+              : 'No VAT'
+
+    return <SdMoneyCell amount={total} emphasize subline={subline} />
 }
 
 export const uniqueLineValues = (
-    lines: Array<Partial<Record<'batchNumber' | 'lotNumber' | 'barcode', string | null>>> | undefined,
-    key: 'batchNumber' | 'lotNumber' | 'barcode',
+    lines: Array<
+        Partial<Record<'batchNumber' | 'lotNumber' | 'barcode' | 'expiryDate', string | null>>
+    > | undefined,
+    key: 'batchNumber' | 'lotNumber' | 'barcode' | 'expiryDate',
 ): string[] => [
     ...new Set(
         (lines ?? [])

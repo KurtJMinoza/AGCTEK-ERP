@@ -19,7 +19,9 @@ describe('toReceiptBusiness', () => {
     })
 
     it('keeps blank optional fields empty and rejects a company without a name', () => {
-        expect(toReceiptBusiness({ name: 'AWIC', address: '', tin: null })).toEqual({
+        expect(
+            toReceiptBusiness({ name: 'AWIC', address: '', tin: null }),
+        ).toEqual({
             name: 'AWIC',
             address: '',
             tin: '',
@@ -67,9 +69,11 @@ describe('PosCheckoutService', () => {
     let salesOrders: any
     let sessions: any
     let materials: any
+    let discounts: any
     let goodsIssue: any
     let sdEvents: any
     let customers: any
+    let paymentMethods: any
 
     const order = {
         id: 'order-1',
@@ -115,7 +119,10 @@ describe('PosCheckoutService', () => {
                 findFirst: jest.fn().mockResolvedValue(null),
                 update: jest.fn().mockImplementation(async () => ({
                     ...order,
-                    lines: order.lines.map((line) => ({ ...line, ...lineTax[line.lineNumber] })),
+                    lines: order.lines.map((line) => ({
+                        ...line,
+                        ...lineTax[line.lineNumber],
+                    })),
                     status: 'COMPLETED',
                     receiptNumber: 'RCP-000005',
                     payments: [
@@ -134,14 +141,38 @@ describe('PosCheckoutService', () => {
             sdSalesOrderPayment: { upsert: jest.fn().mockResolvedValue({}) },
             sdSalesOrderLine: {
                 findMany: jest.fn().mockResolvedValue(order.lines),
-                updateMany: jest.fn(async ({ where, data }: { where: { lineNumber: number }; data: Record<string, unknown> }) => {
-                    lineTax[where.lineNumber] = data
-                    return { count: 1 }
+                updateMany: jest.fn(
+                    async ({
+                        where,
+                        data,
+                    }: {
+                        where: { lineNumber: number }
+                        data: Record<string, unknown>
+                    }) => {
+                        lineTax[where.lineNumber] = data
+                        return { count: 1 }
+                    },
+                ),
+            },
+            sdProductVariant: {
+                findUnique: jest.fn().mockResolvedValue({
+                    materialId: MATERIAL_ID,
                 }),
             },
             mmMaterial: {
-                findMany: jest.fn().mockResolvedValue([makeMaterial('VAT_INCLUSIVE')]),
-                findUnique: jest.fn().mockResolvedValue({ baseUomId: 'uom-1' }),
+                findMany: jest
+                    .fn()
+                    .mockResolvedValue([makeMaterial('VAT_INCLUSIVE')]),
+                findUnique: jest.fn().mockResolvedValue({
+                    baseUomId: 'uom-1',
+                    standardCost: 100,
+                }),
+            },
+            mmMaterialValuation: {
+                findFirst: jest.fn().mockResolvedValue({
+                    movingAverageCost: 100,
+                    standardCost: 100,
+                }),
             },
             mmInventoryReservationHeader: {
                 findFirst: jest.fn().mockResolvedValue({
@@ -152,10 +183,14 @@ describe('PosCheckoutService', () => {
                 }),
             },
             mmInventoryBalance: {
-                findFirst: jest.fn().mockResolvedValue({ storageBinId: 'bin-1' }),
-                findMany: jest.fn().mockResolvedValue([
-                    { storageBinId: 'bin-1', quantity: 5 },
-                ]),
+                findFirst: jest
+                    .fn()
+                    .mockResolvedValue({ storageBinId: 'bin-1' }),
+                findMany: jest
+                    .fn()
+                    .mockResolvedValue([
+                        { storageBinId: 'bin-1', quantity: 5 },
+                    ]),
             },
             mmGoodsIssue: {
                 findFirst: jest.fn().mockResolvedValue(null),
@@ -203,6 +238,7 @@ describe('PosCheckoutService', () => {
                 companyId: COMPANY_ID,
                 branchId: 'branch-1',
                 status: 'OPEN',
+                businessDate: null,
             }),
             ensureOpen: jest.fn().mockResolvedValue({
                 id: 'session-1',
@@ -219,6 +255,20 @@ describe('PosCheckoutService', () => {
                 materialId: MATERIAL_ID,
             }),
         }
+        discounts = {
+            resolveForProduct: jest.fn().mockResolvedValue({
+                listUnitPrice: 7300,
+                unitPrice: 7300,
+                discountPerUnit: 0,
+                discountTemplateId: null,
+                discountCode: null,
+                discountName: null,
+                discountType: null,
+                discountValue: null,
+                belowCost: false,
+                requiresBelowCostApproval: false,
+            }),
+        }
         goodsIssue = {
             create: jest.fn().mockResolvedValue({ id: 'gi-1' }),
             verifySupervisor: jest.fn().mockResolvedValue({ id: 'gi-1' }),
@@ -231,16 +281,18 @@ describe('PosCheckoutService', () => {
                 companyName: 'Walk-in customer',
             }),
         }
+        paymentMethods = { list: jest.fn().mockResolvedValue([]) }
 
         service = new PosCheckoutService(
             prisma,
             salesOrders,
             sessions,
             materials,
+            discounts,
             goodsIssue,
             sdEvents,
             customers,
-            { list: jest.fn().mockResolvedValue([]) } as any,
+            paymentMethods,
         )
     })
 
@@ -307,6 +359,52 @@ describe('PosCheckoutService', () => {
         expect(receipt.receiptNumber).toBe('RCP-000005')
     })
 
+    it('returns automatic product/category discounts separately in a quote', async () => {
+        discounts.resolveForProduct.mockResolvedValueOnce({
+            listUnitPrice: 7300,
+            unitPrice: 6570,
+            discountPerUnit: 730,
+            discountTemplateId: 'discount-1',
+            discountCode: 'DSC-000001',
+            discountName: 'Accessories promotion',
+            discountType: 'PERCENT',
+            discountValue: 10,
+            belowCost: false,
+            requiresBelowCostApproval: false,
+        })
+
+        const quote = await service.quote({
+            companyId: COMPANY_ID,
+            branchId: 'branch-1',
+            divisionId: 'DIV_RETAIL',
+            lines: [
+                {
+                    sku: 'SKU-1',
+                    variantId: 'variant-1',
+                    description: 'Item',
+                    quantity: 1,
+                    unitPrice: 7300,
+                },
+            ],
+        } as never)
+
+        expect(quote).toMatchObject({
+            subtotal: 6570,
+            lineDiscountAmount: 730,
+            discountAmount: 0,
+            total: 6570,
+            lines: [
+                expect.objectContaining({
+                    variantId: 'variant-1',
+                    listUnitPrice: 7300,
+                    unitPrice: 6570,
+                    discountAmount: 730,
+                    discountCode: 'DSC-000001',
+                }),
+            ],
+        })
+    })
+
     it('freezes the VAT of VAT-inclusive lines on the order and shows it on the receipt', async () => {
         const receipt = await service.complete(dto() as never)
 
@@ -354,7 +452,12 @@ describe('PosCheckoutService', () => {
                         barcodes: [],
                     },
                 },
-                { ...order.lines[0], lineNumber: 2, sku: 'SKU-2', material: null },
+                {
+                    ...order.lines[0],
+                    lineNumber: 2,
+                    sku: 'SKU-2',
+                    material: null,
+                },
             ],
         }
         prisma.sdSalesOrder.update.mockResolvedValueOnce(withMaterial)
@@ -370,6 +473,34 @@ describe('PosCheckoutService', () => {
             category: null,
             brand: null,
             unitCost: 0,
+        })
+    })
+
+    it('returns template discount details for receipt reprints', async () => {
+        prisma.sdSalesOrder.update.mockResolvedValueOnce({
+            ...order,
+            status: 'COMPLETED',
+            receiptNumber: 'RCP-000005',
+            payments: [],
+            lines: [
+                {
+                    ...order.lines[0],
+                    listUnitPrice: 7300,
+                    discountAmount: 730,
+                    discountCode: 'DSC-000001',
+                    discountName: 'Accessories promotion',
+                },
+            ],
+        })
+
+        const receipt = await service.complete(dto() as never)
+
+        expect(receipt.lineDiscountAmount).toBe(730)
+        expect(receipt.lines[0]).toMatchObject({
+            listUnitPrice: 7300,
+            discountAmount: 730,
+            discountCode: 'DSC-000001',
+            discountName: 'Accessories promotion',
         })
     })
 
@@ -404,6 +535,7 @@ describe('PosCheckoutService', () => {
     it('records one tender row per payment method', async () => {
         await service.complete(
             dto({
+                customerId: 'cust-1',
                 paymentMode: 'SPLIT',
                 tenders: [
                     { method: 'CASH', amount: 3000 },
@@ -432,7 +564,9 @@ describe('PosCheckoutService', () => {
             service.complete(
                 dto({
                     paymentMode: 'SPLIT',
-                    tenders: [{ method: 'CASH', amount: 7300, tenderAmount: 7300 }],
+                    tenders: [
+                        { method: 'CASH', amount: 7300, tenderAmount: 7300 },
+                    ],
                 }) as never,
             ),
         ).rejects.toThrow(/at least two payment methods/i)
@@ -441,6 +575,7 @@ describe('PosCheckoutService', () => {
     it('does not mark a split sale Paid while a tender is still pending', async () => {
         await service.complete(
             dto({
+                customerId: 'cust-1',
                 paymentMode: 'SPLIT',
                 tenders: [
                     { method: 'CASH', amount: 3000 },
@@ -457,6 +592,16 @@ describe('PosCheckoutService', () => {
                 data: expect.objectContaining({
                     paymentMethod: 'SPLIT',
                     paymentStatus: 'Pending Verification',
+                    outstandingBalance: 4300,
+                }),
+            }),
+        )
+        expect(prisma.sdPosReceivable.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                create: expect.objectContaining({
+                    originalAmount: 4300,
+                    pendingAmount: 4300,
+                    balance: 4300,
                 }),
             }),
         )
@@ -464,13 +609,29 @@ describe('PosCheckoutService', () => {
 
     it('treats an item without tax setup as a non-VAT sale, without a receipt warning', async () => {
         prisma.mmMaterial.findMany.mockResolvedValue([
-            { id: MATERIAL_ID, taxClassification: null, taxCodeId: null, priceTaxTreatment: null, taxStatus: null, taxCode: null },
+            {
+                id: MATERIAL_ID,
+                taxClassification: null,
+                taxCodeId: null,
+                priceTaxTreatment: null,
+                taxStatus: null,
+                taxCode: null,
+            },
         ])
         const receipt = await service.complete(dto() as never)
 
         expect(receipt.warnings).toEqual([])
-        expect(receipt).toMatchObject({ vatableSales: 0, vatAmount: 0, nonVatSales: 7300, total: 7300 })
-        expect(receipt.lines[0]).toMatchObject({ taxClassification: null, taxIncluded: 0, taxAdded: 0 })
+        expect(receipt).toMatchObject({
+            vatableSales: 0,
+            vatAmount: 0,
+            nonVatSales: 7300,
+            total: 7300,
+        })
+        expect(receipt.lines[0]).toMatchObject({
+            taxClassification: null,
+            taxIncluded: 0,
+            taxAdded: 0,
+        })
     })
 
     it('adds the tax of VAT-exclusive lines to the amount due', async () => {
@@ -483,8 +644,15 @@ describe('PosCheckoutService', () => {
         expect(salesOrders.createRetail).toHaveBeenCalledWith(
             expect.objectContaining({ taxAmount: 876, totalAmount: 8176 }),
         )
-        expect(receipt).toMatchObject({ vatableSales: 7300, vatAmount: 876, taxIncludedAmount: 0 })
-        expect(receipt.lines[0]).toMatchObject({ taxAdded: 876, taxIncluded: 0 })
+        expect(receipt).toMatchObject({
+            vatableSales: 7300,
+            vatAmount: 876,
+            taxIncludedAmount: 0,
+        })
+        expect(receipt.lines[0]).toMatchObject({
+            taxAdded: 876,
+            taxIncluded: 0,
+        })
     })
 
     it('lists the void transaction after the completed sale it reversed', async () => {
@@ -530,7 +698,9 @@ describe('PosCheckoutService', () => {
     it('lists a sale that was not voided on its own', async () => {
         prisma.sdSalesOrder.findMany = jest
             .fn()
-            .mockResolvedValue([{ ...order, payments: [], voidTransaction: null }])
+            .mockResolvedValue([
+                { ...order, payments: [], voidTransaction: null },
+            ])
 
         const rows = await service.listReceipts({ companyId: COMPANY_ID })
 
@@ -766,9 +936,7 @@ describe('PosCheckoutService', () => {
 
         it('requires a due date that is not in the past', async () => {
             await expect(
-                service.complete(
-                    chargeDto({ dueDate: undefined }) as never,
-                ),
+                service.complete(chargeDto({ dueDate: undefined }) as never),
             ).rejects.toThrow('due date')
             await expect(
                 service.complete(chargeDto({ dueDate: dueIn(-2) }) as never),

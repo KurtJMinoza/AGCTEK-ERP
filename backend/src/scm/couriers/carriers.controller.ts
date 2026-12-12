@@ -1,4 +1,13 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common'
+import {
+    Body,
+    Controller,
+    Delete,
+    Get,
+    Param,
+    Patch,
+    Post,
+    Query,
+} from '@nestjs/common'
 import { RequirePermission } from '../../permissions/permission.guard'
 import { CarriersService, type CarrierListQuery } from './carriers.service'
 
@@ -6,8 +15,15 @@ import { CarriersService, type CarrierListQuery } from './carriers.service'
 export class CarriersController {
     constructor(private readonly carriers: CarriersService) {}
 
+    /**
+     * Active couriers are also read by External Platform Sales so the operator
+     * can pick a configured provider when releasing a package for dispatch.
+     */
     @Get()
-    @RequirePermission(['scm.couriers', 'scm.consignments'], 'read')
+    @RequirePermission(
+        ['scm.couriers', 'scm.consignments', 'sd.ext-platform-sales'],
+        'read',
+    )
     findAll(@Query() query: CarrierListQuery) {
         return this.carriers.findAll(query)
     }

@@ -3,6 +3,8 @@ const path = require('path')
 const root = __dirname
 const tile38Dir = path.join(root, 'tools', 'tile38', 'tile38-1.38.0-windows-amd64')
 const tile38Data = path.join(root, 'tools', 'tile38', 'data')
+const storefrontDir = path.join(root, 'apps', 'storefront')
+const expoCli = path.join(storefrontDir, 'node_modules', 'expo', 'bin', 'cli')
 // const nginxDir = path.join(root, 'tools', 'nginx', 'nginx-1.28.0') // Traccar path paused
 
 module.exports = {
@@ -34,7 +36,7 @@ module.exports = {
                 AUTH_TRUST_HOST: 'true',
                 // Canonical public origin for this machine (edge proxy :3010).
                 // Without this, Auth.js may redirect to the internal Next :3020 host.
-                AUTH_URL: 'http://localhost:3010',
+                AUTH_URL: 'https://erp.agctek.co',
                 // Keep session cookies readable in RSC (see src/auth.ts).
                 AUTH_SECURE_COOKIES: 'false',
             },
@@ -46,6 +48,32 @@ module.exports = {
             interpreter: 'node',
             env: {
                 NODE_ENV: 'production',
+            },
+        },
+        // Storefront (SDK 57, Metro). Both processes read apps/storefront/.env for
+        // EXPO_PUBLIC_* — keep URLs there, not duplicated in this file.
+        {
+            // Expo Go / Metro dev server: LAN bind so phones can load the QR bundle.
+            name: 'storefront',
+            cwd: storefrontDir,
+            script: expoCli,
+            args: 'start --go --lan --port 8082',
+            interpreter: 'node',
+            env: {
+                NODE_ENV: 'development',
+                EXPO_NO_TELEMETRY: '1',
+            },
+        },
+        {
+            // Expo web dev server: loopback only, separate port from Metro/Go.
+            name: 'storefront-web',
+            cwd: storefrontDir,
+            script: expoCli,
+            args: 'start --web --localhost --port 8083',
+            interpreter: 'node',
+            env: {
+                NODE_ENV: 'development',
+                EXPO_NO_TELEMETRY: '1',
             },
         },
         {

@@ -349,7 +349,37 @@ export const RESOURCE_CATALOG: ResourceDef[] = [
         [
             'pricing-conditions',
             'Pricing Conditions',
-            'Price lists, discounts, and condition records.',
+            'Legacy price lists and condition records (read/compat).',
+        ],
+        [
+            'discounts',
+            'Discount Management',
+            'View discount templates, assignments, and history.',
+        ],
+        [
+            'discounts-manage',
+            'Discount Templates',
+            'Create and edit reusable discount templates.',
+        ],
+        [
+            'discounts-assign',
+            'Discount Assignment',
+            'Assign or remove product and category discounts.',
+        ],
+        [
+            'discounts-activate',
+            'Discount Activation',
+            'Activate, deactivate, or archive discount templates.',
+        ],
+        [
+            'discounts-approve-below-cost',
+            'Approve Below-Cost Discounts',
+            'Approve selling below cost when company policy requires it.',
+        ],
+        [
+            'discounts-history',
+            'Discount History',
+            'View discount audit history.',
         ],
         [
             'quotations',

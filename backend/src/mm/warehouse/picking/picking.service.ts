@@ -557,18 +557,36 @@ export class PickingService {
         }
     }
 
-    async confirmPick(id: string, dto: ConfirmPickingDto) {
+    async confirmPick(id: string, dto: ConfirmPickingDto, actorId?: string) {
         const task = await this.findOne(id)
 
         // A previous confirmation may have completed the pick but failed while
         // opening packing. Retrying heals the downstream package idempotently
         // instead of leaving the order stuck at COMPLETED.
         if (task.status === 'COMPLETED') {
+            await this.syncAllocationProgress(task)
             await this.autoOpenPacking(id)
             return task
         }
 
         if (task.warehouseTaskId) {
+            const execution = await this.warehouseTasks.findOne(task.warehouseTaskId)
+            if (execution.status === 'PENDING') {
+                if (!actorId) {
+                    throw new BadRequestException(
+                        'Assign a warehouse worker before confirming this pick',
+                    )
+                }
+                await this.assign(id, actorId)
+                await this.warehouseTasks.start(task.warehouseTaskId)
+            } else if (execution.status === 'ASSIGNED') {
+                if (actorId && execution.assignedUserId !== actorId) {
+                    throw new BadRequestException(
+                        'This pick is assigned to another warehouse worker',
+                    )
+                }
+                await this.warehouseTasks.start(task.warehouseTaskId)
+            }
             await this.warehouseTasks.complete(task.warehouseTaskId, {
                 quantity: dto.pickedQty,
                 sourceBinId: task.sourceBinId,
@@ -581,12 +599,7 @@ export class PickingService {
             })
             const completed = await this.findOne(id)
             // Echo pick progress into reservation/allocation state.
-            if (completed.allocationLineId) {
-                await this.allocations?.recordPick(
-                    completed.allocationLineId,
-                    new Decimal(dto.pickedQty),
-                )
-            }
+            await this.syncAllocationProgress(completed)
             // Warehouse-task-bridged picks returned early before — ensure the
             // ecommerce chain (packing session + package) opens on completion.
             if (completed.status === 'COMPLETED') {
@@ -639,14 +652,14 @@ export class PickingService {
         })
         if (!material) throw new BadRequestException('Material not found')
 
-        if (material.batchManaged) {
+        if (material.batchManaged && task.batchId) {
             const expectedBatch = task.batchId
             if (!dto.scannedBatchId) {
                 throw new BadRequestException(
                     'WRONG_BATCH: Batch scan is required for batch-managed material',
                 )
             }
-            if (expectedBatch && dto.scannedBatchId !== expectedBatch) {
+            if (dto.scannedBatchId !== expectedBatch) {
                 throw new BadRequestException(
                     'WRONG_BATCH: Scanned batch does not match task',
                 )
@@ -714,6 +727,23 @@ export class PickingService {
         }
 
         return updated
+    }
+
+    /** Repair a pick whose warehouse task committed before its allocation echo. */
+    private async syncAllocationProgress(task: {
+        allocationLineId?: string | null
+        pickedQty: Decimal | number
+    }) {
+        if (!task.allocationLineId || !this.allocations) return
+        const allocation = await this.prisma.mmInventoryAllocationLine.findUnique({
+            where: { id: task.allocationLineId },
+            select: { pickedQuantity: true },
+        })
+        if (!allocation) throw new NotFoundException('Allocation line not found')
+        const delta = new Decimal(task.pickedQty).minus(allocation.pickedQuantity)
+        if (delta.gt(0)) {
+            await this.allocations.recordPick(task.allocationLineId, delta)
+        }
     }
 
     /** Idempotent: opens the packing session exactly once per picking task. */

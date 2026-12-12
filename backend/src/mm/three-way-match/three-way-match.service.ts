@@ -42,23 +42,41 @@ export class ThreeWayMatchService {
     async matchPreview(invoiceId: string) {
         const inv = await this.invoices.findOne(invoiceId)
         const outcomes = await this.evaluate(inv)
+        const comparison = await this.buildComparison(inv, outcomes)
         return {
             invoiceId,
+            matchingMode: inv.matchingMode ?? 'THREE_WAY',
             headerStatus: this.rollUp(outcomes),
+            matchingStatus: this.toMatchingStatus(this.rollUp(outcomes)),
             lines: outcomes,
+            comparison,
+            paymentBlockReason: inv.paymentBlocked
+                ? 'Payment control status is PAYMENT_BLOCKED'
+                : null,
+            requiredActions: this.requiredActions(outcomes, inv),
         }
     }
 
     async runMatch(invoiceId: string) {
         const inv = await this.invoices.findOne(invoiceId)
-        if (!['SUBMITTED', 'VARIANCE', 'BLOCKED', 'PARTIALLY_MATCHED'].includes(inv.status)) {
+        const lifecycleOk = ['SUBMITTED', 'UNDER_REVIEW'].includes(
+            inv.lifecycleStatus ?? '',
+        )
+        const legacyOk = [
+            'SUBMITTED',
+            'VARIANCE',
+            'BLOCKED',
+            'PARTIALLY_MATCHED',
+        ].includes(inv.status)
+        if (!lifecycleOk && !legacyOk) {
             throw new BadRequestException(
-                `Cannot run match from status ${inv.status}`,
+                `Cannot run match from status ${inv.lifecycleStatus ?? inv.status}`,
             )
         }
 
         const outcomes = await this.evaluate(inv)
         const headerStatus = this.rollUp(outcomes)
+        const matchingStatus = this.toMatchingStatus(headerStatus)
 
         // Clear prior open exceptions for re-run
         await this.prisma.mmMatchException.deleteMany({
@@ -100,20 +118,21 @@ export class ThreeWayMatchService {
 
         const paymentEligible =
             headerStatus === 'MATCHED' || headerStatus === 'PARTIALLY_MATCHED'
+        const paymentBlocked = !paymentEligible || Boolean(inv.paymentBlocked)
 
         await this.prisma.mmSupplierInvoice.update({
             where: { id: invoiceId },
             data: {
                 status: headerStatus,
                 matchStatus: headerStatus,
+                lifecycleStatus: 'UNDER_REVIEW',
+                matchingStatus,
                 paymentEligible,
+                paymentBlocked,
+                paymentControlStatus: paymentBlocked
+                    ? 'PAYMENT_BLOCKED'
+                    : 'UNBLOCKED',
                 matchedAt: paymentEligible ? new Date() : null,
-            },
-            include: {
-                lines: true,
-                exceptions: true,
-                supplier: true,
-                purchaseOrder: true,
             },
         })
 
@@ -130,38 +149,87 @@ export class ThreeWayMatchService {
 
     async approve(invoiceId: string, dto: ApproveInvoiceDto = {}) {
         const inv = await this.invoices.findOne(invoiceId)
-        if (!['MATCHED', 'PARTIALLY_MATCHED'].includes(inv.status)) {
+        const matchOk =
+            ['MATCHED', 'PARTIALLY_MATCHED'].includes(inv.status) ||
+            ['MATCHED', 'PARTIALLY_MATCHED', 'EXCEPTION_APPROVED'].includes(
+                inv.matchingStatus ?? '',
+            )
+        if (!matchOk) {
             throw new BadRequestException(
-                'Only MATCHED or PARTIALLY_MATCHED invoices can be approved',
+                'Only matched or exception-approved invoices can be approved',
             )
         }
         if (!inv.paymentEligible) {
             throw new BadRequestException('Invoice is not payment-eligible')
         }
+        const openExceptions = (inv.exceptions ?? []).filter(
+            (ex: any) =>
+                ['OPEN', 'ACKNOWLEDGED'].includes(ex.status) &&
+                ex.severity === 'BLOCKED',
+        )
+        if (openExceptions.length) {
+            throw new BadRequestException(
+                'Open blocked match exceptions must be resolved or waived before approval.',
+            )
+        }
+        if (inv.postingStatus === 'POSTED' || inv.lifecycleStatus === 'POSTED') {
+            throw new BadRequestException('Invoice has already been posted.')
+        }
+        const supplierInvoiceDocs = (inv.attachments ?? []).filter(
+            (a: { documentType?: string }) => a.documentType === 'SUPPLIER_INVOICE',
+        )
+        if (!supplierInvoiceDocs.length) {
+            throw new BadRequestException(
+                'Upload a SUPPLIER_INVOICE supporting document before approval/posting.',
+            )
+        }
 
+        // 1) Approve first (AP bridge requires approvedAt/By).
+        // 2) Persist durable accounting event.
+        // 3) Only then mark postingStatus=PENDING — never PENDING without an event.
+        const approvedAt = new Date()
         const approved = await this.prisma.mmSupplierInvoice.update({
             where: { id: invoiceId },
             data: {
                 approvedBy: dto.approvedBy ?? null,
-                approvedAt: new Date(),
+                approvedAt,
+                lifecycleStatus: 'APPROVED',
+                status: inv.status,
             },
             include: {
                 lines: true,
                 exceptions: true,
                 supplier: true,
                 purchaseOrder: true,
+                currency: true,
+                attachments: { where: { deletedAt: null } },
             },
         })
 
-        // MM owns matching/approval. FICO receives a durable event only after
-        // approval, so no supplier liability or GR/IR clearing is posted from
-        // an unapproved match result.
-        await this.emitAccountingEvent({ ...inv, ...approved })
-        return approved
+        try {
+            await this.emitAccountingEvent({ ...inv, ...approved })
+        } catch (error) {
+            await this.prisma.mmSupplierInvoice.update({
+                where: { id: invoiceId },
+                data: { postingStatus: 'FAILED' },
+            })
+            throw error
+        }
+
+        // If the in-process consumer already posted, do not downgrade POSTED → PENDING.
+        await this.prisma.mmSupplierInvoice.updateMany({
+            where: {
+                id: invoiceId,
+                postingStatus: { notIn: ['POSTED', 'FAILED', 'REVERSED'] },
+            },
+            data: { postingStatus: 'PENDING' },
+        })
+        return this.invoices.findOne(invoiceId)
     }
 
     private async evaluate(inv: any): Promise<LineOutcome[]> {
         const tol = await this.tolerances.resolveForPo(inv.purchaseOrderId)
+        const matchingMode = inv.matchingMode ?? 'THREE_WAY'
         const po = await this.prisma.mmPurchaseOrder.findUnique({
             where: { id: inv.purchaseOrderId },
             include: { lines: true },
@@ -254,6 +322,17 @@ export class ThreeWayMatchService {
                 })
             }
 
+            const poQty = new Decimal(poLine.quantity)
+            let previouslyInvoiced = new Decimal(poLine.invoicedQuantity ?? 0)
+            // Draft / cancelled / reversed never consume; if this invoice already
+            // applied matched qty, exclude it so re-match does not double-count.
+            if (inv.invoicedApplied) {
+                previouslyInvoiced = Decimal.max(
+                    previouslyInvoiced.minus(line.matchedQuantity ?? line.invoicedQuantity),
+                    0,
+                )
+            }
+            const remainingInvoiceable = Decimal.max(poQty.minus(previouslyInvoiced), 0)
             const allocatedGr = (line.receipts ?? []).reduce(
                 (s: Decimal, r: any) => s.plus(r.allocatedQuantity),
                 new Decimal(0),
@@ -265,27 +344,102 @@ export class ThreeWayMatchService {
                 grQuantity: Number(r.goodsReceiptLine?.quantity ?? 0),
             }))
 
-            // Quantity: invoice vs allocated GR
-            const qtyTolAbs = allocatedGr.mul(tol.quantityTolerancePct).div(100)
-            const qtyDiffOverGr = invQty.minus(allocatedGr)
-            if (qtyDiffOverGr.gt(qtyTolAbs)) {
-                quantityVariance = qtyDiffOverGr
-                exceptions.push({
-                    varianceType: 'QUANTITY',
-                    severity: 'BLOCKED',
-                    message: `Invoiced qty ${invQty} exceeds received qty ${allocatedGr} beyond tolerance`,
-                    poSnapshot: {
-                        poLineId: poLine.id,
-                        poQty: Number(poLine.quantity),
-                        receivedQuantity: Number(poLine.receivedQuantity),
-                        invoicedQuantity: Number(poLine.invoicedQuantity),
-                    },
-                    grSnapshot: { allocatedGr: Number(allocatedGr), lines: grLines },
-                    invoiceSnapshot: {
-                        invoicedQuantity: Number(invQty),
-                        lineNumber: line.lineNumber,
-                    },
-                })
+            // Concurrent invoices must not over-allocate the same GR quantity.
+            for (const r of line.receipts ?? []) {
+                const grQty = new Decimal(r.goodsReceiptLine?.quantity ?? 0)
+                const usedElsewhere =
+                    await this.prisma.mmSupplierInvoiceLineReceipt.aggregate({
+                        where: {
+                            goodsReceiptLineId: r.goodsReceiptLineId,
+                            invoiceLineId: { not: line.id },
+                            invoiceLine: {
+                                invoice: {
+                                    lifecycleStatus: {
+                                        notIn: ['CANCELLED', 'REVERSED'],
+                                    },
+                                },
+                            },
+                        },
+                        _sum: { allocatedQuantity: true },
+                    })
+                const alreadyUsed = new Decimal(usedElsewhere._sum.allocatedQuantity ?? 0)
+                const remainingGr = Decimal.max(grQty.minus(alreadyUsed), 0)
+                if (new Decimal(r.allocatedQuantity).gt(remainingGr)) {
+                    exceptions.push({
+                        varianceType: 'QUANTITY',
+                        severity: 'BLOCKED',
+                        message: `GR allocation ${r.allocatedQuantity} exceeds remaining receivable ${remainingGr} on goods receipt line (already allocated ${alreadyUsed})`,
+                        poSnapshot: { poLineId: poLine.id },
+                        grSnapshot: {
+                            goodsReceiptLineId: r.goodsReceiptLineId,
+                            grQuantity: Number(grQty),
+                            alreadyAllocated: Number(alreadyUsed),
+                            remaining: Number(remainingGr),
+                        },
+                        invoiceSnapshot: {
+                            allocatedQuantity: Number(r.allocatedQuantity),
+                            lineNumber: line.lineNumber,
+                        },
+                    })
+                }
+            }
+
+            // Quantity vs remaining PO invoiceable (both modes)
+            if (invQty.gt(remainingInvoiceable)) {
+                const overTol = remainingInvoiceable
+                    .mul(tol.overDeliveryPct)
+                    .div(100)
+                const over = invQty.minus(remainingInvoiceable)
+                if (over.gt(overTol)) {
+                    quantityVariance = over
+                    exceptions.push({
+                        varianceType: 'QUANTITY',
+                        severity: 'BLOCKED',
+                        message: `Invoiced qty ${invQty} exceeds remaining invoiceable ${remainingInvoiceable} beyond over-delivery tolerance`,
+                        poSnapshot: {
+                            poLineId: poLine.id,
+                            poQty: Number(poQty),
+                            previouslyInvoiced: Number(previouslyInvoiced),
+                            remainingInvoiceable: Number(remainingInvoiceable),
+                        },
+                        grSnapshot: null,
+                        invoiceSnapshot: {
+                            invoicedQuantity: Number(invQty),
+                            lineNumber: line.lineNumber,
+                        },
+                    })
+                }
+            }
+
+            let qtyDiffOverGr = new Decimal(0)
+            let qtyTolAbs = new Decimal(0)
+            if (matchingMode === 'THREE_WAY') {
+                // Quantity: invoice vs allocated GR
+                qtyTolAbs = allocatedGr.mul(tol.quantityTolerancePct).div(100)
+                qtyDiffOverGr = invQty.minus(allocatedGr)
+                if (qtyDiffOverGr.gt(qtyTolAbs)) {
+                    quantityVariance = qtyDiffOverGr
+                    exceptions.push({
+                        varianceType: 'QUANTITY',
+                        severity: 'BLOCKED',
+                        message: `Invoiced qty ${invQty} exceeds received qty ${allocatedGr} beyond tolerance (unmatched ${qtyDiffOverGr})`,
+                        poSnapshot: {
+                            poLineId: poLine.id,
+                            poQty: Number(poLine.quantity),
+                            receivedQuantity: Number(poLine.receivedQuantity),
+                            invoicedQuantity: Number(poLine.invoicedQuantity),
+                        },
+                        grSnapshot: {
+                            allocatedGr: Number(allocatedGr),
+                            unmatchedQuantity: Number(qtyDiffOverGr),
+                            lines: grLines,
+                        },
+                        invoiceSnapshot: {
+                            invoicedQuantity: Number(invQty),
+                            lineNumber: line.lineNumber,
+                        },
+                    })
+                }
             }
 
             // Price
@@ -308,14 +462,13 @@ export class ThreeWayMatchService {
             }
 
             // Tax — expected proportional to PO line tax * (invQty / poQty)
-            const poQty = new Decimal(poLine.quantity)
             const expectedTax = poQty.gt(0)
                 ? new Decimal(poLine.tax).mul(invQty).div(poQty)
                 : new Decimal(0)
             taxVariance = invTax.minus(expectedTax)
             const taxTol = Decimal.max(
-                expectedTax.mul(tol.priceTolerancePct).div(100),
-                tol.absoluteToleranceAmount,
+                expectedTax.mul(tol.taxTolerancePct).div(100),
+                Decimal.max(tol.absoluteToleranceAmount, tol.roundingToleranceAmount),
             )
             if (taxVariance.abs().gt(taxTol)) {
                 exceptions.push({
@@ -342,14 +495,20 @@ export class ThreeWayMatchService {
                 matchedQuantity = new Decimal(0)
             } else {
                 matchedQuantity = invQty
-                const remainingReceivable = new Decimal(poLine.receivedQuantity)
-                    .minus(poLine.invoicedQuantity)
-                // Progressive invoice against open receivable
-                if (
-                    remainingReceivable.gt(0) &&
-                    invQty.lt(remainingReceivable) &&
-                    !qtyDiffOverGr.gt(qtyTolAbs)
-                ) {
+                if (matchingMode === 'THREE_WAY') {
+                    const remainingReceivable = new Decimal(
+                        poLine.receivedQuantity,
+                    ).minus(poLine.invoicedQuantity)
+                    if (
+                        remainingReceivable.gt(0) &&
+                        invQty.lt(remainingReceivable) &&
+                        !qtyDiffOverGr.gt(qtyTolAbs)
+                    ) {
+                        matchStatus = 'PARTIALLY_MATCHED'
+                    } else {
+                        matchStatus = 'MATCHED'
+                    }
+                } else if (invQty.lt(remainingInvoiceable)) {
                     matchStatus = 'PARTIALLY_MATCHED'
                 } else {
                     matchStatus = 'MATCHED'
@@ -377,6 +536,95 @@ export class ThreeWayMatchService {
             return 'PARTIALLY_MATCHED'
         }
         return 'MATCHED'
+    }
+
+    private toMatchingStatus(headerStatus: string) {
+        if (headerStatus === 'MATCHED') return 'MATCHED'
+        if (headerStatus === 'PARTIALLY_MATCHED') return 'PARTIALLY_MATCHED'
+        if (headerStatus === 'VARIANCE' || headerStatus === 'BLOCKED') {
+            return 'VARIANCE_DETECTED'
+        }
+        return 'PENDING'
+    }
+
+    private requiredActions(outcomes: LineOutcome[], inv: any) {
+        const actions: string[] = []
+        if (outcomes.some((o) => o.matchStatus === 'BLOCKED')) {
+            actions.push('Resolve blocked quantity/price/tax exceptions or waive within policy')
+        }
+        if (outcomes.some((o) => o.matchStatus === 'VARIANCE')) {
+            actions.push('Review variance exceptions before approval')
+        }
+        if (inv.paymentBlocked) {
+            actions.push('Clear payment block before settlement')
+        }
+        const hasSupplierInvoiceDoc = (inv.attachments ?? []).some(
+            (a: { documentType?: string }) => a.documentType === 'SUPPLIER_INVOICE',
+        )
+        if (!hasSupplierInvoiceDoc) {
+            actions.push('Upload SUPPLIER_INVOICE supporting document before approval')
+        }
+        if (
+            hasSupplierInvoiceDoc &&
+            !actions.length &&
+            ['MATCHED', 'PARTIALLY_MATCHED'].includes(this.rollUp(outcomes))
+        ) {
+            actions.push('Approve invoice to release AP posting')
+        }
+        return actions
+    }
+
+    private async buildComparison(inv: any, outcomes: LineOutcome[]) {
+        const po = await this.prisma.mmPurchaseOrder.findUnique({
+            where: { id: inv.purchaseOrderId },
+            include: { lines: true },
+        })
+        const quantityRows = (inv.lines ?? []).map((line: any) => {
+            const poLine = po?.lines.find((l: any) => l.id === line.purchaseOrderLineId)
+            const outcome = outcomes.find((o) => o.lineId === line.id)
+            const poQty = Number(poLine?.quantity ?? 0)
+            const received = Number(poLine?.receivedQuantity ?? 0)
+            const previouslyInvoiced = Number(poLine?.invoicedQuantity ?? 0)
+            const current = Number(line.invoicedQuantity ?? 0)
+            const remaining = Math.max(poQty - previouslyInvoiced, 0)
+            return {
+                lineId: line.id,
+                lineNumber: line.lineNumber,
+                materialId: line.materialId,
+                materialCode: line.material?.materialCode ?? null,
+                materialName: line.material?.name ?? null,
+                poQuantity: poQty,
+                receivedQuantity: received,
+                previouslyInvoiced,
+                currentInvoiceQuantity: current,
+                remainingInvoiceable: remaining,
+                quantityVariance: Number(outcome?.quantityVariance ?? 0),
+                matchStatus: outcome?.matchStatus ?? line.matchStatus,
+            }
+        })
+        const amountRows = (inv.lines ?? []).map((line: any) => {
+            const poLine = po?.lines.find((l: any) => l.id === line.purchaseOrderLineId)
+            const outcome = outcomes.find((o) => o.lineId === line.id)
+            const poPrice = Number(poLine?.unitPrice ?? 0)
+            const invPrice = Number(line.unitPrice ?? 0)
+            const qty = Number(line.invoicedQuantity ?? 0)
+            const allocatedGr = (line.receipts ?? []).reduce(
+                (sum: number, r: any) => sum + Number(r.allocatedQuantity ?? 0),
+                0,
+            )
+            return {
+                lineId: line.id,
+                lineNumber: line.lineNumber,
+                poUnitPrice: poPrice,
+                invoiceUnitPrice: invPrice,
+                grValuation: allocatedGr * poPrice,
+                invoiceNet: qty * invPrice,
+                priceVariance: Number(outcome?.priceVariance ?? invPrice - poPrice),
+                taxVariance: Number(outcome?.taxVariance ?? 0),
+                lineTotal: Number(line.lineTotal ?? 0),
+            }
+        })
+        return { quantityRows, amountRows }
     }
 
     private async applyInvoicedQuantities(inv: any, outcomes: LineOutcome[]) {
@@ -433,7 +681,7 @@ export class ThreeWayMatchService {
             postingDate: inv.postingDate ?? inv.invoiceDate ?? new Date(),
             currencyCode:
                 inv.currency?.code ?? inv.purchaseOrder?.currency?.code ?? 'PHP',
-            accountingEffects: [MM_ACCOUNTING_EFFECT_HINTS.GRIR_ACCRUAL],
+            accountingEffects: [],
             lines: (inv.lines ?? []).map((l: any) => ({
                 materialId: l.materialId,
                 movementType: 'INVOICE_MATCH',
@@ -442,6 +690,7 @@ export class ThreeWayMatchService {
                 totalCost: Number(l.lineTotal),
             })),
             extraPayload: payload,
+            financiallyRelevant: true,
         })
         const dispatch = this.accountingEvents.toDispatchPayload(record)
         if (dispatch) {

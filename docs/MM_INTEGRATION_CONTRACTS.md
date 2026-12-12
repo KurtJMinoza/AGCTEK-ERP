@@ -155,6 +155,28 @@ Reservation headers use `sourceModule=SD`, `sourceDocumentType=SALES_ORDER`, `so
 
 SD must not compute ATP locally or write MM inventory tables directly.
 
+### External platform sales fulfillment
+
+Company-owned external platform orders use the same MM reservation, allocation,
+picking, packing, shipment, and Goods Issue services as other SD channels.
+Confirmation links each SD line to its MM reservation line and picking task.
+SD picked and packed quantities mirror confirmed MM work; a posted MM Goods Issue
+remains the only stock deduction. External Platform Sales may execute the MM and
+SCM steps (`ready-for-dispatch` and shipment confirmation) through these same
+services, so the operator never has to leave the order page: the package is
+completed, marked `READY_FOR_DISPATCH` and released to SCM, then dispatched
+before the Goods Issue posts. Shipping requirements follow the recorded
+`fulfillmentMethod` — `CUSTOMER_PICKUP` needs no courier, tracking or
+measurements, `COMPANY_DELIVERY` uses the generated internal SCM reference,
+`PLATFORM_MANAGED` requires measurements only, and `THIRD_PARTY_COURIER`
+requires a courier plus tracking or label. Packages without a recorded method
+keep the original strict rule. Completion verifies
+the MM pick against shipped quantities and releases any unfulfilled reservation
+for a partial shipment. Reconciliation may link or repair missing references
+on historical orders, but must reuse posted Goods Issues and inventory ledger
+entries. FICO posting status is derived from consumed accounting events with
+journal references; failed or dead-letter events do not count as posted.
+
 ---
 
 ## MM ↔ Production

@@ -1,13 +1,17 @@
-import { Body, Controller, Get, Param, Post, Put, Query } from '@nestjs/common'
+import { Body, Controller, Get, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common'
 import type { AuthRequestUser } from '../auth/auth.decorator'
 import { CurrentUser } from '../auth/auth.decorator'
 import { RequirePermission } from '../permissions/permission.guard'
 import {
     CreateFicoApAdjustmentDto,
     CreateFicoApClearingDto,
+    CreateFicoApDirectInvoiceDto,
     CreateFicoApHistoricalBalanceDto,
     CreateFicoApHistoricalMigrationRunDto,
     CreateFicoApPaymentDto,
+    MatchApPaymentBankStatementDto,
+    ChangeFicoApDueDateDto,
+    FicoApDashboardQueryDto,
     FicoApClearingQueryDto,
     FicoApCompanyQueryDto,
     FicoApDocumentQueryDto,
@@ -16,14 +20,32 @@ import {
     FicoApStatementQueryDto,
     ReverseFicoApDocumentDto,
     SetFicoApPaymentBlockDto,
+    UploadFicoApDocumentAttachmentDto,
     UpsertSupplierBankApprovalDto,
     UpsertSupplierCompanyAccountDto,
 } from './dto/fico-accounts-payable.dto'
+import {
+    CancelFicoApPaymentProposalDto,
+    CreateFicoApPaymentProposalDto,
+    FicoApPaymentProposalListQueryDto,
+    RejectFicoApPaymentProposalDto,
+    UpdateFicoApPaymentProposalLinesDto,
+} from './dto/fico-ap-payment-proposal.dto'
 import { FicoAccountsPayableService } from './fico-accounts-payable.service'
+import { FicoApPaymentProposalService } from './fico-ap-payment-proposal.service'
+import { FicoApPaymentVoucherService } from './fico-ap-payment-voucher.service'
+import { FicoApDocumentAttachmentService } from './fico-ap-document-attachment.service'
+import { FicoTreasurySettlementService } from './fico-treasury-settlement.service'
 
 @Controller('fico/accounts-payable')
 export class FicoAccountsPayableController {
-    constructor(private readonly accountsPayable: FicoAccountsPayableService) {}
+    constructor(
+        private readonly accountsPayable: FicoAccountsPayableService,
+        private readonly paymentProposals: FicoApPaymentProposalService,
+        private readonly paymentVouchers: FicoApPaymentVoucherService,
+        private readonly documentAttachments: FicoApDocumentAttachmentService,
+        private readonly treasurySettlements: FicoTreasurySettlementService,
+    ) {}
 
     @Get('reference-data')
     @RequirePermission('fico.accounts-payable', 'read')
@@ -42,6 +64,147 @@ export class FicoAccountsPayableController {
         @CurrentUser() user: AuthRequestUser,
     ) {
         return this.accountsPayable.listOpenItems(query, user)
+    }
+
+    @Get('open-items/:id/clearing-history')
+    @RequirePermission('fico.accounts-payable', 'read')
+    getOpenItemClearingHistory(
+        @Param('id') id: string,
+        @Query() query: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.getOpenItemClearingHistory(
+            id,
+            query.companyId,
+            user,
+        )
+    }
+
+    @Get('dashboard')
+    @RequirePermission('fico.accounts-payable', 'read')
+    getDashboard(
+        @Query() query: FicoApDashboardQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.getDashboard(query, user)
+    }
+
+    @Get('payment-proposals/preview')
+    @RequirePermission('fico.accounts-payable', 'read')
+    previewPaymentProposals(
+        @Query('companyId') companyId: string,
+        @Query('asOfDate') asOfDate: string | undefined,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.getPaymentProposals(companyId, asOfDate, user)
+    }
+
+    @Get('payment-proposals')
+    @RequirePermission('fico.accounts-payable', 'read')
+    listPaymentProposals(
+        @Query() query: FicoApPaymentProposalListQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.list(query, user)
+    }
+
+    @Get('payment-proposals/:id')
+    @RequirePermission('fico.accounts-payable', 'read')
+    getPaymentProposal(
+        @Param('id') id: string,
+        @Query() query: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.get(id, query.companyId, user)
+    }
+
+    @Post('payment-proposals')
+    @RequirePermission('fico.accounts-payable', 'create')
+    createPaymentProposal(
+        @Body() dto: CreateFicoApPaymentProposalDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.create(dto, user)
+    }
+
+    @Post('payment-proposals/:id/generate')
+    @RequirePermission('fico.accounts-payable', 'create')
+    generatePaymentProposal(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.generate(id, dto.companyId, user)
+    }
+
+    @Put('payment-proposals/:id/lines')
+    @RequirePermission('fico.accounts-payable', 'update')
+    updatePaymentProposalLines(
+        @Param('id') id: string,
+        @Body() dto: UpdateFicoApPaymentProposalLinesDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.updateLines(id, dto, user)
+    }
+
+    @Post('payment-proposals/:id/submit')
+    @RequirePermission('fico.accounts-payable', 'update')
+    submitPaymentProposal(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.submit(id, dto.companyId, user)
+    }
+
+    @Post('payment-proposals/:id/approve')
+    @RequirePermission('fico.accounts-payable', 'update')
+    approvePaymentProposal(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.approve(id, dto.companyId, user)
+    }
+
+    @Post('payment-proposals/:id/reject')
+    @RequirePermission('fico.accounts-payable', 'update')
+    rejectPaymentProposal(
+        @Param('id') id: string,
+        @Body() dto: RejectFicoApPaymentProposalDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.reject(id, dto, user)
+    }
+
+    @Post('payment-proposals/:id/cancel')
+    @RequirePermission('fico.accounts-payable', 'update')
+    cancelPaymentProposal(
+        @Param('id') id: string,
+        @Body() dto: CancelFicoApPaymentProposalDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.cancel(id, dto, user)
+    }
+
+    @Post('payment-proposals/:id/expire')
+    @RequirePermission('fico.accounts-payable', 'update')
+    expirePaymentProposal(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.expire(id, dto.companyId, user)
+    }
+
+    @Post('payment-proposals/:id/convert')
+    @RequirePermission('fico.accounts-payable', 'create')
+    convertPaymentProposal(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.paymentProposals.convert(id, dto.companyId, user)
     }
 
     @Get('aging')
@@ -91,6 +254,16 @@ export class FicoAccountsPayableController {
         return this.accountsPayable.getDocument(id, query.companyId, user)
     }
 
+    @Post('documents/:id/change-due-date')
+    @RequirePermission('fico.accounts-payable', 'update')
+    changeDueDate(
+        @Param('id') id: string,
+        @Body() dto: ChangeFicoApDueDateDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.changeDueDate(id, dto, user)
+    }
+
     @Get('payments')
     @RequirePermission('fico.accounts-payable', 'read')
     listPayments(
@@ -135,6 +308,16 @@ export class FicoAccountsPayableController {
         @CurrentUser() user: AuthRequestUser,
     ) {
         return this.accountsPayable.getSupplierStatement(query, user)
+    }
+
+    @Get('supplier-audit')
+    @RequirePermission('fico.accounts-payable', 'read')
+    supplierAudit(
+        @Query('companyId') companyId: string,
+        @Query('supplierId') supplierId: string,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.getSupplierAudit(supplierId, companyId, user)
     }
 
     @Get('supplier-accounts/:supplierId')
@@ -186,6 +369,95 @@ export class FicoAccountsPayableController {
         return this.accountsPayable.postPayment(dto, user)
     }
 
+    @Post('payments/:id/submit')
+    @RequirePermission('fico.accounts-payable', 'update')
+    submitPayment(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.submitPayment(id, dto.companyId, user)
+    }
+
+    @Post('payments/:id/approve')
+    @RequirePermission('fico.accounts-payable', 'update')
+    approvePayment(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.approvePayment(id, dto.companyId, user)
+    }
+
+    @Post('payments/:id/cancel')
+    @RequirePermission('fico.accounts-payable', 'update')
+    cancelPayment(
+        @Param('id') id: string,
+        @Body() dto: ReverseFicoApDocumentDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.cancelPayment(id, dto.companyId, dto.reason, user)
+    }
+
+    @Post('payments/:id/post')
+    @RequirePermission('fico.accounts-payable', 'create')
+    postApprovedPayment(
+        @Param('id') id: string,
+        @Body() dto: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.postApprovedPayment(id, dto.companyId, user)
+    }
+
+    @Post('payments/:id/bank-reconcile')
+    @RequirePermission('fico.accounts-payable', 'update')
+    reconcilePaymentBank(
+        @Param('id') id: string,
+        @Body() dto: MatchApPaymentBankStatementDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.treasurySettlements.matchApPaymentBankStatement(
+            {
+                companyId: dto.companyId,
+                paymentId: id,
+                bankStatementLineId: dto.bankStatementLineId,
+                treasuryAccountId: dto.treasuryAccountId,
+            },
+            user,
+        )
+    }
+
+    @Get('payments/:id/voucher')
+    @RequirePermission('fico.accounts-payable', 'read')
+    async paymentVoucher(
+        @Param('id') id: string,
+        @Query() query: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+        @Res({ passthrough: true }) res: { set: (headers: Record<string, string>) => void },
+    ) {
+        const pdf = await this.paymentVouchers.renderPdf(id, query.companyId, user)
+        res.set({
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `inline; filename="payment-voucher-${id}.pdf"`,
+        })
+        return new StreamableFile(pdf)
+    }
+
+    @Get('adjustment-reasons')
+    @RequirePermission('fico.accounts-payable', 'read')
+    listAdjustmentReasons(@Query('documentType') documentType?: string) {
+        return this.accountsPayable.listAdjustmentReasons(documentType)
+    }
+
+    @Post('documents/preview')
+    @RequirePermission('fico.accounts-payable', 'read')
+    previewAdjustment(
+        @Body() dto: CreateFicoApAdjustmentDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.previewApAdjustment(dto, user)
+    }
+
     @Post('documents')
     @RequirePermission('fico.accounts-payable', 'create')
     postAdjustment(
@@ -193,6 +465,45 @@ export class FicoAccountsPayableController {
         @CurrentUser() user: AuthRequestUser,
     ) {
         return this.accountsPayable.postAdjustment(dto, user)
+    }
+
+    @Get('documents/:id/attachments')
+    @RequirePermission('fico.accounts-payable', 'read')
+    listDocumentAttachments(
+        @Param('id') id: string,
+        @Query() query: FicoApCompanyQueryDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.documentAttachments.list(id, query.companyId, user)
+    }
+
+    @Post('documents/:id/attachments')
+    @RequirePermission('fico.accounts-payable', 'update')
+    uploadDocumentAttachment(
+        @Param('id') id: string,
+        @Query() query: FicoApCompanyQueryDto,
+        @Body() dto: UploadFicoApDocumentAttachmentDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.documentAttachments.upload(id, query.companyId, dto, user)
+    }
+
+    @Post('supplier-invoices/preview')
+    @RequirePermission('fico.accounts-payable', 'read')
+    previewDirectSupplierInvoice(
+        @Body() dto: CreateFicoApDirectInvoiceDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.previewDirectSupplierInvoice(dto, user)
+    }
+
+    @Post('supplier-invoices')
+    @RequirePermission('fico.accounts-payable', 'create')
+    postDirectSupplierInvoice(
+        @Body() dto: CreateFicoApDirectInvoiceDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.postDirectSupplierInvoice(dto, user)
     }
 
     @Post('clearings')
@@ -212,6 +523,16 @@ export class FicoAccountsPayableController {
         @CurrentUser() user: AuthRequestUser,
     ) {
         return this.accountsPayable.reverseClearing(id, dto, user)
+    }
+
+    @Post('clearings/:id/reset')
+    @RequirePermission('fico.accounts-payable', 'update')
+    resetClearing(
+        @Param('id') id: string,
+        @Body() dto: ReverseFicoApDocumentDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.accountsPayable.resetClearing(id, dto, user)
     }
 
     @Post('historical-migrations')

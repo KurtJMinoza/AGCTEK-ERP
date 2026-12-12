@@ -225,10 +225,8 @@ export type LinkedSalesOrder = {
     totalAmount: string | null
     lineCount: number
     createdAt: string
-    /** Document company from SD (display-only on 360). */
+    /** Document company when present (SD-owned). */
     companyId?: string | null
-    company?: { id: string; code: string; name: string } | null
-    /** Fallback when SD returns display name only. */
     companyName?: string | null
     /** GET :id/sales-order only: read-only O2C status from SD (CRM never writes these). */
     signals?: SalesOrderSignals

@@ -33,7 +33,7 @@ type SdOrderLike = {
     lines: unknown[]
     createdAt: Date
     companyId?: string | null
-    company?: { id: string; code?: string | null; name: string } | null
+    company?: { id: string; name: string } | null
 }
 
 type HandoffUser = { id: string; role: string }
@@ -107,13 +107,6 @@ export function salesOrderSummary(order: SdOrderLike) {
         createdAt: order.createdAt,
         companyId: order.companyId ?? order.company?.id ?? null,
         companyName: order.company?.name ?? null,
-        company: order.company
-            ? {
-                  id: order.company.id,
-                  code: order.company.code ?? null,
-                  name: order.company.name,
-              }
-            : null,
     }
 }
 

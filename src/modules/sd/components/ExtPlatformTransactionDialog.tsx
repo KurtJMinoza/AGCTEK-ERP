@@ -28,11 +28,13 @@ import { getCustomers } from '../services/customerMasterService'
 import { listProducts } from '../services/productCatalogService'
 import {
     createExtPlatformTransaction,
+    fetchExternalPlatformShops,
     fetchExtPlatformStock,
     previewExtPlatformTransaction,
     updateExtPlatformTransaction,
 } from '../services/extPlatformService'
 import type {
+    ExternalPlatformShop,
     ExtPlatformStock,
     ExtPlatformTaxPreview,
     ExtPlatformTaxPreviewLine,
@@ -46,6 +48,7 @@ import {
     SourceBadge,
     SourceIcon,
     TaxClassTag,
+    isExternalPlatformSource,
     sourceColorClass,
 } from './extPlatformUi'
 
@@ -62,8 +65,6 @@ type CatalogOption = Option & {
     /** MM available quantity; null until loaded. */
     available: number | null
     stockState: string | null
-    primaryBatchNumber: string | null
-    primaryLotNumber: string | null
     /** Variant barcode, else the material's primary MM barcode. */
     barcode: string | null
 }
@@ -85,14 +86,19 @@ type DraftLine = {
     variantId: string
     quantity: string
     unitPrice: string
+    pricingSource: string
+    manualOverrideReason: string
     discount: string
     batchNumber: string
     lotNumber: string
     /** Read-only: filled from the chosen product (saved lines show what was recorded). */
     barcode: string
+    /** YYYY-MM-DD; auto-filled from batch or entered manually. */
+    productExpiry: string
 }
 
-const catalogKey = (productId: string, variantId: string) => `${productId}:${variantId}`
+const catalogKey = (productId: string, variantId: string) =>
+    `${productId}:${variantId}`
 
 type HeaderErrors = Partial<
     Record<'source' | 'company' | 'date' | 'lines', string>
@@ -107,18 +113,34 @@ const blankLine = (): DraftLine => ({
     variantId: '',
     quantity: '1',
     unitPrice: '',
+    pricingSource: 'DEFAULT_SRP',
+    manualOverrideReason: '',
     discount: '',
     batchNumber: '',
     lotNumber: '',
     barcode: '',
+    productExpiry: '',
 })
 
 const num = (value: string) => (value.trim() === '' ? 0 : Number(value))
 const money = (value: number) => formatSdMoney(value)
+const humanizeFeeCode = (value: string) =>
+    value
+        .toLowerCase()
+        .split('_')
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+        .join(' ')
 
 /** Identifies the inputs a tax-preview result was calculated for, so a stale result is never shown for edited values. */
 const lineSignature = (l: DraftLine) =>
-    [l.productId, l.variantId, num(l.quantity), num(l.unitPrice), num(l.discount)].join('|')
+    [
+        l.productId,
+        l.variantId,
+        num(l.quantity),
+        l.unitPrice.trim(),
+        l.manualOverrideReason.trim(),
+        num(l.discount),
+    ].join('|')
 
 /**
  * Provisional line amount (qty × price − discount) shown until SD tax determination
@@ -127,7 +149,8 @@ const lineSignature = (l: DraftLine) =>
 const provisionalAmount = (l: DraftLine): number | null => {
     const qty = num(l.quantity)
     const price = num(l.unitPrice)
-    if (!(qty > 0) || l.unitPrice.trim() === '' || !Number.isFinite(price)) return null
+    if (!(qty > 0) || l.unitPrice.trim() === '' || !Number.isFinite(price))
+        return null
     return Math.max(0, Math.round((qty * price - num(l.discount)) * 100) / 100)
 }
 
@@ -160,11 +183,15 @@ function Section({
                     </span>
                     <div>
                         <h5 className="text-sm font-semibold heading-text">
-                            <span className="mr-1.5 text-gray-400">{step}.</span>
+                            <span className="mr-1.5 text-gray-400">
+                                {step}.
+                            </span>
                             {title}
                         </h5>
                         {description ? (
-                            <p className="text-xs text-gray-500">{description}</p>
+                            <p className="text-xs text-gray-500">
+                                {description}
+                            </p>
                         ) : null}
                     </div>
                 </div>
@@ -184,10 +211,16 @@ function StockChip({ option }: { option: CatalogOption }) {
         return <span className="shrink-0 text-amber-600">No MM material</span>
     }
     if (option.available <= 0) {
-        return <span className="shrink-0 font-semibold text-red-500">Out of stock</span>
+        return (
+            <span className="shrink-0 font-semibold text-red-500">
+                Out of stock
+            </span>
+        )
     }
     return (
-        <span className={`shrink-0 font-semibold ${option.stockState === 'LOW_STOCK' ? 'text-amber-600' : 'text-emerald-600'}`}>
+        <span
+            className={`shrink-0 font-semibold ${option.stockState === 'LOW_STOCK' ? 'text-amber-600' : 'text-emerald-600'}`}
+        >
             {option.available} in stock
         </span>
     )
@@ -239,22 +272,33 @@ export default function ExtPlatformTransactionDialog({
 }: ExtPlatformTransactionDialogProps) {
     const isEdit = Boolean(editing)
     const activeSources = useMemo(
-        () => sources.filter((s) => s.isActive || s.id === editing?.salesSourceId),
+        () =>
+            sources.filter(
+                (s) =>
+                    isExternalPlatformSource(s) &&
+                    (s.isActive || s.id === editing?.salesSourceId),
+            ),
         [sources, editing],
     )
 
     // Header
     const [salesSourceId, setSalesSourceId] = useState('')
+    const [shopId, setShopId] = useState('')
+    const [shops, setShops] = useState<ExternalPlatformShop[]>([])
+    const [platformShops, setPlatformShops] = useState<ExternalPlatformShop[]>(
+        [],
+    )
     const [platformName, setPlatformName] = useState('')
     const [orderRef, setOrderRef] = useState('')
-    const [transactionDate, setTransactionDate] = useState<Date | null>(new Date())
+    const [transactionDate, setTransactionDate] = useState<Date | null>(
+        new Date(),
+    )
     const [companyId, setCompanyId] = useState('')
     const [branchId, setBranchId] = useState('')
     const [customerId, setCustomerId] = useState('')
     const [customerName, setCustomerName] = useState('')
     const [paymentMethod, setPaymentMethod] = useState('')
     const [settlementRef, setSettlementRef] = useState('')
-    const [platformFees, setPlatformFees] = useState('')
     const [remarks, setRemarks] = useState('')
     const [isCompanyInventory, setIsCompanyInventory] = useState(true)
     const [lines, setLines] = useState<DraftLine[]>([])
@@ -289,6 +333,7 @@ export default function ExtPlatformTransactionDialog({
         setStockError(false)
         if (editing) {
             setSalesSourceId(editing.salesSourceId)
+            setShopId(editing.shopId ?? '')
             setPlatformName(editing.externalPlatformName ?? '')
             setOrderRef(editing.externalOrderRef ?? '')
             setTransactionDate(dayjs(editing.transactionDate).toDate())
@@ -298,7 +343,6 @@ export default function ExtPlatformTransactionDialog({
             setCustomerName(editing.customerName ?? '')
             setPaymentMethod(editing.paymentMethod ?? '')
             setSettlementRef(editing.settlementReference ?? '')
-            setPlatformFees(Number(editing.platformFees) ? String(Number(editing.platformFees)) : '')
             setRemarks(editing.remarks ?? '')
             setIsCompanyInventory(editing.isCompanyInventory)
             setLines(
@@ -307,15 +351,26 @@ export default function ExtPlatformTransactionDialog({
                     productId: l.productId ?? '',
                     variantId: l.variantId ?? '',
                     quantity: String(Number(l.quantity)),
-                    unitPrice: String(Number(l.unitPrice)),
-                    discount: Number(l.discount) ? String(Number(l.discount)) : '',
+                    unitPrice:
+                        l.pricingSource === 'MANUAL_OVERRIDE'
+                            ? String(Number(l.unitPrice))
+                            : '',
+                    pricingSource: l.pricingSource ?? 'DEFAULT_SRP',
+                    manualOverrideReason: l.manualOverrideReason ?? '',
+                    discount: Number(l.discount)
+                        ? String(Number(l.discount))
+                        : '',
                     batchNumber: l.batchNumber ?? '',
                     lotNumber: l.lotNumber ?? '',
                     barcode: l.barcode ?? '',
+                    productExpiry: l.expiryDate
+                        ? dayjs(l.expiryDate).format('YYYY-MM-DD')
+                        : '',
                 })),
             )
         } else {
             setSalesSourceId('')
+            setShopId('')
             setPlatformName('')
             setOrderRef('')
             setTransactionDate(new Date())
@@ -325,12 +380,45 @@ export default function ExtPlatformTransactionDialog({
             setCustomerName('')
             setPaymentMethod('PLATFORM_PAYOUT')
             setSettlementRef('')
-            setPlatformFees('')
             setRemarks('')
             setIsCompanyInventory(true)
             setLines([blankLine()])
         }
     }, [isOpen, editing, companies])
+
+    useEffect(() => {
+        if (!isOpen || !salesSourceId || !companyId) {
+            setShops([])
+            setPlatformShops([])
+            return
+        }
+        let cancelled = false
+        fetchExternalPlatformShops({ salesSourceId })
+            .then((rows) => {
+                if (cancelled) return
+                const activeShops = rows.filter((shop) => shop.isActive)
+                const companyShops = activeShops.filter(
+                    (shop) => shop.companyId === companyId,
+                )
+                setPlatformShops(activeShops)
+                setShops(companyShops)
+                setShopId((current) => {
+                    if (companyShops.some((shop) => shop.id === current)) {
+                        return current
+                    }
+                    return companyShops.length === 1 ? companyShops[0].id : ''
+                })
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setShops([])
+                    setPlatformShops([])
+                }
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [isOpen, salesSourceId, companyId])
 
     // Catalog and customers are loaded once per opening.
     useEffect(() => {
@@ -338,7 +426,12 @@ export default function ExtPlatformTransactionDialog({
         listProducts({ activeOnly: true })
             .then(async (products) => {
                 const options = products.flatMap((p) => {
-                    const entry = (variant?: { id: string; name: string; sku: string; price: number | null }): CatalogOption => ({
+                    const entry = (variant?: {
+                        id: string
+                        name: string
+                        sku: string
+                        price: number | null
+                    }): CatalogOption => ({
                         value: catalogKey(p.id, variant?.id ?? ''),
                         label: `${p.name} ${variant?.name ?? ''} ${variant?.sku ?? p.sku}`,
                         productId: p.id,
@@ -350,8 +443,6 @@ export default function ExtPlatformTransactionDialog({
                         price: variant?.price ?? p.price,
                         available: null,
                         stockState: null,
-                        primaryBatchNumber: null,
-                        primaryLotNumber: null,
                         barcode: null,
                     })
                     return p.productConfig === 'VARIABLE' && p.variants?.length
@@ -368,7 +459,12 @@ export default function ExtPlatformTransactionDialog({
                             variantId: o.variantId || undefined,
                         })),
                     )
-                    rows.forEach((row) => stock.set(catalogKey(row.productId, row.variantId ?? ''), row))
+                    rows.forEach((row) =>
+                        stock.set(
+                            catalogKey(row.productId, row.variantId ?? ''),
+                            row,
+                        ),
+                    )
                 }
                 setCatalog(
                     options.map((o) => {
@@ -378,8 +474,6 @@ export default function ExtPlatformTransactionDialog({
                                   ...o,
                                   available: row.availableQuantity,
                                   stockState: row.state,
-                                  primaryBatchNumber: row.primaryBatchNumber ?? null,
-                                  primaryLotNumber: row.primaryLotNumber ?? null,
                                   barcode: row.barcode ?? null,
                               }
                             : o
@@ -417,35 +511,49 @@ export default function ExtPlatformTransactionDialog({
         [catalog],
     )
     const selectedSource = activeSources.find((s) => s.id === salesSourceId)
-    const ymd = transactionDate ? dayjs(transactionDate).format('YYYY-MM-DD') : ''
+    const ymd = transactionDate
+        ? dayjs(transactionDate).format('YYYY-MM-DD')
+        : ''
 
     // Live SD tax determination: complete lines only, debounced.
     const previewInput = useMemo(() => {
-        const ready = lines.filter(
-            (l) => l.productId && num(l.quantity) > 0 && l.unitPrice.trim() !== '',
-        )
+        const ready = lines.filter((l) => l.productId && num(l.quantity) > 0)
         return {
             keys: ready.map((l) => l.key),
             sigs: ready.map(lineSignature),
             body: {
                 companyId,
+                salesSourceId: salesSourceId || undefined,
+                shopId: shopId || undefined,
                 transactionDate: ymd,
                 isCompanyInventory,
-                platformFees: num(platformFees),
                 lines: ready.map((l) => ({
                     productId: l.productId,
                     variantId: l.variantId || undefined,
                     quantity: num(l.quantity),
-                    unitPrice: num(l.unitPrice),
+                    ...(l.unitPrice.trim() !== ''
+                        ? { unitPrice: num(l.unitPrice) }
+                        : {}),
+                    ...(l.manualOverrideReason.trim()
+                        ? {
+                              manualOverrideReason:
+                                  l.manualOverrideReason.trim(),
+                          }
+                        : {}),
                     discount: num(l.discount),
                 })),
             },
         }
-    }, [lines, companyId, ymd, platformFees, isCompanyInventory])
+    }, [lines, companyId, salesSourceId, shopId, ymd, isCompanyInventory])
     const previewKey = JSON.stringify(previewInput)
 
     useEffect(() => {
-        if (!isOpen || !previewInput.body.companyId || !ymd || previewInput.keys.length === 0) {
+        if (
+            !isOpen ||
+            !previewInput.body.companyId ||
+            !ymd ||
+            previewInput.keys.length === 0
+        ) {
             setPreview(null)
             setPreviewError('')
             setPreviewing(false)
@@ -457,13 +565,21 @@ export default function ExtPlatformTransactionDialog({
             previewExtPlatformTransaction(previewInput.body)
                 .then((data) => {
                     if (cancelled) return
-                    setPreview({ data, keys: previewInput.keys, sigs: previewInput.sigs })
+                    setPreview({
+                        data,
+                        keys: previewInput.keys,
+                        sigs: previewInput.sigs,
+                    })
                     setPreviewError('')
                 })
                 .catch((err) => {
                     if (cancelled) return
                     setPreview(null)
-                    setPreviewError(err instanceof Error ? err.message : 'Unable to calculate tax')
+                    setPreviewError(
+                        err instanceof Error
+                            ? err.message
+                            : 'Unable to calculate tax',
+                    )
                 })
                 .finally(() => !cancelled && setPreviewing(false))
         }, PREVIEW_DEBOUNCE_MS)
@@ -481,13 +597,16 @@ export default function ExtPlatformTransactionDialog({
         preview?.keys.forEach((key, i) => {
             const line = preview.data.lines[i]
             // Only keep results that were calculated for the line's current values.
-            if (line && currentSig.get(key) === preview.sigs[i]) map.set(key, line)
+            if (line && currentSig.get(key) === preview.sigs[i])
+                map.set(key, line)
         })
         return map
     }, [preview, lines])
 
     const updateLine = (key: string, patch: Partial<DraftLine>) => {
-        setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)))
+        setLines((prev) =>
+            prev.map((l) => (l.key === key ? { ...l, ...patch } : l)),
+        )
         setLineErrors((prev) => {
             if (!prev[key]) return prev
             const next = { ...prev }
@@ -499,7 +618,8 @@ export default function ExtPlatformTransactionDialog({
     const validate = () => {
         const nextErrors: HeaderErrors = {}
         const nextLineErrors: Record<string, string> = {}
-        if (!salesSourceId) nextErrors.source = 'Choose where the sale happened.'
+        if (!salesSourceId)
+            nextErrors.source = 'Choose where the sale happened.'
         if (!companyId) nextErrors.company = 'Company is required.'
         if (!transactionDate) nextErrors.date = 'Transaction date is required.'
         else if (dayjs(transactionDate).isAfter(dayjs(), 'day')) {
@@ -508,20 +628,43 @@ export default function ExtPlatformTransactionDialog({
         if (lines.length === 0) nextErrors.lines = 'Add at least one product.'
         for (const l of lines) {
             const qty = num(l.quantity)
-            const price = num(l.unitPrice)
+            const previewLine = previewByKey.get(l.key)
+            const price =
+                previewLine && !('error' in previewLine)
+                    ? previewLine.unitPrice
+                    : num(l.unitPrice)
             const discount = num(l.discount)
             const linkError = previewByKey.get(l.key)?.error
             if (!l.productId) nextLineErrors[l.key] = 'Select a product.'
             else if (linkError) nextLineErrors[l.key] = linkError
-            else if (!(qty > 0)) nextLineErrors[l.key] = 'Quantity must be greater than zero.'
-            else if (l.unitPrice.trim() === '' || price < 0) nextLineErrors[l.key] = 'Enter the selling price.'
+            else if (!(qty > 0))
+                nextLineErrors[l.key] = 'Quantity must be greater than zero.'
+            else if (
+                l.unitPrice.trim() === '' &&
+                (!previewLine || 'error' in previewLine)
+            )
+                nextLineErrors[l.key] =
+                    'Wait for shop pricing or the default SRP to be resolved.'
+            else if (!Number.isFinite(price) || price < 0)
+                nextLineErrors[l.key] =
+                    'Selling price could not be resolved from shop pricing or the catalog SRP.'
+            else if (
+                l.unitPrice.trim() !== '' &&
+                !l.manualOverrideReason.trim()
+            )
+                nextLineErrors[l.key] =
+                    'Give a reason for the manual selling-price override.'
             else if (discount < 0 || discount > qty * price) {
-                nextLineErrors[l.key] = 'Discount cannot exceed the line amount.'
+                nextLineErrors[l.key] =
+                    'Discount cannot exceed the line amount.'
             }
         }
         setErrors(nextErrors)
         setLineErrors(nextLineErrors)
-        return Object.keys(nextErrors).length === 0 && Object.keys(nextLineErrors).length === 0
+        return (
+            Object.keys(nextErrors).length === 0 &&
+            Object.keys(nextLineErrors).length === 0
+        )
     }
 
     const handleSave = async () => {
@@ -532,20 +675,30 @@ export default function ExtPlatformTransactionDialog({
             productId: l.productId,
             variantId: l.variantId || undefined,
             quantity: num(l.quantity),
-            unitPrice: num(l.unitPrice),
+            ...(l.unitPrice.trim() !== ''
+                ? { unitPrice: num(l.unitPrice) }
+                : {}),
+            ...(l.manualOverrideReason.trim()
+                ? { manualOverrideReason: l.manualOverrideReason.trim() }
+                : {}),
             discount: num(l.discount),
-            ...(l.batchNumber.trim() ? { batchNumber: l.batchNumber.trim() } : {}),
+            ...(l.batchNumber.trim()
+                ? { batchNumber: l.batchNumber.trim() }
+                : {}),
             ...(l.lotNumber.trim() ? { lotNumber: l.lotNumber.trim() } : {}),
+            ...(l.productExpiry.trim()
+                ? { expiryDate: l.productExpiry.trim() }
+                : {}),
         }))
         const common = {
             salesSourceId,
+            shopId: shopId || undefined,
             externalPlatformName: platformName.trim() || undefined,
             externalOrderRef: orderRef.trim() || undefined,
             transactionDate: ymd,
             customerName: customerName.trim() || undefined,
             paymentMethod: paymentMethod || undefined,
             settlementReference: settlementRef.trim() || undefined,
-            platformFees: num(platformFees),
             remarks: remarks.trim() || undefined,
             isCompanyInventory,
             lines: linePayload,
@@ -566,7 +719,11 @@ export default function ExtPlatformTransactionDialog({
                   })
             onSaved(saved)
         } catch (err) {
-            setSubmitError(err instanceof Error ? err.message : 'Unable to save transaction')
+            setSubmitError(
+                err instanceof Error
+                    ? err.message
+                    : 'Unable to save transaction',
+            )
         } finally {
             setSaving(false)
         }
@@ -597,14 +754,19 @@ export default function ExtPlatformTransactionDialog({
                                 <span className="font-semibold heading-text tabular-nums">
                                     {money(totals.grandTotal)}
                                 </span>{' '}
-                                · {completeLines} product{completeLines === 1 ? '' : 's'}
+                                · {completeLines} product
+                                {completeLines === 1 ? '' : 's'}
                             </>
                         ) : (
                             'Saved as Draft — confirm and approve it from the list.'
                         )}
                     </div>
                     <div className="flex gap-2">
-                        <Button type="button" onClick={onClose} disabled={saving}>
+                        <Button
+                            type="button"
+                            onClick={onClose}
+                            disabled={saving}
+                        >
                             Cancel
                         </Button>
                         <Button
@@ -645,7 +807,11 @@ export default function ExtPlatformTransactionDialog({
                                         aria-pressed={selected}
                                         onClick={() => {
                                             setSalesSourceId(s.id)
-                                            setErrors((e) => ({ ...e, source: undefined }))
+                                            setShopId('')
+                                            setErrors((e) => ({
+                                                ...e,
+                                                source: undefined,
+                                            }))
                                         }}
                                         className={`relative flex flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-3 text-[11px] font-semibold uppercase tracking-wide transition ${
                                             selected
@@ -657,15 +823,70 @@ export default function ExtPlatformTransactionDialog({
                                             <HiOutlineCheckCircle className="absolute right-1.5 top-1.5 h-4 w-4 text-primary" />
                                         ) : null}
                                         <span className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-gray-900 shadow-sm ring-1 ring-gray-100 dark:bg-gray-900 dark:text-white dark:ring-gray-700">
-                                            <SourceIcon code={s.code} className="h-5 w-5" />
+                                            <SourceIcon
+                                                code={s.code}
+                                                className="h-5 w-5"
+                                            />
                                         </span>
-                                        <span className="leading-tight text-center">{s.name}</span>
+                                        <span className="leading-tight text-center">
+                                            {s.name}
+                                        </span>
                                     </button>
                                 )
                             })}
                         </div>
+                        {salesSourceId && shops.length > 0 ? (
+                            <div className="mt-4 max-w-md">
+                                <FormItem label="Connected shop">
+                                    <Select<Option>
+                                        size="sm"
+                                        isClearable
+                                        placeholder="Use shop defaults"
+                                        options={shops.map((shop) => ({
+                                            value: shop.id,
+                                            label: `${shop.name} · ${shop.code}`,
+                                        }))}
+                                        value={
+                                            shops
+                                                .map((shop) => ({
+                                                    value: shop.id,
+                                                    label: `${shop.name} · ${shop.code}`,
+                                                }))
+                                                .find(
+                                                    (option) =>
+                                                        option.value === shopId,
+                                                ) ?? null
+                                        }
+                                        onChange={(option) =>
+                                            setShopId(option?.value ?? '')
+                                        }
+                                    />
+                                    <Hint>
+                                        Shop rules and shop-specific product
+                                        prices populate automatically.
+                                    </Hint>
+                                </FormItem>
+                            </div>
+                        ) : null}
+                        {salesSourceId &&
+                        companyId &&
+                        platformShops.length > 0 &&
+                        shops.length === 0 ? (
+                            <Alert type="warning" showIcon className="mt-4">
+                                This platform has connected shops, but none are
+                                linked to the selected company. The configured
+                                shop price will not apply to this transaction.
+                                Connect a shop to{' '}
+                                {companies.find((c) => c.value === companyId)
+                                    ?.label ?? 'this company'}{' '}
+                                in External platform pricing & fees, or choose
+                                the company linked to the existing shop.
+                            </Alert>
+                        ) : null}
                         {errors.source ? (
-                            <p className="mt-2 text-xs text-red-500">{errors.source}</p>
+                            <p className="mt-2 text-xs text-red-500">
+                                {errors.source}
+                            </p>
                         ) : null}
 
                         <div className="mt-4 grid gap-x-4 sm:grid-cols-3">
@@ -674,7 +895,9 @@ export default function ExtPlatformTransactionDialog({
                                     size="sm"
                                     placeholder="e.g. LZ-240812345"
                                     value={orderRef}
-                                    onChange={(e) => setOrderRef(e.target.value)}
+                                    onChange={(e) =>
+                                        setOrderRef(e.target.value)
+                                    }
                                 />
                                 <Hint>Must be unique per channel</Hint>
                             </FormItem>
@@ -687,7 +910,9 @@ export default function ExtPlatformTransactionDialog({
                                             : 'e.g. AWIC Official Store'
                                     }
                                     value={platformName}
-                                    onChange={(e) => setPlatformName(e.target.value)}
+                                    onChange={(e) =>
+                                        setPlatformName(e.target.value)
+                                    }
                                 />
                             </FormItem>
                             <FormItem
@@ -703,7 +928,10 @@ export default function ExtPlatformTransactionDialog({
                                     maxDate={new Date()}
                                     onChange={(d) => {
                                         setTransactionDate(d)
-                                        setErrors((e) => ({ ...e, date: undefined }))
+                                        setErrors((e) => ({
+                                            ...e,
+                                            date: undefined,
+                                        }))
                                     }}
                                 />
                             </FormItem>
@@ -728,11 +956,18 @@ export default function ExtPlatformTransactionDialog({
                                     isDisabled={isEdit}
                                     placeholder="Select company"
                                     options={companies}
-                                    value={companies.find((c) => c.value === companyId) ?? null}
+                                    value={
+                                        companies.find(
+                                            (c) => c.value === companyId,
+                                        ) ?? null
+                                    }
                                     onChange={(o) => {
                                         setCompanyId(o?.value ?? '')
                                         setBranchId('')
-                                        setErrors((e) => ({ ...e, company: undefined }))
+                                        setErrors((e) => ({
+                                            ...e,
+                                            company: undefined,
+                                        }))
                                     }}
                                 />
                             </FormItem>
@@ -741,10 +976,20 @@ export default function ExtPlatformTransactionDialog({
                                     size="sm"
                                     isClearable
                                     isDisabled={!companyId}
-                                    placeholder={companyId ? 'Optional' : 'Select a company first'}
+                                    placeholder={
+                                        companyId
+                                            ? 'Optional'
+                                            : 'Select a company first'
+                                    }
                                     options={branches}
-                                    value={branches.find((b) => b.value === branchId) ?? null}
-                                    onChange={(o) => setBranchId(o?.value ?? '')}
+                                    value={
+                                        branches.find(
+                                            (b) => b.value === branchId,
+                                        ) ?? null
+                                    }
+                                    onChange={(o) =>
+                                        setBranchId(o?.value ?? '')
+                                    }
                                 />
                             </FormItem>
                             <FormItem label="Customer master (optional)">
@@ -753,11 +998,17 @@ export default function ExtPlatformTransactionDialog({
                                     isClearable
                                     placeholder="Search customer…"
                                     options={customers}
-                                    value={customers.find((c) => c.value === customerId) ?? null}
+                                    value={
+                                        customers.find(
+                                            (c) => c.value === customerId,
+                                        ) ?? null
+                                    }
                                     onChange={(o) => {
                                         setCustomerId(o?.value ?? '')
                                         if (o && !customerName.trim()) {
-                                            setCustomerName(o.label.split(' · ')[0])
+                                            setCustomerName(
+                                                o.label.split(' · ')[0],
+                                            )
                                         }
                                     }}
                                 />
@@ -767,7 +1018,9 @@ export default function ExtPlatformTransactionDialog({
                                     size="sm"
                                     placeholder="Buyer name shown on the platform"
                                     value={customerName}
-                                    onChange={(e) => setCustomerName(e.target.value)}
+                                    onChange={(e) =>
+                                        setCustomerName(e.target.value)
+                                    }
                                 />
                             </FormItem>
                         </div>
@@ -789,23 +1042,33 @@ export default function ExtPlatformTransactionDialog({
                     >
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-gray-50 px-3 py-2 dark:bg-gray-900/40">
                             <div className="text-xs text-gray-600 dark:text-gray-300">
-                                <span className="font-semibold">Whose stock was sold?</span>{' '}
+                                <span className="font-semibold">
+                                    Whose stock was sold?
+                                </span>{' '}
                                 {isCompanyInventory
-                                    ? 'Only products in stock can be picked and quantities cannot exceed MM availability. The stock is deducted from MM when the sale is approved.'
+                                    ? 'Only products in stock can be picked and quantities cannot exceed MM availability. The stock is reserved on confirmation and deducted from MM when the shipment is confirmed.'
                                     : 'Third-party stock: company inventory is not checked or affected.'}
                             </div>
                             <Segment
                                 size="sm"
                                 value={isCompanyInventory ? 'company' : 'third'}
-                                onChange={(v) => setIsCompanyInventory(v === 'company')}
+                                onChange={(v) =>
+                                    setIsCompanyInventory(v === 'company')
+                                }
                             >
-                                <Segment.Item value="company">Company-owned</Segment.Item>
-                                <Segment.Item value="third">Third-party</Segment.Item>
+                                <Segment.Item value="company">
+                                    Company-owned
+                                </Segment.Item>
+                                <Segment.Item value="third">
+                                    Third-party
+                                </Segment.Item>
                             </Segment>
                         </div>
                         {stockError ? (
                             <Alert type="warning" showIcon className="mb-3">
-                                Stock levels could not be loaded. Availability is still checked when the tax is calculated and when you save.
+                                Stock levels could not be loaded. Availability
+                                is still checked when the tax is calculated and
+                                when you save.
                             </Alert>
                         ) : null}
 
@@ -813,69 +1076,119 @@ export default function ExtPlatformTransactionDialog({
                         <div className="hidden grid-cols-12 gap-2 border border-transparent px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400 md:grid">
                             <div className="col-span-4">Product</div>
                             <div className="col-span-2 text-right">Qty</div>
-                            <div className="col-span-2 text-right">Unit price</div>
-                            <div className="col-span-2 text-right">Discount</div>
-                            <div className="col-span-2 pr-7 text-right">Amount</div>
+                            <div className="col-span-2 text-right">
+                                Unit price
+                            </div>
+                            <div className="col-span-2 text-right">
+                                Discount
+                            </div>
+                            <div className="col-span-2 pr-7 text-right">
+                                Amount
+                            </div>
                         </div>
 
                         <div className="space-y-2">
                             {lines.map((line, index) => {
-                                const item = catalogByKey.get(catalogKey(line.productId, line.variantId))
+                                const item = catalogByKey.get(
+                                    catalogKey(line.productId, line.variantId),
+                                )
                                 const result = previewByKey.get(line.key)
-                                const tax = result?.error === undefined ? result : undefined
+                                const tax =
+                                    result?.error === undefined
+                                        ? result
+                                        : undefined
                                 const estimate = provisionalAmount(line)
-                                const error = lineErrors[line.key] ?? result?.error
+                                const error =
+                                    lineErrors[line.key] ?? result?.error
                                 return (
                                     <div
                                         key={line.key}
                                         className={`rounded-lg border p-2 ${error ? 'border-red-300 bg-red-50/50 dark:border-red-500/50 dark:bg-red-500/5' : 'border-gray-200 dark:border-gray-700'}`}
                                     >
-                                        <div className="grid grid-cols-12 items-center gap-2">
+                                        <div className="grid grid-cols-12 items-start gap-2">
                                             <div className="col-span-12 md:col-span-4">
                                                 <Select<CatalogOption>
                                                     size="sm"
                                                     placeholder={`Product ${index + 1} — search name or SKU`}
                                                     options={catalog}
                                                     value={item ?? null}
-                                                    isOptionDisabled={(o) => isCompanyInventory && isOutOfStock(o)}
-                                                    formatOptionLabel={(o, { context }) =>
+                                                    isOptionDisabled={(o) =>
+                                                        isCompanyInventory &&
+                                                        isOutOfStock(o)
+                                                    }
+                                                    formatOptionLabel={(
+                                                        o,
+                                                        { context },
+                                                    ) =>
                                                         // One line in the control keeps it the same height as the inputs beside it.
                                                         context === 'value' ? (
                                                             <span className="truncate">
                                                                 {o.name}
-                                                                {o.variantName ? ` — ${o.variantName}` : ''}
+                                                                {o.variantName
+                                                                    ? ` — ${o.variantName}`
+                                                                    : ''}
                                                             </span>
                                                         ) : (
                                                             <div className="min-w-0">
                                                                 <div className="truncate text-sm">
                                                                     {o.name}
                                                                     {o.variantName ? (
-                                                                        <span className="text-gray-500"> — {o.variantName}</span>
+                                                                        <span className="text-gray-500">
+                                                                            {' '}
+                                                                            —{' '}
+                                                                            {
+                                                                                o.variantName
+                                                                            }
+                                                                        </span>
                                                                     ) : null}
                                                                 </div>
                                                                 <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
                                                                     <span className="truncate">
-                                                                        {o.sku} · {money(o.price)}
+                                                                        {o.sku}{' '}
+                                                                        ·{' '}
+                                                                        {money(
+                                                                            o.price,
+                                                                        )}
                                                                     </span>
-                                                                    <StockChip option={o} />
+                                                                    <StockChip
+                                                                        option={
+                                                                            o
+                                                                        }
+                                                                    />
                                                                 </div>
                                                             </div>
                                                         )
                                                     }
                                                     onChange={(o) =>
                                                         updateLine(line.key, {
-                                                            productId: o?.productId ?? '',
-                                                            variantId: o?.variantId ?? '',
-                                                            // Catalog price is the starting point; overwrite with what the buyer paid on the platform.
-                                                            unitPrice: o ? String(o.price) : line.unitPrice,
-                                                            batchNumber: o?.primaryBatchNumber ?? '',
-                                                            lotNumber: o?.primaryLotNumber ?? '',
-                                                            barcode: o?.barcode ?? '',
+                                                            productId:
+                                                                o?.productId ??
+                                                                '',
+                                                            variantId:
+                                                                o?.variantId ??
+                                                                '',
+                                                            // Blank means server-resolved shop pricing or default SRP.
+                                                            unitPrice: '',
+                                                            pricingSource:
+                                                                'DEFAULT_SRP',
+                                                            manualOverrideReason:
+                                                                '',
+                                                            // Batch/lot are physical-stock choices. Do not copy the catalog's
+                                                            // primary batch into a new sale; it may not contain any stock.
+                                                            batchNumber: '',
+                                                            lotNumber: '',
+                                                            barcode:
+                                                                o?.barcode ??
+                                                                '',
+                                                            productExpiry: '',
                                                         })
                                                     }
                                                 />
                                             </div>
-                                            <div className="col-span-4 md:col-span-2">
+                                            <div className="col-span-6 sm:col-span-4 md:col-span-2">
+                                                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-gray-400 md:hidden">
+                                                    Qty
+                                                </span>
                                                 <Input
                                                     size="sm"
                                                     type="number"
@@ -883,10 +1196,18 @@ export default function ExtPlatformTransactionDialog({
                                                     step="any"
                                                     className="text-right"
                                                     value={line.quantity}
-                                                    onChange={(e) => updateLine(line.key, { quantity: e.target.value })}
+                                                    onChange={(e) =>
+                                                        updateLine(line.key, {
+                                                            quantity:
+                                                                e.target.value,
+                                                        })
+                                                    }
                                                 />
                                             </div>
-                                            <div className="col-span-4 md:col-span-2">
+                                            <div className="col-span-6 sm:col-span-4 md:col-span-2">
+                                                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-gray-400 md:hidden">
+                                                    Unit price
+                                                </span>
                                                 <Input
                                                     size="sm"
                                                     type="number"
@@ -896,10 +1217,27 @@ export default function ExtPlatformTransactionDialog({
                                                     placeholder="0.00"
                                                     className="text-right"
                                                     value={line.unitPrice}
-                                                    onChange={(e) => updateLine(line.key, { unitPrice: e.target.value })}
+                                                    onChange={(e) =>
+                                                        updateLine(line.key, {
+                                                            unitPrice:
+                                                                e.target.value,
+                                                            pricingSource:
+                                                                e.target.value.trim()
+                                                                    ? 'MANUAL_OVERRIDE'
+                                                                    : 'DEFAULT_SRP',
+                                                        })
+                                                    }
                                                 />
+                                                <p className="mt-1 text-right text-[11px] text-gray-400">
+                                                    {tax && !('error' in tax)
+                                                        ? `SRP ${money(tax.originalSrp ?? 0)} · ${tax.configuredPlatformPrice != null ? `Shop ${money(tax.configuredPlatformPrice)}` : 'No shop price'} · Final ${money(tax.unitPrice)}`
+                                                        : 'Leave blank to use shop pricing, then default SRP.'}
+                                                </p>
                                             </div>
-                                            <div className="col-span-4 md:col-span-2">
+                                            <div className="col-span-6 sm:col-span-4 md:col-span-2">
+                                                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-gray-400 md:hidden">
+                                                    Discount
+                                                </span>
                                                 <Input
                                                     size="sm"
                                                     type="number"
@@ -909,20 +1247,33 @@ export default function ExtPlatformTransactionDialog({
                                                     placeholder="0.00"
                                                     className="text-right"
                                                     value={line.discount}
-                                                    onChange={(e) => updateLine(line.key, { discount: e.target.value })}
+                                                    onChange={(e) =>
+                                                        updateLine(line.key, {
+                                                            discount:
+                                                                e.target.value,
+                                                        })
+                                                    }
                                                 />
                                             </div>
-                                            <div className="col-span-12 flex items-center justify-end gap-1 md:col-span-2">
+                                            <div className="col-span-6 flex items-start justify-between gap-1 sm:col-span-4 md:col-span-2">
+                                                <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-gray-400 md:hidden">
+                                                    Amount
+                                                </span>
                                                 <div className="min-w-0 text-right">
                                                     <div className="text-sm font-semibold tabular-nums heading-text">
                                                         {tax ? (
-                                                            money(tax.grossAmount)
-                                                        ) : estimate !== null ? (
+                                                            money(
+                                                                tax.grossAmount,
+                                                            )
+                                                        ) : estimate !==
+                                                          null ? (
                                                             <span
                                                                 className="font-medium text-gray-500 dark:text-gray-400"
                                                                 title="Estimate: qty × price − discount. Tax is applied once it has been calculated."
                                                             >
-                                                                {money(estimate)}
+                                                                {money(
+                                                                    estimate,
+                                                                )}
                                                             </span>
                                                         ) : (
                                                             '—'
@@ -931,9 +1282,15 @@ export default function ExtPlatformTransactionDialog({
                                                     {tax ? (
                                                         <div className="mt-0.5 flex justify-end">
                                                             <TaxClassTag
-                                                                classification={tax.taxClassification}
-                                                                taxCode={tax.taxCode}
-                                                                taxRate={tax.taxRate}
+                                                                classification={
+                                                                    tax.taxClassification
+                                                                }
+                                                                taxCode={
+                                                                    tax.taxCode
+                                                                }
+                                                                taxRate={
+                                                                    tax.taxRate
+                                                                }
                                                             />
                                                         </div>
                                                     ) : null}
@@ -945,49 +1302,165 @@ export default function ExtPlatformTransactionDialog({
                                                     aria-label={`Remove product ${index + 1}`}
                                                     icon={<HiOutlineTrash />}
                                                     className="shrink-0 text-gray-400 hover:text-red-500"
-                                                    disabled={lines.length === 1}
-                                                    onClick={() => setLines((prev) => prev.filter((l) => l.key !== line.key))}
+                                                    disabled={
+                                                        lines.length === 1
+                                                    }
+                                                    onClick={() =>
+                                                        setLines((prev) =>
+                                                            prev.filter(
+                                                                (l) =>
+                                                                    l.key !==
+                                                                    line.key,
+                                                            ),
+                                                        )
+                                                    }
                                                 />
                                             </div>
                                         </div>
-                                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                                            <FormItem label="Barcode (from product)">
+                                        <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-2">
+                                            <FormItem
+                                                className="hidden"
+                                                label="Platform price configured in Settings"
+                                            >
+                                                <Input
+                                                    size="sm"
+                                                    type="number"
+                                                    min={0}
+                                                    step="0.01"
+                                                    prefix="₱"
+                                                    placeholder="Default SRP"
+                                                    value=""
+                                                    disabled
+                                                />
+                                                <Hint>
+                                                    Manage persistent platform
+                                                    prices in External platform
+                                                    pricing &amp; fees.
+                                                </Hint>
+                                            </FormItem>
+                                            <FormItem
+                                                className="min-w-0"
+                                                label="Barcode (from product)"
+                                            >
                                                 <Input
                                                     size="sm"
                                                     readOnly
-                                                    className="font-mono"
+                                                    className="min-w-0 font-mono"
                                                     value={line.barcode}
-                                                    placeholder={line.productId ? 'No barcode on file' : 'Choose a product'}
-                                                />
-                                            </FormItem>
-                                            <FormItem label="Batch # (optional)">
-                                                <TrackingNumberInput
-                                                    size="sm"
-                                                    value={line.batchNumber}
-                                                    placeholder="Auto if blank"
-                                                    onChange={(value) =>
-                                                        updateLine(line.key, { batchNumber: value })
+                                                    placeholder={
+                                                        line.productId
+                                                            ? 'No barcode on file'
+                                                            : 'Choose a product'
                                                     }
                                                 />
                                             </FormItem>
-                                            <FormItem label="Lot # (optional)">
+                                            <FormItem
+                                                className="min-w-0"
+                                                label="Product expiry"
+                                            >
+                                                <DatePicker
+                                                    size="sm"
+                                                    inputtable
+                                                    placeholder={
+                                                        line.productId
+                                                            ? 'Optional — batch or manual'
+                                                            : 'Choose a product'
+                                                    }
+                                                    value={
+                                                        line.productExpiry
+                                                            ? dayjs(
+                                                                  line.productExpiry,
+                                                                  'YYYY-MM-DD',
+                                                                  true,
+                                                              ).toDate()
+                                                            : null
+                                                    }
+                                                    onChange={(d) =>
+                                                        updateLine(line.key, {
+                                                            productExpiry: d
+                                                                ? dayjs(
+                                                                      d,
+                                                                  ).format(
+                                                                      'YYYY-MM-DD',
+                                                                  )
+                                                                : '',
+                                                        })
+                                                    }
+                                                />
+                                            </FormItem>
+                                            <FormItem
+                                                className="min-w-0"
+                                                label="Batch # (optional)"
+                                            >
+                                                <TrackingNumberInput
+                                                    size="sm"
+                                                    value={line.batchNumber}
+                                                    placeholder="Assigned during picking"
+                                                    onChange={(value) =>
+                                                        updateLine(line.key, {
+                                                            batchNumber: value,
+                                                        })
+                                                    }
+                                                />
+                                            </FormItem>
+                                            <FormItem
+                                                className="min-w-0"
+                                                label="Lot # (optional)"
+                                            >
                                                 <TrackingNumberInput
                                                     size="sm"
                                                     value={line.lotNumber}
-                                                    placeholder="Optional"
+                                                    placeholder="Assigned during picking"
                                                     onChange={(value) =>
-                                                        updateLine(line.key, { lotNumber: value })
+                                                        updateLine(line.key, {
+                                                            lotNumber: value,
+                                                        })
                                                     }
                                                 />
                                             </FormItem>
                                         </div>
+                                        <p className="mt-2 px-1 text-[11px] text-gray-500">
+                                            Leave batch and lot blank to let MM
+                                            allocate available stock during
+                                            picking. Enter them only when the
+                                            marketplace order requires a
+                                            specific existing MM batch/lot.
+                                        </p>
+                                        {line.unitPrice.trim() !== '' ? (
+                                            <div className="mt-2 max-w-md">
+                                                <Input
+                                                    size="sm"
+                                                    placeholder="Reason for manual price override"
+                                                    value={
+                                                        line.manualOverrideReason
+                                                    }
+                                                    onChange={(e) =>
+                                                        updateLine(line.key, {
+                                                            manualOverrideReason:
+                                                                e.target.value,
+                                                        })
+                                                    }
+                                                />
+                                                <p className="mt-1 text-[11px] text-gray-400">
+                                                    Manual prices require update
+                                                    permission and are stored
+                                                    with this reason.
+                                                </p>
+                                            </div>
+                                        ) : null}
                                         {tax ? (
                                             <p className="mt-1 flex flex-wrap justify-between gap-x-3 px-1 text-[11px] text-gray-500 tabular-nums">
-                                                <span>MM material {tax.materialCode}</span>
+                                                <span>
+                                                    MM material{' '}
+                                                    {tax.materialCode}
+                                                </span>
                                                 <span>
                                                     {[
-                                                        tax.taxAmount > 0 ? `VAT ${money(tax.taxAmount)}` : '',
-                                                        tax.calculationMethod === 'TAX_INCLUSIVE'
+                                                        tax.taxAmount > 0
+                                                            ? `VAT ${money(tax.taxAmount)}`
+                                                            : '',
+                                                        tax.calculationMethod ===
+                                                        'TAX_INCLUSIVE'
                                                             ? 'price includes VAT'
                                                             : tax.calculationMethod
                                                               ? 'VAT added on top'
@@ -1000,7 +1473,8 @@ export default function ExtPlatformTransactionDialog({
                                         ) : null}
                                         {error ? (
                                             <p className="mt-1 flex items-center gap-1 px-1 text-xs text-red-500">
-                                                <HiOutlineExclamationCircle /> {error}
+                                                <HiOutlineExclamationCircle />{' '}
+                                                {error}
                                             </p>
                                         ) : null}
                                     </div>
@@ -1010,13 +1484,17 @@ export default function ExtPlatformTransactionDialog({
 
                         <button
                             type="button"
-                            onClick={() => setLines((prev) => [...prev, blankLine()])}
+                            onClick={() =>
+                                setLines((prev) => [...prev, blankLine()])
+                            }
                             className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-gray-300 py-2 text-sm font-medium text-gray-500 transition hover:border-primary hover:text-primary dark:border-gray-600"
                         >
                             <HiOutlinePlus /> Add product
                         </button>
                         {errors.lines ? (
-                            <p className="mt-2 text-xs text-red-500">{errors.lines}</p>
+                            <p className="mt-2 text-xs text-red-500">
+                                {errors.lines}
+                            </p>
                         ) : null}
                         {previewError ? (
                             <Alert type="warning" showIcon className="mt-3">
@@ -1030,15 +1508,22 @@ export default function ExtPlatformTransactionDialog({
                         step={4}
                         icon={<HiOutlineCreditCard />}
                         title="Payment & settlement"
+                        description="Configured shop and platform deductions are applied automatically in the transaction preview."
                     >
-                        <div className="grid gap-x-4 sm:grid-cols-3">
-                            <FormItem label="Payment method">
+                        <div className="grid gap-x-4 sm:grid-cols-2">
+                            <FormItem label={paymentMethod === 'PLATFORM_PAYOUT' ? 'Settlement method' : 'Payment method'}>
                                 <Select<Option>
                                     size="sm"
                                     isClearable
                                     options={PAYMENT_METHODS}
-                                    value={PAYMENT_METHODS.find((p) => p.value === paymentMethod) ?? null}
-                                    onChange={(o) => setPaymentMethod(o?.value ?? '')}
+                                    value={
+                                        PAYMENT_METHODS.find(
+                                            (p) => p.value === paymentMethod,
+                                        ) ?? null
+                                    }
+                                    onChange={(o) =>
+                                        setPaymentMethod(o?.value ?? '')
+                                    }
                                 />
                             </FormItem>
                             <FormItem label="Settlement / payout reference">
@@ -1046,21 +1531,10 @@ export default function ExtPlatformTransactionDialog({
                                     size="sm"
                                     placeholder="Payout or statement ID"
                                     value={settlementRef}
-                                    onChange={(e) => setSettlementRef(e.target.value)}
+                                    onChange={(e) =>
+                                        setSettlementRef(e.target.value)
+                                    }
                                 />
-                            </FormItem>
-                            <FormItem label="Platform fees">
-                                <Input
-                                    size="sm"
-                                    type="number"
-                                    min={0}
-                                    step="any"
-                                    prefix="₱"
-                                    placeholder="0.00"
-                                    value={platformFees}
-                                    onChange={(e) => setPlatformFees(e.target.value)}
-                                />
-                                <Hint>Commission, shipping & service fees</Hint>
                             </FormItem>
                         </div>
                         <FormItem label="Remarks" className="mb-0">
@@ -1080,17 +1554,27 @@ export default function ExtPlatformTransactionDialog({
                     <div className="space-y-4 lg:sticky lg:top-0">
                         <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
                             <div className="mb-3 flex items-center justify-between">
-                                <h5 className="text-sm font-semibold heading-text">Transaction summary</h5>
+                                <h5 className="text-sm font-semibold heading-text">
+                                    Transaction summary
+                                </h5>
                                 {previewing ? <Spinner size={16} /> : null}
                             </div>
                             <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-gray-500">
                                 {selectedSource ? (
                                     <SourceBadge source={selectedSource} />
                                 ) : (
-                                    <span className="italic">No channel selected</span>
+                                    <span className="italic">
+                                        No channel selected
+                                    </span>
                                 )}
-                                {orderRef.trim() ? <span>#{orderRef.trim()}</span> : null}
-                                {ymd ? <span>{dayjs(ymd).format('MMM D, YYYY')}</span> : null}
+                                {orderRef.trim() ? (
+                                    <span>#{orderRef.trim()}</span>
+                                ) : null}
+                                {ymd ? (
+                                    <span>
+                                        {dayjs(ymd).format('MMM D, YYYY')}
+                                    </span>
+                                ) : null}
                             </div>
 
                             {totals ? (
@@ -1098,27 +1582,192 @@ export default function ExtPlatformTransactionDialog({
                                     className={`transition-opacity ${previewing ? 'opacity-50' : ''}`}
                                     aria-busy={previewing}
                                 >
-                                    <SummaryRow label="Gross sales" value={totals.grossSales} />
-                                    <SummaryRow label="Discounts" value={totals.discount} negative muted />
+                                    <SummaryRow
+                                        label="Gross sales"
+                                        value={totals.grossSales}
+                                    />
+                                    <SummaryRow
+                                        label="Discounts"
+                                        value={totals.discount}
+                                        negative
+                                        muted
+                                    />
                                     <div className="my-2 border-t border-dashed border-gray-200 dark:border-gray-700" />
-                                    <SummaryRow label="VATable sales" value={totals.taxableSales} muted />
-                                    <SummaryRow label="VAT amount" value={totals.vatAmount} muted />
-                                    <SummaryRow label="VAT-exempt sales" value={totals.exemptSales} muted />
-                                    <SummaryRow label="Zero-rated sales" value={totals.zeroRatedSales} muted />
+                                    <SummaryRow
+                                        label="VATable sales"
+                                        value={totals.taxableSales}
+                                        muted
+                                    />
+                                    <SummaryRow
+                                        label="VAT amount"
+                                        value={totals.vatAmount}
+                                        muted
+                                    />
+                                    <SummaryRow
+                                        label="VAT-exempt sales"
+                                        value={totals.exemptSales}
+                                        muted
+                                    />
+                                    <SummaryRow
+                                        label="Zero-rated sales"
+                                        value={totals.zeroRatedSales}
+                                        muted
+                                    />
+                                    {totals.taxUnconfiguredSales > 0 ? (
+                                        <SummaryRow
+                                            label="Tax not configured"
+                                            value={totals.taxUnconfiguredSales}
+                                            muted
+                                        />
+                                    ) : null}
                                     {totals.nonTaxableSales > 0 ? (
-                                        <SummaryRow label="No tax setup" value={totals.nonTaxableSales} muted />
+                                        <SummaryRow
+                                            label="Non-VAT sales"
+                                            value={totals.nonTaxableSales}
+                                            muted
+                                        />
                                     ) : null}
                                     <div className="my-2 border-t border-gray-200 dark:border-gray-700" />
-                                    <SummaryRow label="Net of VAT" value={totals.netAmount} muted />
+                                    <SummaryRow
+                                        label="Net of VAT"
+                                        value={totals.netAmount}
+                                        muted
+                                    />
                                     <div className="flex items-center justify-between py-1">
-                                        <span className="text-sm font-semibold heading-text">Total amount</span>
+                                        <span className="text-sm font-semibold heading-text">
+                                            Total amount
+                                        </span>
                                         <span className="text-xl font-bold tabular-nums heading-text">
                                             {money(totals.grandTotal)}
                                         </span>
                                     </div>
                                     <div className="mt-2 rounded-lg bg-gray-50 p-2.5 dark:bg-gray-900/40">
-                                        <SummaryRow label="Platform fees" value={totals.platformFees} negative muted />
-                                        <SummaryRow label="Expected settlement" value={totals.netSettlement} strong />
+                                        <SummaryRow
+                                            label="Platform fees"
+                                            value={totals.platformFees}
+                                            negative
+                                            muted
+                                        />
+                                        <SummaryRow
+                                            label="Expected settlement"
+                                            value={totals.netSettlement}
+                                            strong
+                                        />
+                                        {totals?.feeBreakdown?.length ? (
+                                            <div className="mt-3 border-t border-dashed border-gray-200 pt-3 dark:border-gray-700">
+                                                <div className="mb-2 flex items-center justify-between gap-2">
+                                                    <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                                                        Configured deductions
+                                                    </span>
+                                                    <span className="rounded-full bg-primary/[0.08] px-2 py-0.5 text-[10px] font-semibold text-primary">
+                                                        {
+                                                            totals.feeBreakdown
+                                                                .length
+                                                        }{' '}
+                                                        {totals.feeBreakdown
+                                                            .length === 1
+                                                            ? 'rule'
+                                                            : 'rules'}
+                                                    </span>
+                                                </div>
+                                                <div className="space-y-2">
+                                                    {totals.feeBreakdown.map(
+                                                        (fee, feeIndex) => {
+                                                            const target =
+                                                                fee.productId
+                                                                    ? (catalog.find(
+                                                                          (
+                                                                              option,
+                                                                          ) =>
+                                                                              option.productId ===
+                                                                              fee.productId,
+                                                                      )?.name ??
+                                                                      'Product-specific rule')
+                                                                    : 'All products'
+                                                            const amount =
+                                                                fee.estimatedAmount +
+                                                                fee.taxAmount
+                                                            return (
+                                                                <div
+                                                                    key={`${fee.code}-${fee.productId ?? 'all'}-${feeIndex}`}
+                                                                    className="rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-[11px] dark:border-gray-700 dark:bg-gray-800/70"
+                                                                >
+                                                                    <div className="flex items-start justify-between gap-3">
+                                                                        <div className="min-w-0">
+                                                                            <p className="truncate font-semibold text-gray-700 dark:text-gray-200">
+                                                                                {
+                                                                                    fee.name
+                                                                                }
+                                                                            </p>
+                                                                            <p className="mt-0.5 truncate text-[10px] text-gray-500">
+                                                                                {
+                                                                                    fee.code
+                                                                                }{' '}
+                                                                                ·{' '}
+                                                                                {humanizeFeeCode(
+                                                                                    fee.classification,
+                                                                                )}
+                                                                            </p>
+                                                                        </div>
+                                                                        <span className="shrink-0 font-semibold tabular-nums text-gray-700 dark:text-gray-200">
+                                                                            {money(
+                                                                                amount,
+                                                                            )}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-gray-500">
+                                                                        <span className="rounded-full bg-gray-100 px-1.5 py-0.5 dark:bg-gray-700">
+                                                                            {
+                                                                                target
+                                                                            }
+                                                                        </span>
+                                                                        <span>
+                                                                            {fee.calculationMethod ===
+                                                                            'PERCENTAGE'
+                                                                                ? `${fee.rate}%`
+                                                                                : money(
+                                                                                      fee.fixedAmount,
+                                                                                  )}
+                                                                        </span>
+                                                                        <span>
+                                                                            {fee.applicationScope ===
+                                                                            'PER_ITEM'
+                                                                                ? 'Per item'
+                                                                                : 'Per order'}
+                                                                        </span>
+                                                                        {fee.taxAmount >
+                                                                        0 ? (
+                                                                            <span>
+                                                                                Tax{' '}
+                                                                                {money(
+                                                                                    fee.taxAmount,
+                                                                                )}
+                                                                            </span>
+                                                                        ) : null}
+                                                                        {fee
+                                                                            .lineNumbers
+                                                                            ?.length ? (
+                                                                            <span>
+                                                                                Line
+                                                                                {fee
+                                                                                    .lineNumbers
+                                                                                    .length ===
+                                                                                1
+                                                                                    ? ''
+                                                                                    : 's'}{' '}
+                                                                                {fee.lineNumbers.join(
+                                                                                    ', ',
+                                                                                )}
+                                                                            </span>
+                                                                        ) : null}
+                                                                    </div>
+                                                                </div>
+                                                            )
+                                                        },
+                                                    )}
+                                                </div>
+                                            </div>
+                                        ) : null}
                                     </div>
                                 </div>
                             ) : (
@@ -1132,12 +1781,18 @@ export default function ExtPlatformTransactionDialog({
 
                         {totals && totals.nonTaxableSales > 0 ? (
                             <Alert type="warning" showIcon>
-                                Some products have no tax setup, so no VAT was calculated for them. Set their tax classification and FICO tax code in MM Material Master.
+                                Some products have no tax setup, so no VAT was
+                                calculated for them. Set their tax
+                                classification and FICO tax code in MM Material
+                                Master.
                             </Alert>
                         ) : null}
 
                         <p className="px-1 text-[11px] leading-relaxed text-gray-400">
-                            Tax comes from SD tax determination: each material&apos;s MM tax classification and the FICO rate in force on the transaction date. The channel never changes the tax.
+                            Tax comes from SD tax determination: each
+                            material&apos;s MM tax classification and the FICO
+                            rate in force on the transaction date. The channel
+                            never changes the tax.
                         </p>
                     </div>
                 </aside>

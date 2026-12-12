@@ -165,8 +165,19 @@ describe('Returns / Disposal / Traceability Engine (Phase 8)', () => {
             postingService,
             configService,
             disposalService,
-            events,
+            domainEvents as any,
+            mockPeriodGuard as any,
             { assertPermission: jest.fn() } as any,
+            {
+                buildIdempotencyKey: jest.fn((...parts: string[]) =>
+                    parts.join(':'),
+                ),
+                recordStandalone: jest.fn().mockResolvedValue({
+                    created: false,
+                    duplicate: false,
+                }),
+                toDispatchPayload: jest.fn().mockReturnValue(null),
+            } as any,
         )
         damagedExpired = new DamagedExpiredQueryService(
             prisma,

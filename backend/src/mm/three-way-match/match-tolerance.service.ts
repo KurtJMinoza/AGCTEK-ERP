@@ -9,6 +9,11 @@ export type ResolvedTolerances = {
     absoluteToleranceAmount: Decimal
     overDeliveryPct: Decimal
     underDeliveryPct: Decimal
+    taxTolerancePct: Decimal
+    freightToleranceAmount: Decimal
+    roundingToleranceAmount: Decimal
+    requireApprovalOutsideTolerance: boolean
+    toleranceGroup: string | null
 }
 
 @Injectable()
@@ -27,6 +32,12 @@ export class MatchToleranceService {
             priceTolerancePct: new Decimal(0),
             quantityTolerancePct: new Decimal(0),
             absoluteToleranceAmount: new Decimal(0),
+            taxTolerancePct: new Decimal(0),
+            freightToleranceAmount: new Decimal(0),
+            roundingToleranceAmount: new Decimal(0),
+            toleranceGroup: null,
+            requireApprovalOutsideTolerance: true,
+            effectiveFrom: null,
         }
     }
 
@@ -40,6 +51,12 @@ export class MatchToleranceService {
                 priceTolerancePct: dto.priceTolerancePct ?? 0,
                 quantityTolerancePct: dto.quantityTolerancePct ?? 0,
                 absoluteToleranceAmount: dto.absoluteToleranceAmount ?? 0,
+                taxTolerancePct: dto.taxTolerancePct ?? 0,
+                freightToleranceAmount: dto.freightToleranceAmount ?? 0,
+                roundingToleranceAmount: dto.roundingToleranceAmount ?? 0,
+                toleranceGroup: dto.toleranceGroup ?? null,
+                requireApprovalOutsideTolerance:
+                    dto.requireApprovalOutsideTolerance ?? true,
             },
             update: {
                 ...(dto.overDeliveryPct !== undefined
@@ -56,6 +73,24 @@ export class MatchToleranceService {
                     : {}),
                 ...(dto.absoluteToleranceAmount !== undefined
                     ? { absoluteToleranceAmount: dto.absoluteToleranceAmount }
+                    : {}),
+                ...(dto.taxTolerancePct !== undefined
+                    ? { taxTolerancePct: dto.taxTolerancePct }
+                    : {}),
+                ...(dto.freightToleranceAmount !== undefined
+                    ? { freightToleranceAmount: dto.freightToleranceAmount }
+                    : {}),
+                ...(dto.roundingToleranceAmount !== undefined
+                    ? { roundingToleranceAmount: dto.roundingToleranceAmount }
+                    : {}),
+                ...(dto.toleranceGroup !== undefined
+                    ? { toleranceGroup: dto.toleranceGroup }
+                    : {}),
+                ...(dto.requireApprovalOutsideTolerance !== undefined
+                    ? {
+                          requireApprovalOutsideTolerance:
+                              dto.requireApprovalOutsideTolerance,
+                      }
                     : {}),
             },
         })
@@ -85,6 +120,7 @@ export class MatchToleranceService {
                       select: {
                           invoiceTolerancePercent: true,
                           invoiceToleranceAmount: true,
+                          invoiceToleranceGroup: true,
                       },
                   })
                 : null
@@ -106,6 +142,9 @@ export class MatchToleranceService {
             supplierAccount?.invoiceToleranceAmount ??
             company?.absoluteToleranceAmount ??
             0
+        const tax = company?.taxTolerancePct ?? 0
+        const freight = company?.freightToleranceAmount ?? 0
+        const rounding = company?.roundingToleranceAmount ?? 0
 
         return {
             quantityTolerancePct: new Decimal(qty),
@@ -113,6 +152,15 @@ export class MatchToleranceService {
             absoluteToleranceAmount: new Decimal(abs),
             overDeliveryPct: new Decimal(over),
             underDeliveryPct: new Decimal(under),
+            taxTolerancePct: new Decimal(tax),
+            freightToleranceAmount: new Decimal(freight),
+            roundingToleranceAmount: new Decimal(rounding),
+            requireApprovalOutsideTolerance:
+                company?.requireApprovalOutsideTolerance ?? true,
+            toleranceGroup:
+                supplierAccount?.invoiceToleranceGroup ??
+                company?.toleranceGroup ??
+                null,
         }
     }
 }

@@ -6,6 +6,8 @@ import { HiOutlineExclamationCircle, HiOutlineRefresh } from 'react-icons/hi'
 import Button from '@/components/ui/Button'
 import Spinner from '@/components/ui/Spinner'
 import MarketplaceHeader from '../components/MarketplaceHeader'
+import MarketplacePageHeading from '../components/MarketplacePageHeading'
+import { MarketplaceFooter } from '../components/MarketplaceLandingSections'
 import OrderTrackingTimeline from '../components/OrderTrackingTimeline'
 import {
     CourierTrackingPanel,
@@ -59,9 +61,15 @@ const MarketplaceTrackPage = ({ token }: { token: string }) => {
     }, [inTransit, token])
 
     return (
-        <div className="flex min-h-screen flex-col bg-[#f8fafc] text-gray-700 antialiased">
+        <div className="flex min-h-screen flex-col bg-shop-50 text-shop-900 antialiased">
             <MarketplaceHeader />
             <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-8 sm:px-6">
+                <MarketplacePageHeading
+                    eyebrow="Delivery updates"
+                    title="Track your order"
+                    subtitle="Follow your order from placement to delivery."
+                    backLabel="Back to shop"
+                />
                 {loading && !tracking ? (
                     <div className="flex h-64 items-center justify-center">
                         <Spinner size="lg" />
@@ -74,7 +82,8 @@ const MarketplaceTrackPage = ({ token }: { token: string }) => {
                                 Tracking unavailable
                             </h1>
                             <p className="mt-1 text-sm text-gray-500">
-                                {error ?? 'This tracking link is invalid or has expired.'}
+                                {error ??
+                                    'This tracking link is invalid or has expired.'}
                             </p>
                         </div>
                         <Link
@@ -112,14 +121,19 @@ const MarketplaceTrackPage = ({ token }: { token: string }) => {
                             </div>
                         </header>
                         <div className="space-y-5 px-5 py-4">
-                            <OrderProgressStepper checkpoints={tracking.checkpoints} />
+                            <OrderProgressStepper
+                                checkpoints={tracking.checkpoints}
+                            />
                             <CourierTrackingPanel tracking={tracking} />
                             <DeliveryMapPanel tracking={tracking} />
-                            <OrderTrackingTimeline checkpoints={tracking.checkpoints} />
+                            <OrderTrackingTimeline
+                                checkpoints={tracking.checkpoints}
+                            />
                         </div>
                     </article>
                 )}
             </main>
+            <MarketplaceFooter />
         </div>
     )
 }

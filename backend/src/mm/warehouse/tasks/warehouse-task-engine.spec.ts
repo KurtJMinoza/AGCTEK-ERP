@@ -13,8 +13,17 @@ import { RelocationCompletionHandler } from './task-completion/relocation-comple
 import { PutawayStrategyRegistry } from './strategies/putaway-strategy.registry'
 import { PutawayService } from '../putaway/putaway.service'
 import { PickingService } from '../picking/picking.service'
+import { WarehouseRulesService } from '../warehouse-rules.service'
 
 const mockPrisma = {
+    user: {
+        findUnique: jest.fn().mockResolvedValue({
+            id: 'user2',
+            userName: 'user2',
+            isActive: true,
+            companies: [{ companyId: 'co1' }],
+        }),
+    },
     wmWarehouseTask: {
         findFirst: jest.fn(),
         findMany: jest.fn(),
@@ -64,6 +73,10 @@ const mockPutawayStrategy = {
     recommend: jest.fn().mockResolvedValue('bin-rec'),
 }
 
+const mockWarehouseRules = {
+    resolvePutawayStrategy: jest.fn().mockResolvedValue('FIFO'),
+}
+
 describe('Warehouse Task Engine', () => {
     let taskService: WarehouseTaskService
     let exceptionService: WarehouseExceptionService
@@ -87,6 +100,7 @@ describe('Warehouse Task Engine', () => {
                 { provide: PrismaService, useValue: mockPrisma },
                 { provide: InventoryPostingService, useValue: mockPosting },
                 { provide: PutawayStrategyRegistry, useValue: mockPutawayStrategy },
+                { provide: WarehouseRulesService, useValue: mockWarehouseRules },
             ],
         }).compile()
 
@@ -299,7 +313,41 @@ describe('Warehouse Task Engine', () => {
         ).rejects.toThrow(BadRequestException)
     })
 
-    it('8. serial pick validation fails when missing', async () => {
+    it('8. batch-managed material with unbatched task does not require a scan', async () => {
+        const pickTask = {
+            ...baseTask,
+            taskType: 'PICK',
+            sourceBinId: 'bin1',
+            batchId: null,
+            quantity: new Decimal(1),
+        }
+        mockPrisma.mmMaterial.findUnique.mockResolvedValue({
+            id: 'mat1',
+            batchManaged: true,
+            serialManaged: false,
+        })
+        mockPrisma.wmWarehouseTask.update.mockResolvedValue({
+            ...pickTask,
+            completedQuantity: new Decimal(1),
+            status: 'COMPLETED',
+        })
+        mockPrisma.wmPickingTask.findFirst.mockResolvedValue(null)
+
+        const result = await pickCompletion.complete(pickTask as any, {
+            quantity: 1,
+            sourceBinId: 'bin1',
+            scannedBinId: 'bin1',
+        })
+
+        expect(result.status).toBe('COMPLETED')
+        expect(mockPrisma.wmWarehouseTask.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({ status: 'COMPLETED' }),
+            }),
+        )
+    })
+
+    it('9. serial pick validation fails when missing', async () => {
         const pickTask = {
             ...baseTask,
             taskType: 'PICK',

@@ -50,6 +50,10 @@ import type {
     FicoGlAccountBalanceSummary,
     FicoTrialBalanceResponse,
     FicoAuditEntry,
+    FicoArAgingResponse,
+    FicoArDocumentDetail,
+    FicoArOpenItem,
+    FicoArOpenItemQuery,
 } from '../types'
 
 type UpdateJournalEntryBody = {
@@ -1104,6 +1108,30 @@ export const ficoJournalService = {
         ),
 }
 
+export const ficoAccountsReceivableService = {
+    listOpenItems: (query: FicoArOpenItemQuery) =>
+        ErpAxiosBase.get<FicoArOpenItem[]>(
+            `${API}/accounts-receivable/open-items${queryString(query)}`,
+        ).then((r) => r.data),
+    getAging: (companyId: string, asOfDate?: string) =>
+        ErpAxiosBase.get<FicoArAgingResponse>(
+            `${API}/accounts-receivable/aging${queryString({ companyId, asOfDate })}`,
+        ).then((r) => r.data),
+    listDocuments: (query: {
+        companyId: string
+        customerId?: string
+        status?: string
+        search?: string
+    }) =>
+        ErpAxiosBase.get<FicoArDocumentDetail[]>(
+            `${API}/accounts-receivable/documents${queryString(query)}`,
+        ).then((r) => r.data),
+    getDocument: (id: string, companyId: string) =>
+        ErpAxiosBase.get<FicoArDocumentDetail>(
+            `${API}/accounts-receivable/documents/${id}${queryString({ companyId })}`,
+        ).then((r) => r.data),
+}
+
 export const ficoReconciliationService = {
     scan: (query: {
         companyId: string
@@ -1233,6 +1261,9 @@ export const ficoGeneralLedgerService = {
             dateTo?: string
             page?: number
             pageSize?: number
+            sortDir?: 'asc' | 'desc'
+            sourceModule?: string
+            includeRunningBalance?: boolean
         } = {},
     ) =>
         ErpAxiosBase.get<FicoGlLedgerLineItemsResponse>(
@@ -1240,7 +1271,7 @@ export const ficoGeneralLedgerService = {
         ).then((r) => r.data),
     accountBalances: (
         glAccountId: string,
-        query: { companyId?: string } = {},
+        query: { companyId?: string; dateFrom?: string; dateTo?: string } = {},
     ) =>
         ErpAxiosBase.get<FicoGlAccountBalanceSummary>(
             `${API}/gl-accounts/${glAccountId}/balances${queryString(query)}`,

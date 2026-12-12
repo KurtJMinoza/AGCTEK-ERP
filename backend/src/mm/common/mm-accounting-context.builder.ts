@@ -68,7 +68,13 @@ const EFFECTS_BY_EVENT: Record<string, MmAccountingEffectHint[]> = {
     PriceVariancePosted: [MM_ACCOUNTING_EFFECT_HINTS.PRICE_VARIANCE],
     CustomerReturnPosted: [
         MM_ACCOUNTING_EFFECT_HINTS.INVENTORY_INCREASE,
+        MM_ACCOUNTING_EFFECT_HINTS.COGS_EXPENSE,
     ],
+    CustomerReturnRestocked: [
+        MM_ACCOUNTING_EFFECT_HINTS.INVENTORY_INCREASE,
+        MM_ACCOUNTING_EFFECT_HINTS.COGS_EXPENSE,
+    ],
+    CustomerReturnReversed: [MM_ACCOUNTING_EFFECT_HINTS.REVERSAL],
     InventoryTransactionReversed: [MM_ACCOUNTING_EFFECT_HINTS.REVERSAL],
 }
 
@@ -89,6 +95,8 @@ const MOVEMENT_BY_EVENT: Record<string, string> = {
     LandedCostAllocated: 'LANDED_COST',
     PriceVariancePosted: 'PRICE_VARIANCE',
     CustomerReturnPosted: 'RETURN_IN',
+    CustomerReturnRestocked: 'RETURN_IN',
+    CustomerReturnReversed: 'RETURN_IN_REVERSAL',
 }
 
 @Injectable()
@@ -281,6 +289,7 @@ export class MmAccountingContextBuilder {
                 materialType: { select: { code: true } },
                 valuationClassId: true,
                 valuationClass: { select: { code: true } },
+                materialCategory: { select: { code: true, name: true } },
             },
         })
         const materialMap = new Map(materials.map((m) => [m.id, m]))
@@ -306,6 +315,8 @@ export class MmAccountingContextBuilder {
                 materialTypeCode: material?.materialType?.code ?? null,
                 valuationClassId: material?.valuationClassId ?? null,
                 valuationClassCode: material?.valuationClass?.code ?? null,
+                materialCategoryCode: material?.materialCategory?.code ?? null,
+                materialCategoryName: material?.materialCategory?.name ?? null,
                 movementType: line.movementType ?? defaultMovement,
                 quantity: line.quantity ?? 0,
                 unitCost: line.unitCost ?? 0,

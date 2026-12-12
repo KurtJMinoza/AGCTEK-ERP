@@ -26,7 +26,7 @@ export class BatchesService {
     }
 
     async findAll(materialId?: string) {
-        const where: any = { deletedAt: null }
+        const where: Prisma.MmBatchWhereInput = { deletedAt: null }
         if (materialId) where.materialId = materialId
         const rows = await this.prisma.mmBatch.findMany({
             where,
@@ -293,8 +293,112 @@ export class BatchesService {
     }
 
     async softDelete(id: string) {
-        await this.findOne(id)
+        const batch = await this.findOne(id)
+        const [stockBalance, openPackageItem] = await Promise.all([
+            this.prisma.mmInventoryBalance.findFirst({
+                where: {
+                    batchId: id,
+                    OR: [
+                        { quantity: { gt: 0 } },
+                        { reservedQuantity: { gt: 0 } },
+                    ],
+                },
+                select: {
+                    quantity: true,
+                    reservedQuantity: true,
+                    warehouse: { select: { name: true } },
+                },
+            }),
+            this.prisma.wmPackageItem.findFirst({
+                where: {
+                    batchId: id,
+                    package: {
+                        status: {
+                            in: ['OPEN', 'VERIFIED', 'SEALED', 'READY_FOR_DISPATCH'],
+                        },
+                    },
+                },
+                select: {
+                    package: { select: { packageNumber: true } },
+                },
+            }),
+        ])
+
+        if (stockBalance) {
+            throw new BadRequestException(
+                `Cannot deactivate batch ${batch.batchNumber} while stock remains in ${stockBalance.warehouse.name}. Transfer or issue the stock first.`,
+            )
+        }
+        if (openPackageItem) {
+            throw new BadRequestException(
+                `Cannot deactivate batch ${batch.batchNumber} while it is assigned to open package ${openPackageItem.package.packageNumber}.`,
+            )
+        }
+
         return this.prisma.mmBatch.update({ where: { id }, data: { deletedAt: new Date() } })
+    }
+
+    async restore(id: string) {
+        const batch = await this.prisma.mmBatch.findUnique({ where: { id } })
+        if (!batch) throw new NotFoundException('Batch not found')
+        if (!batch.deletedAt) return this.findOne(id)
+
+        const [material, duplicateBatch, duplicateLot] = await Promise.all([
+            this.prisma.mmMaterial.findFirst({
+                where: { id: batch.materialId, deletedAt: null },
+                select: { id: true },
+            }),
+            this.prisma.mmBatch.findFirst({
+                where: {
+                    id: { not: id },
+                    materialId: batch.materialId,
+                    batchNumber: batch.batchNumber,
+                    deletedAt: null,
+                },
+                select: { id: true },
+            }),
+            batch.lotNumber
+                ? this.prisma.mmBatch.findFirst({
+                      where: {
+                          id: { not: id },
+                          materialId: batch.materialId,
+                          lotNumber: batch.lotNumber,
+                          deletedAt: null,
+                      },
+                      select: { id: true },
+                  })
+                : Promise.resolve(null),
+        ])
+
+        if (!material) throw new BadRequestException('Cannot restore a batch for an inactive material.')
+        if (duplicateBatch) {
+            throw new ConflictException(
+                `Cannot restore batch ${batch.batchNumber}; another active batch already uses this number.`,
+            )
+        }
+        if (duplicateLot) {
+            throw new ConflictException(
+                `Cannot restore batch ${batch.batchNumber}; another active batch already uses lot ${batch.lotNumber}.`,
+            )
+        }
+
+        const restored = await this.prisma.mmBatch.update({
+            where: { id },
+            data: { deletedAt: null },
+            include: {
+                material: {
+                    select: {
+                        id: true,
+                        materialCode: true,
+                        materialName: true,
+                        batchManaged: true,
+                    },
+                },
+                supplier: { select: { id: true, supplierCode: true, supplierName: true } },
+                serialNumbers: { where: { deletedAt: null } },
+            },
+        })
+        return this.withExpiryMeta(restored)
     }
 
 }

@@ -36,8 +36,16 @@ type Props = {
     onComplete: (receipt: PosReceipt) => void
     /** Opens the collection dialog for a partially paid sale. */
     onCollect?: (receipt: PosReceipt) => void
+    /** Journal entry, receivable, and posting retry for the sale. */
+    onAccounting?: (receipt: PosReceipt) => void
     /** Payroll collected an unpaid salary-deduction sale. */
     onMarkSalaryPaid?: (receipt: PosReceipt) => void
+    /** Supervisor correction of a completed sale's commercial date. */
+    onCorrectDate?: (receipt: PosReceipt) => void
+    /** Opens the authorized payment-correction preview. */
+    onCorrectPayment?: (receipt: PosReceipt) => void
+    /** Verifies one pending tender and posts its AR collection. */
+    onVerifyPendingPayment?: (receipt: PosReceipt, paymentId: string) => void
     /** Sale currently being completed. */
     completingId?: string | null
     /** Sale currently being marked paid. */
@@ -155,6 +163,29 @@ const SummaryTile = ({
  * The POS sales of the register: reprint a receipt or void a sale that was
  * completed by mistake. A voided sale is followed by its void transaction.
  */
+const formatTransactionWhen = (receipt: PosReceipt) => {
+    const ymd = receipt.transactionDate?.slice(0, 10)
+    if (ymd) {
+        const [y, m, d] = ymd.split('-').map(Number)
+        const day =
+            y && m && d
+                ? new Date(y, m - 1, d)
+                : new Date(receipt.completedAt)
+        const dateLabel = day.toLocaleDateString('en-PH', {
+            dateStyle: 'medium',
+        })
+        const timeLabel = new Date(receipt.completedAt).toLocaleTimeString(
+            'en-PH',
+            { timeStyle: 'short' },
+        )
+        return `${dateLabel} ${timeLabel}`
+    }
+    return new Date(receipt.completedAt).toLocaleString('en-PH', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+    })
+}
+
 const POSTransactionsDialog = ({
     isOpen,
     loading = false,
@@ -165,7 +196,11 @@ const POSTransactionsDialog = ({
     onVoid,
     onComplete,
     onCollect,
+    onAccounting,
     onMarkSalaryPaid,
+    onCorrectDate,
+    onCorrectPayment,
+    onVerifyPendingPayment,
     completingId = null,
     markingPaidId = null,
     formatPrice,
@@ -310,7 +345,11 @@ const POSTransactionsDialog = ({
                                         onVoid={onVoid}
                                         onComplete={onComplete}
                                         onCollect={onCollect}
+                                        onAccounting={onAccounting}
                                         onMarkSalaryPaid={onMarkSalaryPaid}
+                                        onCorrectDate={onCorrectDate}
+                                        onCorrectPayment={onCorrectPayment}
+                                        onVerifyPendingPayment={onVerifyPendingPayment}
                                     />
                                 ))}
                             </AnimatePresence>
@@ -343,7 +382,11 @@ function TransactionRow({
     onVoid,
     onComplete,
     onCollect,
+    onAccounting,
     onMarkSalaryPaid,
+    onCorrectDate,
+    onCorrectPayment,
+    onVerifyPendingPayment,
 }: {
     receipt: PosReceipt
     isNew: boolean
@@ -354,7 +397,11 @@ function TransactionRow({
     onVoid: (receipt: PosReceipt) => void
     onComplete: (receipt: PosReceipt) => void
     onCollect?: (receipt: PosReceipt) => void
+    onAccounting?: (receipt: PosReceipt) => void
     onMarkSalaryPaid?: (receipt: PosReceipt) => void
+    onCorrectDate?: (receipt: PosReceipt) => void
+    onCorrectPayment?: (receipt: PosReceipt) => void
+    onVerifyPendingPayment?: (receipt: PosReceipt, paymentId: string) => void
 }) {
     const voidTransaction = isVoidRow(receipt)
     const voided = receipt.status === 'CANCELLED'
@@ -366,10 +413,19 @@ function TransactionRow({
     const outstanding = Number(receipt.outstandingBalance ?? 0)
     // Charge sale (pay later): the customer took the goods and owes the total.
     const isCharge = receipt.paymentMode === 'CHARGE'
+    const activeTenders = receipt.tenders.filter(
+        (tender) => tender.status !== 'Corrected',
+    )
+    const pendingTender = activeTenders.find(
+        (tender) =>
+            tender.id &&
+            tender.status === 'Pending Verification' &&
+            tender.verificationStatus === 'PENDING',
+    )
     const hasUnpaidSalary =
         !isCharge &&
         (receipt.paymentStatus === 'Unpaid' ||
-            receipt.tenders.some(
+            activeTenders.some(
                 (tender) =>
                     tender.method === 'SALARY_LOAN' && tender.status === 'Unpaid',
             ))
@@ -404,8 +460,8 @@ function TransactionRow({
                   ? 'success'
                   : 'default'
     const tenders = isCharge
-        ? ['Charge', ...receipt.tenders.map((tender) => TENDER_LABEL[tender.method] ?? tender.method)].join(' → ')
-        : receipt.tenders
+        ? ['Charge', ...activeTenders.map((tender) => TENDER_LABEL[tender.method] ?? tender.method)].join(' → ')
+        : activeTenders
               .map((tender) => TENDER_LABEL[tender.method] ?? tender.method)
               .join(' + ')
     const reason = voidTransaction || (voided && !receipt.voidTransactionNumber) ? receipt.voidReason : null
@@ -451,10 +507,7 @@ function TransactionRow({
                                 <HiOutlineArrowNarrowRight className="inline" />
                             </span>
                         ) : null}{' '}
-                        {new Date(receipt.completedAt).toLocaleString('en-PH', {
-                            dateStyle: 'medium',
-                            timeStyle: 'short',
-                        })}
+                        {formatTransactionWhen(receipt)}
                         {receipt.customerName ? ` · ${receipt.customerName}` : ''}
                     </div>
                     {reason ? <div className="mt-0.5 truncate text-xs text-red-500">Reason: {reason}</div> : null}
@@ -524,6 +577,46 @@ function TransactionRow({
                         <Button size="xs" variant="default" onClick={() => onShowReceipt(receipt)}>
                             Receipt
                         </Button>
+                        {onAccounting && !voided && receipt.status === 'COMPLETED' ? (
+                            <Button
+                                size="xs"
+                                variant="default"
+                                onClick={() => onAccounting(receipt)}
+                            >
+                                Accounting
+                            </Button>
+                        ) : null}
+                        {onCorrectDate &&
+                        !voided &&
+                        receipt.status === 'COMPLETED' ? (
+                            <Button
+                                size="xs"
+                                variant="default"
+                                onClick={() => onCorrectDate(receipt)}
+                            >
+                                Correct date
+                            </Button>
+                        ) : null}
+                        {onCorrectPayment && !voided && receipt.status === 'COMPLETED' ? (
+                            <Button
+                                size="xs"
+                                variant="default"
+                                onClick={() => onCorrectPayment(receipt)}
+                            >
+                                Correct payment
+                            </Button>
+                        ) : null}
+                        {onVerifyPendingPayment && pendingTender?.id ? (
+                            <Button
+                                size="xs"
+                                variant="solid"
+                                onClick={() =>
+                                    onVerifyPendingPayment(receipt, pendingTender.id as string)
+                                }
+                            >
+                                Verify pending
+                            </Button>
+                        ) : null}
                         {!voided && onCollect && partiallyPaid ? (
                             <Button
                                 size="xs"

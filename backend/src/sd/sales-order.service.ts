@@ -4,12 +4,15 @@ import {
     ConflictException,
     NotFoundException,
     UnauthorizedException,
+    Optional,
 } from '@nestjs/common'
+import { FicoArCreditCheckService } from '../fico/fico-ar-credit-check.service'
 import { Prisma } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import { randomUUID } from 'crypto'
 import { PrismaService } from '../prisma/prisma.service'
 import { PricingResolutionService } from './pricing-resolution.service'
+import { DiscountResolutionService } from './discount/discount-resolution.service'
 import {
     ChangeSalesOrderLineQtyDto,
     CheckoutPaymentMethod,
@@ -163,6 +166,8 @@ export class SalesOrderService {
         private commercialAvailability: CommercialAvailabilityService,
         private invoices: SalesInvoiceService,
         private pricingResolution: PricingResolutionService,
+        private discountResolution: DiscountResolutionService,
+        @Optional() private readonly arCreditCheck?: FicoArCreditCheckService,
     ) {}
 
     private readonly includes = {
@@ -383,7 +388,7 @@ export class SalesOrderService {
                 take: limit,
                 include: {
                     lines: { orderBy: { lineNumber: 'asc' } },
-                    company: { select: { id: true, code: true, name: true } },
+                    company: { select: { id: true, name: true } },
                 },
             }),
             this.prisma.sdSalesOrder.count({ where }),
@@ -511,14 +516,21 @@ export class SalesOrderService {
         })
         if (existing) return existing
 
-        await this.resolveAndSetUnitPrices(dto.divisionId, dto.lines, dto.channel, dto.promoCode)
-        const totals = this.verifyRetailTotals(dto)
         const isPos = dto.channel === 'POS'
         if (isPos && !dto.branchId) {
             throw new BadRequestException(
                 'Select a branch before completing a POS sale.',
             )
         }
+        await this.resolveAndSetUnitPrices(
+            dto.divisionId,
+            dto.lines,
+            dto.channel,
+            dto.promoCode,
+            dto.branchId,
+        )
+        this.applyResolvedPricesToLines(dto.lines)
+        const totals = this.verifyRetailTotals(dto)
         const account = await this.requireSignedInClient(
             dto.channel,
             [dto.divisionId],
@@ -684,6 +696,16 @@ export class SalesOrderService {
                 lineNumber: idx + 1,
             })),
         )) {
+            // Must resolve before verify — otherwise `_resolvedUnitPrice` is
+            // undefined → Number(...) is NaN and the condition branch misfires.
+            await this.resolveAndSetUnitPrices(
+                divisionId,
+                items,
+                master.channel,
+                dto.promoCode,
+                master.branchId,
+            )
+            this.applyResolvedPricesToLines(items)
             await this.verifyCatalogPrices(divisionId, items)
         }
         const totals = this.verifyRetailTotals(master)
@@ -1162,8 +1184,35 @@ export class SalesOrderService {
                         variantSku: variant?.sku ?? null,
                         variantBarcode: variant?.barcode ?? null,
                         quantity: new Decimal(line.quantity),
-                        unitPrice: new Decimal(line.unitPrice),
-                        lineTotal: new Decimal(line.lineTotal),
+                        unitPrice: new Decimal(
+                            (line as any)._resolvedUnitPrice ?? line.unitPrice,
+                        ),
+                        lineTotal: new Decimal(
+                            (line as any)._resolvedUnitPrice != null
+                                ? Number((line as any)._resolvedUnitPrice) *
+                                      Number(line.quantity)
+                                : line.lineTotal,
+                        ),
+                        listUnitPrice:
+                            (line as any)._resolvedListUnitPrice != null
+                                ? new Decimal((line as any)._resolvedListUnitPrice)
+                                : null,
+                        discountTemplateId:
+                            (line as any)._resolvedDiscountTemplateId ?? null,
+                        discountCode:
+                            (line as any)._resolvedDiscountCode ?? null,
+                        discountName:
+                            (line as any)._resolvedDiscountName ?? null,
+                        discountType:
+                            (line as any)._resolvedDiscountType ?? null,
+                        discountValue:
+                            (line as any)._resolvedDiscountValue != null
+                                ? new Decimal((line as any)._resolvedDiscountValue)
+                                : null,
+                        discountAmount:
+                            (line as any)._resolvedDiscountPerUnit != null
+                                ? new Decimal((line as any)._resolvedDiscountPerUnit)
+                                : null,
                         integrationStatus:
                             isPos && !deferred ? 'FULFILLED' : 'OPEN',
                     }
@@ -1822,31 +1871,53 @@ export class SalesOrderService {
         return start
     }
 
+    /** Rewrite submitted line money fields from discount/pricing resolution. */
+    private applyResolvedPricesToLines(
+        lines: ReadonlyArray<CreateRetailSalesOrderLineDto>,
+    ) {
+        for (const line of lines) {
+            const resolvedRaw = (line as any)?._resolvedUnitPrice
+            const resolvedPrice = Number(resolvedRaw)
+            if (!Number.isFinite(resolvedPrice) || resolvedPrice < 0) continue
+            ;(line as any).unitPrice = resolvedPrice
+            ;(line as any).lineTotal = new Decimal(resolvedPrice)
+                .times(line.quantity)
+                .toDecimalPlaces(2)
+                .toNumber()
+        }
+    }
+
     /**
-     * Resolve unit prices for each order line using active pricing conditions,
-     * then set the resolved unitPrice on each line for subsequent verification.
-     *
-     * Channel → customerType mapping:
-     *   POS / ecommerce walk-in → 'RETAIL'
-     *   B2B / wholesale customer → 'B2B'
-     *   Unknown → 'RETAIL' (prefer retail for storefront)
+     * Resolve unit prices for each order line using Discount Management
+     * (with legacy pricing-condition fallback), then stamp `_resolved*` fields.
      */
     private async resolveAndSetUnitPrices(
         divisionId: string,
         lines: ReadonlyArray<CreateRetailSalesOrderLineDto>,
         channel: string,
         promoCode?: string | null,
+        branchId?: string | null,
     ) {
-        // Map channel to customerType
-        const customerType = channel === 'POS' || channel === 'WEBSITE'
-            ? 'RETAIL'
-            : 'RETAIL' // default; B2B path should pass customerType explicitly
+        let companyId: string | null = null
+        if (branchId) {
+            const branch = await this.prisma.branch.findUnique({
+                where: { id: branchId },
+                select: { companyId: true },
+            })
+            companyId = branch?.companyId ?? null
+        }
+        if (!companyId) {
+            try {
+                companyId = await this.mmPipeline.resolveCheckoutCompanyId()
+            } catch {
+                companyId = null
+            }
+        }
 
         for (const line of lines) {
-            // Load product to get productId for resolver
             const product = await this.prisma.sdProduct.findFirst({
                 where: { divisionId, sku: line.sku },
-                select: { id: true, sku: true },
+                select: { id: true, sku: true, price: true },
             })
 
             if (!product) {
@@ -1855,6 +1926,34 @@ export class SalesOrderService {
                 )
             }
 
+            if (companyId) {
+                const resolved = await this.discountResolution.resolveForProduct({
+                    companyId,
+                    branchId,
+                    productId: product.id,
+                    listUnitPrice: Number(product.price),
+                })
+                ;(line as any)._resolvedUnitPrice = Number(resolved.unitPrice)
+                ;(line as any)._resolvedListUnitPrice = Number(
+                    resolved.listUnitPrice,
+                )
+                ;(line as any)._resolvedDiscountPerUnit = Number(
+                    resolved.discountPerUnit,
+                )
+                ;(line as any)._resolvedDiscountTemplateId =
+                    resolved.discountTemplateId
+                ;(line as any)._resolvedDiscountCode = resolved.discountCode
+                ;(line as any)._resolvedDiscountName = resolved.discountName
+                ;(line as any)._resolvedDiscountType = resolved.discountType
+                ;(line as any)._resolvedDiscountValue = resolved.discountValue
+                    ? Number(resolved.discountValue)
+                    : null
+                continue
+            }
+
+            // Fallback: legacy pricing conditions when company scope is unavailable.
+            const customerType =
+                channel === 'POS' || channel === 'WEBSITE' ? 'RETAIL' : 'RETAIL'
             const resolved = await this.pricingResolution.resolveUnitPrice({
                 productId: product.id,
                 sku: line.sku,
@@ -1863,15 +1962,15 @@ export class SalesOrderService {
                 customerType,
                 promoCode,
             })
-
-            // Store resolved price on the line - we'll use a type assertion
-            // since CreateRetailSalesOrderLineDto has unitPrice as required
             ;(line as any)._resolvedUnitPrice = resolved.unitPrice
+            ;(line as any)._resolvedListUnitPrice = resolved.baseUnitPrice
             ;(line as any)._resolvedDiscountPerUnit = resolved.discountPerUnit
-            ;(line as any)._resolvedAppliedConditionId = resolved.appliedConditionId
-            ;(line as any)._resolvedAppliedConditionCode = resolved.appliedConditionCode
-            ;(line as any)._resolvedAppliedValueType = resolved.appliedValueType
-            ;(line as any)._resolvedAppliedValue = resolved.appliedValue
+            ;(line as any)._resolvedDiscountTemplateId = null
+            ;(line as any)._resolvedDiscountCode =
+                resolved.appliedConditionCode
+            ;(line as any)._resolvedDiscountName = null
+            ;(line as any)._resolvedDiscountType = null
+            ;(line as any)._resolvedDiscountValue = resolved.appliedValue
         }
     }
 
@@ -1885,13 +1984,14 @@ export class SalesOrderService {
         const pricePromises = lines.map(async (line, idx) => {
             const lineNumber = line.lineNumber ?? idx + 1
 
-            // Use resolved price from pricing conditions; falls back to catalog base if no conditions
-            const resolvedPrice = Number(
-                (line as any)?._resolvedUnitPrice,
-            )
+            // Use resolved price from pricing conditions; falls back to catalog base if no conditions.
+            // Treat missing/NaN as "not resolved" — `NaN <= 0` is false in JS and used to
+            // incorrectly enter the conditions branch (showing "resolved price is NaN").
+            const resolvedRaw = (line as any)?._resolvedUnitPrice
+            const resolvedPrice = Number(resolvedRaw)
 
-            if (resolvedPrice <= 0) {
-                // No conditions applied; verify against catalog base price
+            if (!Number.isFinite(resolvedPrice) || resolvedPrice <= 0) {
+                // No usable resolved price; verify against catalog base price
                 const prices = await this.products.activePriceMap(
                     divisionId,
                     lines.map((l) => l.sku),
@@ -1910,7 +2010,7 @@ export class SalesOrderService {
                     )
                 }
             } else {
-                // Conditions applied; verify submitted unitPrice matches resolved price
+                // Conditions applied (or resolver returned base); verify submitted unitPrice
                 if (!new Decimal(line.unitPrice).toDecimalPlaces(2).eq(resolvedPrice)) {
                     throw new BadRequestException(
                         `Line ${lineNumber}: price for ${line.sku} is ${line.unitPrice.toFixed(
@@ -2028,10 +2128,22 @@ export class SalesOrderService {
             }
             if (
                 dto.allowPartialPayment &&
-                (paymentReceived.lte(0) || paymentReceived.gt(totalAmount))
+                paymentReceived.gt(totalAmount)
             ) {
                 throw new BadRequestException(
-                    'A down payment must be greater than zero and not exceed the order total.',
+                    'A partial POS payment cannot exceed the order total.',
+                )
+            }
+            // A deferred POS checkout may contain only pending payment
+            // evidence. It is still a valid recognized sale, but no cash may
+            // be reported as received until the tender is verified.
+            if (
+                dto.allowPartialPayment &&
+                paymentReceived.lte(0) &&
+                dto.deferCompletion !== true
+            ) {
+                throw new BadRequestException(
+                    'A partial POS payment must record a positive amount unless it is a deferred checkout.',
                 )
             }
             return {
@@ -2133,6 +2245,294 @@ export class SalesOrderService {
         return row
     }
 
+    /**
+     * Read-only FICO linkage for an SD/POS sales order.
+     *
+     * Journals are resolved from:
+     * - `fico_journal_entries.sourceDocumentId` = order id (`SALES_ORDER` / SD revenue)
+     * - idempotency / posting keys `pos-revenue:<orderId>`
+     * - POS collection journals (`sourceDocumentId` = collection id)
+     * - MM goods-issue accounting events / journals when GI.sourceDocumentId = order id
+     */
+    async findAccounting(id: string, companyId?: string) {
+        const order = await this.findOne(id, companyId)
+
+        const collections = await this.prisma.sdPosCollection.findMany({
+            where: { salesOrderId: order.id },
+            select: { id: true, collectionNumber: true },
+        })
+        const collectionIds = collections.map((row) => row.id)
+
+        const goodsIssues = await this.prisma.mmGoodsIssue.findMany({
+            where: {
+                sourceDocumentType: 'SALES_ORDER',
+                sourceDocumentId: order.id,
+            },
+            select: { id: true, documentNumber: true },
+            orderBy: { createdAt: 'asc' },
+        })
+        const goodsIssueIds = goodsIssues.map((row) => row.id)
+        const goodsIssueNumberById = new Map(
+            goodsIssues.map((row) => [row.id, row.documentNumber]),
+        )
+
+        const documentIds = [order.id, ...collectionIds]
+        const revenueKeyPrefix = `pos-revenue:${order.id}`
+
+        const [directJournals, giJournals, events, giEvents] = await Promise.all([
+            this.prisma.ficoJournalEntry.findMany({
+                where: {
+                    OR: [
+                        {
+                            sourceDocumentId: { in: documentIds },
+                            // Exclude accidental MM stock-ops journals if a GI
+                            // id somehow matched (defensive — GI ids are omitted).
+                            NOT: { sourceModule: 'STOCK_OPS' },
+                        },
+                        {
+                            idempotencyKey: { startsWith: revenueKeyPrefix },
+                        },
+                        { sourcePostingKey: { startsWith: revenueKeyPrefix } },
+                        ...collectionIds.map((collectionId) => ({
+                            idempotencyKey: `pos-collection:${collectionId}`,
+                        })),
+                        ...collectionIds.map((collectionId) => ({
+                            sourcePostingKey: `pos-collection:${collectionId}`,
+                        })),
+                    ],
+                },
+                include: {
+                    lines: {
+                        orderBy: { lineNumber: 'asc' },
+                        include: {
+                            glAccount: {
+                                select: {
+                                    id: true,
+                                    accountCode: true,
+                                    accountName: true,
+                                },
+                            },
+                        },
+                    },
+                },
+                orderBy: [{ postingDate: 'asc' }, { createdAt: 'asc' }],
+            }),
+            goodsIssueIds.length
+                ? this.prisma.ficoJournalEntry.findMany({
+                      where: { sourceDocumentId: { in: goodsIssueIds } },
+                      include: {
+                          lines: {
+                              orderBy: { lineNumber: 'asc' },
+                              include: {
+                                  glAccount: {
+                                      select: {
+                                          id: true,
+                                          accountCode: true,
+                                          accountName: true,
+                                      },
+                                  },
+                              },
+                          },
+                      },
+                      orderBy: [{ postingDate: 'asc' }, { createdAt: 'asc' }],
+                  })
+                : Promise.resolve([]),
+            this.prisma.mmAccountingEvent.findMany({
+                where: {
+                    OR: [
+                        {
+                            documentId: { in: documentIds },
+                            NOT: { sourceModule: 'STOCK_OPS' },
+                        },
+                        {
+                            idempotencyKey: { startsWith: revenueKeyPrefix },
+                        },
+                    ],
+                },
+                orderBy: { createdAt: 'asc' },
+                select: {
+                    id: true,
+                    eventType: true,
+                    sourceModule: true,
+                    documentType: true,
+                    documentId: true,
+                    status: true,
+                    lastError: true,
+                    journalEntryId: true,
+                    createdAt: true,
+                    consumedAt: true,
+                },
+            }),
+            goodsIssueIds.length
+                ? this.prisma.mmAccountingEvent.findMany({
+                      where: {
+                          documentId: { in: goodsIssueIds },
+                          eventType: 'GoodsIssuePosted',
+                      },
+                      orderBy: { createdAt: 'asc' },
+                      select: {
+                          id: true,
+                          eventType: true,
+                          sourceModule: true,
+                          documentType: true,
+                          documentId: true,
+                          status: true,
+                          lastError: true,
+                          journalEntryId: true,
+                          createdAt: true,
+                          consumedAt: true,
+                      },
+                  })
+                : Promise.resolve([]),
+        ])
+
+        // Journals referenced only via SD accounting events (not MM GI).
+        const missingJournalIds = events
+            .map((event) => event.journalEntryId)
+            .filter(
+                (journalId): journalId is string =>
+                    Boolean(journalId) &&
+                    !directJournals.some((journal) => journal.id === journalId),
+            )
+
+        const eventJournals =
+            missingJournalIds.length > 0
+                ? await this.prisma.ficoJournalEntry.findMany({
+                      where: {
+                          id: { in: missingJournalIds },
+                          NOT: { sourceModule: 'STOCK_OPS' },
+                      },
+                      include: {
+                          lines: {
+                              orderBy: { lineNumber: 'asc' },
+                              include: {
+                                  glAccount: {
+                                      select: {
+                                          id: true,
+                                          accountCode: true,
+                                          accountName: true,
+                                      },
+                                  },
+                              },
+                          },
+                      },
+                  })
+                : []
+
+        const mapJournalRow = (journal: (typeof directJournals)[number]) => {
+            const giId =
+                journal.documentType === 'MM_GI' &&
+                journal.sourceDocumentId &&
+                goodsIssueNumberById.has(journal.sourceDocumentId)
+                    ? journal.sourceDocumentId
+                    : null
+            const accountingScope =
+                journal.documentType === 'MM_GI' ||
+                journal.sourceModule === 'STOCK_OPS'
+                    ? ('INVENTORY' as const)
+                    : journal.documentType === 'SD_REVENUE' ||
+                        journal.idempotencyKey?.startsWith('pos-revenue:')
+                      ? ('REVENUE' as const)
+                      : journal.idempotencyKey?.startsWith('pos-collection:')
+                        ? ('COLLECTION' as const)
+                        : ('OTHER' as const)
+            return {
+                id: journal.id,
+                documentNumber: journal.documentNumber,
+                status: journal.status,
+                documentType: journal.documentType,
+                documentTypeCode: journal.documentType ?? null,
+                documentTypeName: null,
+                postingDate: journal.postingDate,
+                currencyCode: journal.currencyCode,
+                sourceModule: journal.sourceModule,
+                sourceDocumentType: journal.sourceDocumentType,
+                sourceDocumentId: journal.sourceDocumentId,
+                mmAccountingEventId: journal.mmAccountingEventId,
+                headerText: journal.description,
+                accountingScope,
+                goodsIssueId: giId,
+                goodsIssueNumber: giId
+                    ? (goodsIssueNumberById.get(giId) ?? null)
+                    : null,
+                lines: journal.lines.map((line) => ({
+                    lineNumber: line.lineNumber,
+                    glAccountId: line.glAccountId,
+                    accountCode: line.glAccount?.accountCode ?? null,
+                    accountName: line.glAccount?.accountName ?? null,
+                    debit: Number(line.debitAmount),
+                    credit: Number(line.creditAmount),
+                    description: line.description,
+                })),
+            }
+        }
+
+        const journalsById = new Map(
+            [...directJournals, ...eventJournals, ...giJournals].map(
+                (journal) => [journal.id, journal],
+            ),
+        )
+
+        const journals = Array.from(journalsById.values())
+            .map(mapJournalRow)
+            .sort((left, right) => {
+                const statusRank = (status: string) =>
+                    status === 'POSTED' ? 0 : status === 'REVERSED' ? 1 : 2
+                const scopeRank = (scope: string) =>
+                    scope === 'REVENUE' ? 0 : scope === 'INVENTORY' ? 1 : 2
+                const statusDelta =
+                    statusRank(left.status) - statusRank(right.status)
+                if (statusDelta !== 0) return statusDelta
+                const scopeDelta =
+                    scopeRank(left.accountingScope) -
+                    scopeRank(right.accountingScope)
+                if (scopeDelta !== 0) return scopeDelta
+                return (
+                    new Date(right.postingDate).getTime() -
+                    new Date(left.postingDate).getTime()
+                )
+            })
+
+        const allEvents = [...events, ...giEvents]
+
+        return {
+            salesOrderId: order.id,
+            orderNumber: order.orderNumber,
+            journals,
+            events: allEvents.map((event) => ({
+                id: event.id,
+                eventType: event.eventType,
+                sourceModule: event.sourceModule,
+                documentType: event.documentType,
+                documentId: event.documentId,
+                status: event.status,
+                lastError: event.lastError,
+                journalEntryId: event.journalEntryId,
+                createdAt: event.createdAt,
+                consumedAt: event.consumedAt,
+            })),
+        }
+    }
+
+    private async assertCreditForOrder(
+        order: Awaited<ReturnType<SalesOrderService['findOne']>>,
+    ) {
+        if (!order.customerId || !order.companyId || !this.arCreditCheck) return
+        if (order.paymentStatus === 'Paid') return
+        const customer = await this.prisma.sdCustomer.findUnique({
+            where: { id: order.customerId },
+            select: { customerAccountType: true },
+        })
+        if (customer?.customerAccountType !== 'CREDIT') return
+        await this.arCreditCheck.assertWithinCreditLimit({
+            companyId: order.companyId,
+            customerId: order.customerId,
+            additionalExposure: order.totalAmount?.toString() ?? '0',
+            context: `Sales order ${order.orderNumber} confirmation`,
+        })
+
+    }
+
     async confirm(id: string) {
         const order = await this.findOne(id)
         if (order.status === 'CANCELLED') {
@@ -2164,6 +2564,8 @@ export class SalesOrderService {
                 'Sales order must reference a company, warehouse and MM materials before confirmation',
             )
         }
+
+        await this.assertCreditForOrder(enriched)
 
         const updated = await this.prisma.sdSalesOrder.update({
             where: { id },

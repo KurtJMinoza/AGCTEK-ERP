@@ -121,6 +121,7 @@ export const ficoAccountDeterminationRuleService = {
         companyId: string
         search?: string
         transactionKeyCode?: string
+        accountType?: string
     }) =>
         ErpAxiosBase.get<
             import('../accountDeterminationTypes').FicoDeterminationEligibleGlAccount[]

@@ -44,16 +44,20 @@ import {
     formatPrice,
     productKey,
 } from '../marketplaceUi'
-import { useMarketplaceCartStore, marketplaceCartItemKey } from '../store/useMarketplaceCartStore'
+import {
+    useMarketplaceCartStore,
+    marketplaceCartItemKey,
+} from '../store/useMarketplaceCartStore'
 import { useMarketplaceClientStore } from '../store/useMarketplaceClientStore'
 import { productOptionVariantsService } from '@/modules/sd/services/productOptionVariantsService'
 import MarketplaceHeader from '../components/MarketplaceHeader'
+import { MarketplaceFooter } from '../components/MarketplaceLandingSections'
 import MarketplacePaymentMethodSelector from '../components/MarketplacePaymentMethodSelector'
 
 const paymentMethodLabel = (method: string | null | undefined) =>
     method && method in PAYMENT_METHOD_LABEL
         ? PAYMENT_METHOD_LABEL[method as CheckoutPaymentMethod]
-        : method ?? 'Payment'
+        : (method ?? 'Payment')
 
 const addressToShipping = (
     address: RetailClientAddress,
@@ -101,8 +105,9 @@ const MarketplaceCheckoutPageContent = () => {
     const [addresses, setAddresses] = useState<RetailClientAddress[] | null>(
         null,
     )
-    const [shipping, setShipping] =
-        useState<SalesOrderShippingDetails | null>(null)
+    const [shipping, setShipping] = useState<SalesOrderShippingDetails | null>(
+        null,
+    )
     const [shippingIsDefault, setShippingIsDefault] = useState(false)
     const [showAddressPicker, setShowAddressPicker] = useState(false)
     const [submitting, setSubmitting] = useState(false)
@@ -258,9 +263,7 @@ const MarketplaceCheckoutPageContent = () => {
                 setAddresses(list)
                 const primary = list.find((a) => a.isDefault) ?? list[0]
                 if (primary) {
-                    setShipping(
-                        addressToShipping(primary, signedInClient),
-                    )
+                    setShipping(addressToShipping(primary, signedInClient))
                     setShippingIsDefault(primary.isDefault)
                 } else {
                     setShippingIsDefault(false)
@@ -309,7 +312,13 @@ const MarketplaceCheckoutPageContent = () => {
         } catch (error) {
             if (error instanceof RetailSessionExpiredError) {
                 logout()
-                router.push(marketplaceAuthHref(MARKETPLACE_SIGN_IN_PATH, CHECKOUT_PATH))
+                const q = searchParams.toString()
+                router.push(
+                    marketplaceAuthHref(
+                        MARKETPLACE_SIGN_IN_PATH,
+                        q ? `${CHECKOUT_PATH}?${q}` : CHECKOUT_PATH,
+                    ),
+                )
                 return
             }
             setSubmitError(
@@ -325,10 +334,11 @@ const MarketplaceCheckoutPageContent = () => {
             division.lines.map((line) => ({
                 // Variant-aware key: two variants of the same product are two
                 // separate order lines.
-                key: productKey({
-                    divisionId: division.divisionId,
-                    sku: line.sku,
-                }) + (line.variantId ? `#${line.variantId}` : ''),
+                key:
+                    productKey({
+                        divisionId: division.divisionId,
+                        sku: line.sku,
+                    }) + (line.variantId ? `#${line.variantId}` : ''),
                 divisionId: division.divisionId,
                 name: line.name,
                 quantity: line.quantity,
@@ -338,10 +348,22 @@ const MarketplaceCheckoutPageContent = () => {
         ) ?? []
     const storeCount = pricing?.divisions.length ?? 0
 
+    /** Keep Buy Now / cart query when sending the shopper to sign-in. */
+    const checkoutReturnPath = useMemo(() => {
+        const q = searchParams.toString()
+        return q ? `${CHECKOUT_PATH}?${q}` : CHECKOUT_PATH
+    }, [searchParams])
+
+    const goSignIn = () => {
+        router.push(
+            marketplaceAuthHref(MARKETPLACE_SIGN_IN_PATH, checkoutReturnPath),
+        )
+    }
+
     return (
-        <div className="min-h-screen">
+        <div className="flex min-h-screen flex-col bg-shop-50 text-shop-900">
             <MarketplaceHeader />
-            <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+            <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
                 {!hydrated ? null : placed ? (
                     <section className="mx-auto mt-6 max-w-md rounded-2xl border border-gray-100 bg-white p-8 text-center shadow-sm">
                         <HiOutlineCheckCircle
@@ -403,28 +425,6 @@ const MarketplaceCheckoutPageContent = () => {
                             </Button>
                         </div>
                     </section>
-                ) : !signedInClient ? (
-                    <section className="mx-auto mt-10 max-w-md rounded-2xl border border-gray-100 bg-white p-8 text-center shadow-sm">
-                        <HiOutlineShoppingBag
-                            className="mx-auto text-4xl text-gray-300"
-                            aria-hidden
-                        />
-                        <h1 className="mt-3 text-xl font-bold text-gray-900">
-                            Sign in to check out
-                        </h1>
-                        <p className="mt-1 text-sm text-gray-500">
-                            Your selection is saved. Sign in to review and
-                            place your order.
-                        </p>
-                        <Button
-                            block
-                            className="mt-5"
-                            customColorClass={PRIMARY_BUTTON}
-                            onClick={openAccount}
-                        >
-                            Sign in
-                        </Button>
-                    </section>
                 ) : !catalog.ready ? (
                     <section className="mx-auto mt-10 max-w-md rounded-2xl border border-gray-100 bg-white p-8 text-center shadow-sm">
                         <h1 className="text-xl font-bold text-gray-900">
@@ -485,143 +485,184 @@ const MarketplaceCheckoutPageContent = () => {
                 ) : (
                     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
                         <div className="flex flex-col gap-6">
-                            <section className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
-                                <div className="mb-3 flex items-center justify-between gap-2">
-                                    <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-900">
-                                        <HiOutlineLocationMarker
-                                            className="text-base text-gray-400"
+                            {!signedInClient ? (
+                                <section className="rounded-2xl border border-shop-100 bg-shop-50/60 p-5 shadow-sm">
+                                    <div className="flex items-start gap-3">
+                                        <HiOutlineShoppingBag
+                                            className="mt-0.5 shrink-0 text-2xl text-shop-500"
                                             aria-hidden
                                         />
-                                        Delivery address
-                                    </h2>
-                                    {addresses && addresses.length > 0 ? (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="plain"
-                                            icon={
-                                                <HiOutlinePencilAlt className="text-base" />
-                                            }
-                                            onClick={() =>
-                                                setShowAddressPicker(
-                                                    (v) => !v,
-                                                )
-                                            }
-                                        >
-                                            {showAddressPicker
-                                                ? 'Done'
-                                                : 'Change'}
-                                        </Button>
-                                    ) : null}
-                                </div>
-                                {shipping ? (
-                                    <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-3">
-                                        <p className="text-sm font-semibold text-gray-900">
-                                            {shipping.fullName} · {shipping.phone}
-                                        </p>
-                                        <p className="mt-0.5 text-sm leading-5 text-gray-600">
-                                            {shipping.addressLine1},{' '}
-                                            {shipping.city},{' '}
-                                            {shipping.region}{' '}
-                                            {shipping.postalCode}
-                                        </p>
-                                        {shippingIsDefault && shipping ? (
-                                            <p className="mt-1 text-xs font-medium text-shop-700">
-                                                Default address
+                                        <div className="min-w-0 flex-1">
+                                            <h2 className="text-sm font-semibold text-gray-900">
+                                                Sign in to place this order
+                                            </h2>
+                                            <p className="mt-1 text-sm text-gray-600">
+                                                Your selection below is ready.
+                                                Sign in to confirm delivery and
+                                                payment.
                                             </p>
-                                        ) : null}
+                                            <Button
+                                                className="mt-3"
+                                                customColorClass={
+                                                    PRIMARY_BUTTON
+                                                }
+                                                onClick={goSignIn}
+                                            >
+                                                Sign in to continue
+                                            </Button>
+                                        </div>
                                     </div>
-                                ) : (
-                                    <p className="text-sm text-gray-400">
-                                        Loading shipping details…
-                                    </p>
-                                )}
-                                {showAddressPicker ? (
-                                    addresses === null ? (
-                                        <p className="mt-3 text-sm text-gray-400">
-                                            Loading saved addresses…
-                                        </p>
-                                    ) : addresses.length === 0 ? (
-                                        <p className="mt-3 text-sm text-gray-400">
-                                            No saved addresses yet.
-                                        </p>
-                                    ) : (
-                                        <ul className="mt-3 flex flex-col gap-2">
-                                            {addresses.map((address) => (
-                                                <li key={address.id}>
-                                                    <button
-                                                        type="button"
-                                                        className="flex w-full items-start justify-between gap-2 rounded-xl border border-gray-100 bg-white p-3 text-left hover:border-shop-200"
-                                                        onClick={() => {
-                                                            setShipping(
-                                                                addressToShipping(
-                                                                    address,
-                                                                    signedInClient,
-                                                                ),
-                                                            )
-                                                            setShippingIsDefault(
-                                                                address.isDefault,
-                                                            )
-                                                            setShowAddressPicker(
-                                                                false,
-                                                            )
-                                                        }}
-                                                    >
-                                                        <span className="min-w-0">
-                                                            <span className="block truncate text-sm font-medium text-gray-900">
-                                                                {address.addressType ===
-                                                                'WORK'
-                                                                    ? 'Work'
-                                                                    : 'Home'}
-                                                            </span>
-                                                            <span className="mt-0.5 block text-xs leading-5 text-gray-500">
-                                                                {address.addressLine ??
-                                                                    address.formattedAddress}
-                                                                {address.cityOrMunicipality
-                                                                    ? `, ${address.cityOrMunicipality}`
-                                                                    : ''}
-                                                            </span>
-                                                        </span>
-                                                        {address.isDefault ? (
-                                                            <span className="shrink-0 text-xs font-semibold text-shop-700">
-                                                                Default
-                                                            </span>
-                                                        ) : null}
-                                                    </button>
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    )
-                                ) : null}
-                                <button
-                                    type="button"
-                                    className="mt-3 text-sm font-medium text-shop-700 hover:text-shop-800"
-                                    onClick={openAccount}
-                                >
-                                    Manage addresses
-                                </button>
-                            </section>
+                                </section>
+                            ) : null}
+                            {signedInClient ? (
+                                <>
+                                    <section className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+                                        <div className="mb-3 flex items-center justify-between gap-2">
+                                            <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-900">
+                                                <HiOutlineLocationMarker
+                                                    className="text-base text-gray-400"
+                                                    aria-hidden
+                                                />
+                                                Delivery address
+                                            </h2>
+                                            {addresses &&
+                                            addresses.length > 0 ? (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="plain"
+                                                    icon={
+                                                        <HiOutlinePencilAlt className="text-base" />
+                                                    }
+                                                    onClick={() =>
+                                                        setShowAddressPicker(
+                                                            (v) => !v,
+                                                        )
+                                                    }
+                                                >
+                                                    {showAddressPicker
+                                                        ? 'Done'
+                                                        : 'Change'}
+                                                </Button>
+                                            ) : null}
+                                        </div>
+                                        {shipping ? (
+                                            <div className="rounded-xl border border-gray-100 bg-gray-50/60 p-3">
+                                                <p className="text-sm font-semibold text-gray-900">
+                                                    {shipping.fullName} ·{' '}
+                                                    {shipping.phone}
+                                                </p>
+                                                <p className="mt-0.5 text-sm leading-5 text-gray-600">
+                                                    {shipping.addressLine1},{' '}
+                                                    {shipping.city},{' '}
+                                                    {shipping.region}{' '}
+                                                    {shipping.postalCode}
+                                                </p>
+                                                {shippingIsDefault &&
+                                                shipping ? (
+                                                    <p className="mt-1 text-xs font-medium text-shop-700">
+                                                        Default address
+                                                    </p>
+                                                ) : null}
+                                            </div>
+                                        ) : (
+                                            <p className="text-sm text-gray-400">
+                                                Loading shipping details…
+                                            </p>
+                                        )}
+                                        {showAddressPicker ? (
+                                            addresses === null ? (
+                                                <p className="mt-3 text-sm text-gray-400">
+                                                    Loading saved addresses…
+                                                </p>
+                                            ) : addresses.length === 0 ? (
+                                                <p className="mt-3 text-sm text-gray-400">
+                                                    No saved addresses yet.
+                                                </p>
+                                            ) : (
+                                                <ul className="mt-3 flex flex-col gap-2">
+                                                    {addresses.map(
+                                                        (address) => (
+                                                            <li
+                                                                key={address.id}
+                                                            >
+                                                                <button
+                                                                    type="button"
+                                                                    className="flex w-full items-start justify-between gap-2 rounded-xl border border-gray-100 bg-white p-3 text-left hover:border-shop-200"
+                                                                    onClick={() => {
+                                                                        setShipping(
+                                                                            addressToShipping(
+                                                                                address,
+                                                                                signedInClient,
+                                                                            ),
+                                                                        )
+                                                                        setShippingIsDefault(
+                                                                            address.isDefault,
+                                                                        )
+                                                                        setShowAddressPicker(
+                                                                            false,
+                                                                        )
+                                                                    }}
+                                                                >
+                                                                    <span className="min-w-0">
+                                                                        <span className="block truncate text-sm font-medium text-gray-900">
+                                                                            {address.addressType ===
+                                                                            'WORK'
+                                                                                ? 'Work'
+                                                                                : 'Home'}
+                                                                        </span>
+                                                                        <span className="mt-0.5 block text-xs leading-5 text-gray-500">
+                                                                            {address.addressLine ??
+                                                                                address.formattedAddress}
+                                                                            {address.cityOrMunicipality
+                                                                                ? `, ${address.cityOrMunicipality}`
+                                                                                : ''}
+                                                                        </span>
+                                                                    </span>
+                                                                    {address.isDefault ? (
+                                                                        <span className="shrink-0 text-xs font-semibold text-shop-700">
+                                                                            Default
+                                                                        </span>
+                                                                    ) : null}
+                                                                </button>
+                                                            </li>
+                                                        ),
+                                                    )}
+                                                </ul>
+                                            )
+                                        ) : null}
+                                        <button
+                                            type="button"
+                                            className="mt-3 text-sm font-medium text-shop-700 hover:text-shop-800"
+                                            onClick={openAccount}
+                                        >
+                                            Manage addresses
+                                        </button>
+                                    </section>
 
-                            <section className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
-                                <h2 className="text-sm font-semibold text-gray-900">
-                                    Payment method
-                                </h2>
-                                <p className="mt-1 text-xs text-gray-500">
-                                    Select how this order should be recorded.
-                                </p>
-                                <div className="mt-4">
-                                    <MarketplacePaymentMethodSelector
-                                        value={paymentMethod}
-                                        onChange={setPaymentMethod}
-                                        cardDemoSimulateFailure={
-                                            cardDemoSimulateFailure
-                                        }
-                                        onCardDemoSimulateFailureChange={
-                                            setCardDemoSimulateFailure
-                                        }
-                                    />
-                                </div>
-                            </section>
+                                    <section className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
+                                        <h2 className="text-sm font-semibold text-gray-900">
+                                            Payment method
+                                        </h2>
+                                        <p className="mt-1 text-xs text-gray-500">
+                                            Select how this order should be
+                                            recorded.
+                                        </p>
+                                        <div className="mt-4">
+                                            <MarketplacePaymentMethodSelector
+                                                value={paymentMethod}
+                                                onChange={setPaymentMethod}
+                                                cardDemoSimulateFailure={
+                                                    cardDemoSimulateFailure
+                                                }
+                                                onCardDemoSimulateFailureChange={
+                                                    setCardDemoSimulateFailure
+                                                }
+                                            />
+                                        </div>
+                                    </section>
+                                </>
+                            ) : null}
 
                             <section className="rounded-2xl border border-gray-100 bg-white p-5 shadow-sm">
                                 <h2 className="mb-4 text-sm font-semibold text-gray-900">
@@ -636,8 +677,9 @@ const MarketplaceCheckoutPageContent = () => {
                                 ) : null}
                                 <ul className="flex flex-col gap-4">
                                     {summaryRows.map((row) => {
-                                        const product =
-                                            selectedProducts.get(row.key)
+                                        const product = selectedProducts.get(
+                                            row.key,
+                                        )
                                         return (
                                             <li
                                                 key={row.key}
@@ -700,7 +742,9 @@ const MarketplaceCheckoutPageContent = () => {
                                 </div>
                                 <div className="flex justify-between border-t border-gray-100 pt-3 text-base font-bold text-gray-900">
                                     <span>Total</span>
-                                    <span>{formatPrice(pricing.grandTotal)}</span>
+                                    <span>
+                                        {formatPrice(pricing.grandTotal)}
+                                    </span>
                                 </div>
                             </div>
 
@@ -710,30 +754,55 @@ const MarketplaceCheckoutPageContent = () => {
                                 </p>
                             ) : null}
 
-                            <Button
-                                block
-                                className={classNames(
-                                    'mt-4',
-                                    PRIMARY_BUTTON_CLASS,
-                                )}
-                                customColorClass={PRIMARY_BUTTON}
-                                disabled={
-                                    !shipping || !paymentMethod || submitting
-                                }
-                                loading={submitting}
-                                onClick={() => void placeOrder()}
-                            >
-                                Place Order
-                            </Button>
-                            <p className="mt-2 text-center text-xs text-gray-400">
-                                {paymentMethod
-                                    ? `Selected: ${PAYMENT_METHOD_LABEL[paymentMethod]}`
-                                    : 'Select a payment method to place your order.'}
-                            </p>
+                            {signedInClient ? (
+                                <>
+                                    <Button
+                                        block
+                                        className={classNames(
+                                            'mt-4',
+                                            PRIMARY_BUTTON_CLASS,
+                                        )}
+                                        customColorClass={PRIMARY_BUTTON}
+                                        disabled={
+                                            !shipping ||
+                                            !paymentMethod ||
+                                            submitting
+                                        }
+                                        loading={submitting}
+                                        onClick={() => void placeOrder()}
+                                    >
+                                        Place Order
+                                    </Button>
+                                    <p className="mt-2 text-center text-xs text-gray-400">
+                                        {paymentMethod
+                                            ? `Selected: ${PAYMENT_METHOD_LABEL[paymentMethod]}`
+                                            : 'Select a payment method to place your order.'}
+                                    </p>
+                                </>
+                            ) : (
+                                <>
+                                    <Button
+                                        block
+                                        className={classNames(
+                                            'mt-4',
+                                            PRIMARY_BUTTON_CLASS,
+                                        )}
+                                        customColorClass={PRIMARY_BUTTON}
+                                        onClick={goSignIn}
+                                    >
+                                        Sign in to place order
+                                    </Button>
+                                    <p className="mt-2 text-center text-xs text-gray-400">
+                                        Review your items, then sign in to
+                                        finish checkout.
+                                    </p>
+                                </>
+                            )}
                         </aside>
                     </div>
                 )}
             </main>
+            <MarketplaceFooter />
         </div>
     )
 }

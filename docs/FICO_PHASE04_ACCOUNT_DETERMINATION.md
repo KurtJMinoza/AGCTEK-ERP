@@ -65,6 +65,35 @@ Sync: `POST /api/v1/fico/account-determination/transaction-keys/sync` (admin)
 
 Legacy MM codes (`GR_IR`, `GI_COGS`, …) are retained; Phase 04 codes (e.g. `COGS`, `SALES_REVENUE`) are added for central rules and future modules (AP/AR/Tax/Treasury/AA/PP) as **CONFIG_ONLY** until integrations ship.
 
+### AP / P2P logical key map (enterprise Phase 04)
+
+Conceptual keys from the AP specification map onto the **same** catalogue — never a second AP engine. Alias ownership: `fico-phase02-enterprise-keys.policy.ts`.
+
+| Conceptual key | Canonical catalogue code |
+| --- | --- |
+| AP_RECON | SUPPLIER_RECON |
+| GRIR | GR_IR |
+| INVENTORY | INVENTORY |
+| PURCHASE_EXPENSE | PURCHASE_EXPENSE |
+| INPUT_VAT | INPUT_TAX |
+| NONRECOVERABLE_TAX | NONRECOVERABLE_TAX |
+| WITHHOLDING_TAX | WITHHOLDING_PAYABLE |
+| PURCHASE_VARIANCE | PURCHASE_VARIANCE |
+| CASH | CASH_ON_HAND |
+| BANK | BANK_ACCOUNT |
+| BANK_CLEARING | BANK_CLEARING |
+| SUPPLIER_ADVANCE | SUPPLIER_ADVANCE |
+| PURCHASE_DISCOUNT | PURCHASE_DISCOUNT |
+| ROUNDING_DIFFERENCE | ROUNDING_DIFFERENCE |
+| FX_GAIN / FX_LOSS | FX_GAIN / FX_LOSS |
+| FREIGHT_IN | FREIGHT_CLEARING |
+| ASSET_ACQUISITION | ASSET_ACQUISITION |
+| GRIR_ADJUSTMENT | GR_IR_ADJUSTMENT |
+
+**AP posting preview:** `POST /api/v1/fico/accounts-payable/supplier-invoices/preview` resolves debit/credit lines, keys, account codes/names, mapping source, and validation on the server. Final posting re-resolves; frontend G/L ids are never trusted.
+
+**Historical integrity:** posted journal lines store the concrete `glAccountId` used at posting time. Determination rule changes affect only future resolutions; reversals mirror original lines.
+
 ## 04.05 Centralized rule resolution engine
 
 - **Contracts:** `fico-account-determination.types.ts` (`AccountDeterminationRequest`, `AccountDeterminationResult`, batch types).

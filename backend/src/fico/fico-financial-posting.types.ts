@@ -10,6 +10,9 @@ export type FinancialPostingLineInput = {
     description?: string | null
     materialId?: string | null
     warehouseId?: string | null
+    branchId?: string | null
+    costCenterId?: string | null
+    profitCenterId?: string | null
     accountDeterminationRuleId?: string | null
     sourceDocumentLineId?: string | null
 }
@@ -35,6 +38,8 @@ export type FinancialPostingRequest = {
     sourceDocumentId?: string | null
     /** Optional MM supplier partner when the operational source has one. */
     supplierId?: string | null
+    /** Optional SD customer partner for AR subledger postings. */
+    customerId?: string | null
     sourceEventId?: string | null
     sourceTransactionId?: string | null
     mmAccountingEventId?: string | null
@@ -44,8 +49,8 @@ export type FinancialPostingRequest = {
     lines: FinancialPostingLineInput[]
     metadata?: Record<string, unknown>
     sourcePostingKey?: string | null
-    /** AP reconciliation accounts can only be posted from the AP subledger. */
-    subledgerPosting?: 'AP'
+    /** AP/AR reconciliation accounts can only be posted from their subledger. */
+    subledgerPosting?: 'AP' | 'AR'
     afterPersist?: FinancialPostingAfterPersist
     /** When set, journal is posted immediately with consistent approval fields. */
     postImmediately: boolean

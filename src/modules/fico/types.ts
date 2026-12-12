@@ -6,6 +6,11 @@ export type FicoJournalLine = {
     creditAmount: string
     currency: string
     description?: string | null
+    branchId?: string | null
+    costCenterId?: string | null
+    profitCenterId?: string | null
+    materialId?: string | null
+    warehouseId?: string | null
     glAccount?: {
         id: string
         accountCode: string
@@ -20,6 +25,36 @@ export type FicoJournalSupplierSummary = {
     supplierName: string
 }
 
+export type FicoJournalCustomerSummary = {
+    id: string
+    customerNumber: string
+    companyName: string
+}
+
+export type FicoJournalPostingOrigin =
+    | 'MANUAL'
+    | 'AUTOMATIC'
+    | 'REVERSAL'
+    | 'SYSTEM_ADJUSTMENT'
+
+export type FicoJournalReversalStatus =
+    | 'NONE'
+    | 'IS_REVERSAL'
+    | 'ORIGINAL_REVERSED'
+    | 'CANCELLED'
+
+export type FicoJournalFlowNode = {
+    key: string
+    documentType: string
+    label: string
+    documentId: string
+    documentNumber?: string | null
+    status?: string | null
+    href?: string | null
+    occurredAt?: string | null
+    highlight?: boolean
+}
+
 export type FicoJournalEntryListItem = {
     id: string
     documentNumber: string | null
@@ -30,12 +65,22 @@ export type FicoJournalEntryListItem = {
     status: string
     approvalStatus?: string
     totalAmount: string
+    totalDebit?: string
+    totalCredit?: string
     currencyCode: string
     description: string | null
     sourceModule?: string | null
+    sourceDocumentType?: string | null
     sourceDocumentId?: string | null
+    sourceDocumentNumber?: string | null
+    postingOrigin?: FicoJournalPostingOrigin
+    reversalStatus?: FicoJournalReversalStatus
     supplierId?: string | null
+    customerId?: string | null
     supplier?: FicoJournalSupplierSummary | null
+    customer?: FicoJournalCustomerSummary | null
+    company?: { id: string; code: string; name: string } | null
+    branch?: { id: string; code: string; name: string } | null
     createdBy?: string | null
     postedBy?: string | null
     postedByName?: string | null
@@ -51,16 +96,54 @@ export type FicoJournalEntryListItem = {
     } | null
 }
 
+export type FicoJournalTaxLine = {
+    id: string
+    taxCode: string
+    taxType: string
+    netAmount: string
+    taxAmount: string
+    grossAmount: string
+}
+
+export type FicoJournalEntryCapabilities = {
+    canEdit: boolean
+    canCancel: boolean
+    canPost: boolean
+    canReverse: boolean
+    readOnlyPosted: boolean
+}
+
 export type FicoJournalEntryDetail = FicoJournalEntryListItem & {
     companyId: string
     documentType: string
     fiscalPeriodId?: string | null
     approvalStatus: string
-    sourceModule?: string | null
-    sourceDocumentId?: string | null
-    supplierId?: string | null
-    supplier?: FicoJournalSupplierSummary | null
+    exchangeRate?: string | null
+    sourceEventId?: string | null
+    mmAccountingEventId?: string | null
+    determinationVersion?: string | null
     reversalOfId?: string | null
+    /** Sales-return and other automatic-posting stamps (e.g. returnRequestId). */
+    metadata?: Record<string, unknown> | null
+    reversalOf?: { id: string; documentNumber: string | null; status: string } | null
+    reversedBy?: {
+        id: string
+        documentNumber: string | null
+        status: string
+        postedAt?: string | null
+    } | null
+    accountingEvent?: {
+        id: string
+        eventType: string
+        status: string
+        sourceDocumentNumber: string | null
+        processedAt: string | null
+    } | null
+    taxLines?: FicoJournalTaxLine[]
+    documentFlow?: FicoJournalFlowNode[]
+    capabilities?: FicoJournalEntryCapabilities
+    relatedApDocument?: { id: string; referenceNumber: string | null; status: string } | null
+    relatedArDocument?: { id: string; referenceNumber: string | null; status: string } | null
     lines: FicoJournalLine[]
 }
 
@@ -71,8 +154,13 @@ export type FicoJournalListQuery = {
     documentType?: string
     documentNumber?: string
     sourceModule?: string
+    sourceDocumentType?: string
     sourceDocumentId?: string
+    sourceDocumentNumber?: string
+    postingOrigin?: FicoJournalPostingOrigin
     supplierId?: string
+    customerId?: string
+    branchId?: string
     glAccountId?: string
     currencyCode?: string
     createdBy?: string
@@ -181,9 +269,11 @@ export type FicoGlLedgerLine = {
         documentDate: string | null
         status: string
         sourceModule: string | null
+        sourceDocumentType: string | null
         sourceDocumentId: string | null
         reversalOfId: string | null
     }
+    runningBalance?: string
 }
 
 export type FicoGlLedgerLineItemsResponse = {
@@ -233,6 +323,8 @@ export type FicoCompany = {
     code: string
     name: string
     tin?: string | null
+    /** Org master logo from MM Organization → Companies. */
+    logoUrl?: string | null
 }
 
 export type FicoChartRef = {
@@ -283,6 +375,9 @@ export type FicoCompanySettings = {
     defaultTaxOutputAccount?: FicoGlAccountRef | null
     documentNumberPrefix: string
     documentNumberPadding: number
+    postingPrecision?: number
+    defaultFinancialDimensions?: Record<string, unknown> | null
+    reconciliationPolicy?: string
     allowNegativePostings: boolean
     backdatedPostingAllowed: boolean
     maxBackdatedPostingDays: number | null
@@ -353,6 +448,11 @@ export type FicoGlAccount = {
     reconciliationType: string | null
     openItemManagement: boolean
     currencyRestriction: string | null
+    financialStatementMapping?: string | null
+    taxCategory?: string | null
+    requiresBranch?: boolean
+    requiresCostCenter?: boolean
+    requiresProfitCenter?: boolean
     status: string
     updatedAt?: string
     companyAssignments?: FicoCompanyGlAccount[]
@@ -1444,4 +1544,167 @@ export type FicoPeriodClosingReadiness = {
         notApplicable: number
         readyToClose: boolean
     }
+}
+
+/** Accounts Receivable V1 */
+
+export type FicoArAgingBucket =
+    | 'CURRENT'
+    | 'D1_30'
+    | 'D31_60'
+    | 'D61_90'
+    | 'D90_PLUS'
+
+export type FicoArCustomerSummary = {
+    id: string
+    customerNumber: string
+    companyName: string
+    email?: string | null
+}
+
+export type FicoArOpenItem = {
+    id: string
+    companyId: string
+    customerId: string
+    documentId: string
+    itemType: string
+    direction: string
+    originalAmount: string
+    openAmount: string
+    currencyCode: string
+    baselineDate: string
+    dueDate: string | null
+    status: string
+    clearedAt?: string | null
+    agingBucket?: FicoArAgingBucket
+    daysPastDue?: number
+    asOfDate?: string
+    customer?: FicoArCustomerSummary | null
+    reconciliationAccount?: {
+        id: string
+        accountCode: string
+        accountName: string
+    } | null
+    document?: {
+        id: string
+        documentType: string
+        status: string
+        referenceNumber: string | null
+        postingDate: string
+        journalEntryId: string
+        clearingJournalEntryId?: string | null
+        sourceSalesInvoiceId?: string
+        sourceSalesInvoice?: {
+            id: string
+            invoiceNumber: string
+            salesOrderId?: string
+        } | null
+        journalEntry?: {
+            id: string
+            documentNumber: string | null
+            status?: string
+        } | null
+    } | null
+}
+
+export type FicoArDocumentDetail = {
+    id: string
+    companyId: string
+    customerId: string
+    sourceSalesInvoiceId: string
+    journalEntryId: string
+    clearingJournalEntryId?: string | null
+    documentType: string
+    status: string
+    referenceNumber: string | null
+    documentDate: string
+    postingDate: string
+    baselineDate: string
+    dueDate: string | null
+    currencyCode: string
+    netAmount: string
+    taxAmount: string
+    grossAmount: string
+    receivableAmount: string
+    reconciliationAccountId?: string | null
+    reconciliationAccountCode?: string | null
+    createdAt?: string
+    customer?: FicoArCustomerSummary | null
+    reconciliationAccount?: {
+        id: string
+        accountCode: string
+        accountName: string
+    } | null
+    sourceSalesInvoice?: {
+        id: string
+        invoiceNumber: string
+        status: string
+        salesOrderId: string
+        issuedAt?: string | null
+        paidAt?: string | null
+        totalAmount?: string
+    } | null
+    journalEntry?: {
+        id: string
+        documentNumber: string | null
+        status: string
+        postingDate?: string
+        totalAmount?: string
+        currencyCode?: string
+        lines?: Array<{
+            id: string
+            lineNumber: number
+            debitAmount: string
+            creditAmount: string
+            description?: string | null
+            glAccount?: {
+                id: string
+                accountCode: string
+                accountName: string
+            } | null
+        }>
+    } | null
+    clearingJournalEntry?: {
+        id: string
+        documentNumber: string | null
+        status: string
+        postingDate?: string
+    } | null
+    openItem?: {
+        id: string
+        openAmount: string
+        originalAmount: string
+        status: string
+        dueDate: string | null
+        direction?: string
+        baselineDate?: string
+    } | null
+    agingBucket?: FicoArAgingBucket
+    aging?: {
+        bucket: FicoArAgingBucket
+        daysPastDue: number
+    } | null
+}
+
+export type FicoArAgingResponse = {
+    asOfDate: string
+    buckets: Record<FicoArAgingBucket, string> | {
+        CURRENT: { toString(): string } | string
+        D1_30: { toString(): string } | string
+        D31_60: { toString(): string } | string
+        D61_90: { toString(): string } | string
+        D90_PLUS: { toString(): string } | string
+    }
+    totalOpen?: string | { toString(): string }
+    totalReceivable?: string | { toString(): string }
+    items: FicoArOpenItem[]
+}
+
+export type FicoArOpenItemQuery = {
+    companyId: string
+    customerId?: string
+    status?: string
+    search?: string
+    overdueOnly?: boolean
+    asOfDate?: string
 }

@@ -12,6 +12,7 @@ import { SalesOrderController } from './sales-order.controller'
 import { OrderTrackingService } from './order-tracking.service'
 import { SalesOrderService } from './sales-order.service'
 import { SdSalesOrderFinanceService } from './sd-sales-order-finance.service'
+import { SdReturnRequestFinanceService } from './sd-return-request-finance.service'
 import { SdExtPlatformFinanceService } from './sd-ext-platform-finance.service'
 import { SdEventEmitterService } from './sd-event-emitter.service'
 import { SdMmEventConsumer } from './sd-mm-event.consumer'
@@ -53,6 +54,9 @@ import { ProductMaterialLinkService } from './product-material-link.service'
 import { PricingConditionController } from './pricing-condition.controller'
 import { PricingConditionService } from './pricing-condition.service'
 import { PricingResolutionService } from './pricing-resolution.service'
+import { DiscountController } from './discount/discount.controller'
+import { DiscountService } from './discount/discount.service'
+import { DiscountResolutionService } from './discount/discount-resolution.service'
 import { SalesAnalyticsController } from './sales-analytics.controller'
 import { UploadsController } from './uploads.controller'
 import { SalesAnalyticsService } from './sales-analytics.service'
@@ -70,13 +74,21 @@ import { PosSessionService } from './pos/pos-session.service'
 import { PosHoldService } from './pos/pos-hold.service'
 import { PosCustomerService } from './pos/pos-customer.service'
 import { PosVoidService } from './pos/pos-void.service'
+import { PosPaymentCorrectionService } from './pos/pos-payment-correction.service'
 import { PosPaymentMethodService } from './pos/pos-payment-method.service'
 import { PosRefundService } from './pos/pos-refund.service'
 import { PosCollectionService } from './pos/pos-collection.service'
+import { PosDepositService } from './pos/pos-deposit.service'
+import { PosAccountingService } from './pos/pos-accounting.service'
 import { PosRevenuePostingListener } from './pos/pos-revenue-posting.listener'
+import { ReturnRefundPostingListener } from './return-refund-posting.listener'
 import { PosEmployeeService } from './pos/pos-employee.service'
 import { ExtPlatformTransactionController } from './ext-platform-transaction.controller'
 import { ExtPlatformTransactionService } from './ext-platform-transaction.service'
+import { SdExtPlatformSettlementService } from './sd-ext-platform-settlement.service'
+import { SdSaleTaxResolutionService } from './sd-sale-tax-resolution.service'
+import { ExternalPlatformPricingService } from './external-platform-pricing.service'
+import { ExternalPlatformConfigurationService } from './external-platform-configuration.service'
 
 @Module({
     imports: [
@@ -101,6 +113,7 @@ import { ExtPlatformTransactionService } from './ext-platform-transaction.servic
         DeliveryController,
         SalesInvoiceController,
         PricingConditionController,
+        DiscountController,
         SalesAnalyticsController,
         UploadsController,
         BackorderReportController,
@@ -114,6 +127,7 @@ import { ExtPlatformTransactionService } from './ext-platform-transaction.servic
         ProductService,
         SalesOrderService,
         SdSalesOrderFinanceService,
+        SdReturnRequestFinanceService,
         SdExtPlatformFinanceService,
         SdEventEmitterService,
         SdMmEventConsumer,
@@ -142,7 +156,9 @@ import { ExtPlatformTransactionService } from './ext-platform-transaction.servic
         ProductVariantService,
         ProductMaterialLinkService,
         PricingConditionService,
-         PricingResolutionService,
+        PricingResolutionService,
+        DiscountService,
+        DiscountResolutionService,
         SalesAnalyticsService,
         SalesPerformanceService,
         MonthlyCollectionService,
@@ -154,12 +170,20 @@ import { ExtPlatformTransactionService } from './ext-platform-transaction.servic
         PosHoldService,
         PosCustomerService,
         PosVoidService,
+        PosPaymentCorrectionService,
         PosPaymentMethodService,
         PosRefundService,
         PosEmployeeService,
         PosCollectionService,
+        PosDepositService,
+        PosAccountingService,
         PosRevenuePostingListener,
+        ReturnRefundPostingListener,
         ExtPlatformTransactionService,
+        SdExtPlatformSettlementService,
+        SdSaleTaxResolutionService,
+        ExternalPlatformPricingService,
+        ExternalPlatformConfigurationService,
     ],
     exports: [
         SalesOrderService,
@@ -173,6 +197,8 @@ import { ExtPlatformTransactionService } from './ext-platform-transaction.servic
         SalesReturnService,
         ReturnRequestService,
         ReviewModule,
+        DiscountResolutionService,
+        DiscountService,
     ],
 })
 export class SdModule {}

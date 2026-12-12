@@ -1,14 +1,14 @@
 'use client'
 
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ShoppingBag } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import { LPG_DIVISION_ID, isLpgAddon } from '@/modules/sd/catalogs/lpgCatalog'
 import { APPLIANCES_DIVISION_ID } from '@/modules/sd/catalogs/mconpincoCatalog'
 import type { SdProductRecord } from '@/modules/sd/services/productCatalogService'
 import { RETAIL_DIVISION_ID } from '@/types/storefront/retail'
 import StorefrontCatalogStatus from '@/modules/storefront/shared/components/StorefrontCatalogStatus'
+import { fetchStorefrontBrands } from '@/services/storefront/storefrontBrandService'
 import MarketplaceCategoryGrid, {
     marketplaceCategories,
     type MarketplaceCategory,
@@ -18,11 +18,20 @@ import MarketplaceOfficialStores, {
     type MarketplaceStoreCard,
 } from '../components/MarketplaceOfficialStores'
 import MarketplaceHeader from '../components/MarketplaceHeader'
+import MarketplaceHero from '../components/MarketplaceHero'
+import {
+    MarketplaceFooter,
+    ShopFaq,
+    ShopHowItWorks,
+    ShopValueBar,
+    ShopWhyUs,
+} from '../components/MarketplaceLandingSections'
+import MarketplaceReveal from '../components/MarketplaceReveal'
 import { discountPercent } from '../components/MarketplaceProductCard'
 import MarketplaceProductRow from '../components/MarketplaceProductRow'
-import MarketplaceStorePromoCard, {
+import MarketplaceStoreShowcase, {
     type StorePromo,
-} from '../components/MarketplaceStorePromoCard'
+} from '../components/MarketplaceStoreShowcase'
 import { productsHref } from '../browseQuery'
 import { useMarketplace } from '../MarketplaceProvider'
 import {
@@ -64,15 +73,7 @@ const buildStorePromos = (records: SdProductRecord[]): StorePromo[] => {
             storeName: 'AWIC',
             eyebrow: 'AWIC Official Store',
             headline: '10% off',
-            body: (
-                <>
-                    Health &amp; wellness picks. Use code{' '}
-                    <span className="rounded-md border border-dashed border-white/60 bg-white/15 px-1.5 py-0.5 font-mono font-semibold text-white">
-                        AWIC10
-                    </span>{' '}
-                    at checkout.
-                </>
-            ),
+            body: 'Wellness picks. Happier wallet.',
             cta: 'Shop AWIC',
             photos: [1, 2, 3].map(
                 (n) => `${PROMO_PHOTOS}/awic-family-cooking-${n}.jpg`,
@@ -137,6 +138,24 @@ const MarketplacePage = () => {
         openProduct,
     } = useMarketplace()
     const setSearch = useMarketplaceBrowseStore((s) => s.setSearch)
+    const [brandLogos, setBrandLogos] = useState<Map<string, string>>(new Map())
+
+    useEffect(() => {
+        let live = true
+        fetchStorefrontBrands()
+            .then((rows) => {
+                if (live)
+                    setBrandLogos(
+                        new Map(rows.map((r) => [r.divisionId, r.logoUrl])),
+                    )
+            })
+            .catch(() => {
+                // Brand logos are optional; cards keep their division icon.
+            })
+        return () => {
+            live = false
+        }
+    }, [])
 
     useEffect(() => {
         setSearch('')
@@ -189,14 +208,32 @@ const MarketplacePage = () => {
 
     const storeCards = useMemo(
         () =>
-            storeCardsFromCatalog(catalog.records).filter(
-                (card) => (storeCounts.get(card.id) ?? 0) > 0,
-            ),
-        [catalog.records, storeCounts],
+            storeCardsFromCatalog(catalog.records)
+                .map((card) => ({
+                    ...card,
+                    logoUrl:
+                        card.logoUrl ||
+                        brandLogos.get(card.themeDivisionId ?? card.id) ||
+                        null,
+                }))
+                .filter((card) => (storeCounts.get(card.id) ?? 0) > 0),
+        [catalog.records, storeCounts, brandLogos],
     )
 
     const browse = (query: Parameters<typeof productsHref>[0] = {}) =>
         router.push(productsHref(query))
+
+    const exploreStores = () => {
+        const target = document.getElementById('official-stores')
+        if (!target) return
+        const reduced = window.matchMedia(
+            '(prefers-reduced-motion: reduce)',
+        ).matches
+        target.scrollIntoView({
+            behavior: reduced ? 'auto' : 'smooth',
+            block: 'start',
+        })
+    }
 
     const shopStore = (store: string | MarketplaceStoreCard) => {
         const card =
@@ -210,7 +247,8 @@ const MarketplacePage = () => {
             return
         }
         const themeDivisionId =
-            card?.themeDivisionId ?? (typeof store === 'string' ? store : store.id)
+            card?.themeDivisionId ??
+            (typeof store === 'string' ? store : store.id)
         browse({ stores: [themeDivisionId] })
     }
 
@@ -228,126 +266,133 @@ const MarketplacePage = () => {
         })
 
     return (
-        <div className="min-h-screen bg-gray-50">
+        <div className="min-h-screen bg-shop-50">
             <MarketplaceHeader />
 
-            <main className="mx-auto max-w-7xl px-4 pb-16 pt-8 sm:px-6 lg:px-8">
-                <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-5">
-                    <section className="relative flex min-h-[18rem] overflow-hidden rounded-2xl border border-shop-100 bg-gradient-to-br from-shop-50 via-white to-orange-50/60 p-8 shadow-sm sm:p-12 md:min-h-[26rem] lg:col-span-3">
-                        <div
-                            aria-hidden
-                            className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-amber-200/40 blur-3xl"
-                        />
-                        <ShoppingBag
-                            aria-hidden
-                            strokeWidth={1}
-                            className="pointer-events-none absolute -bottom-10 -right-10 h-64 w-64 text-shop-100"
-                        />
-                        <div className="relative z-10 flex max-w-lg flex-col justify-center lg:w-2/3">
-                            <span className="w-fit rounded-full bg-shop-100 px-3 py-1 text-xs font-semibold uppercase tracking-widest text-shop-700">
-                                Three official stores · One cart
-                            </span>
-                            <h1 className="mt-3 text-3xl font-semibold leading-tight tracking-tight text-gray-900 sm:text-5xl md:text-4xl lg:text-5xl">
-                                One Platform,{' '}
-                                <span className="text-shop-600">
-                                    Everything You Need
-                                </span>
-                            </h1>
-                            <p className="mt-4 text-sm leading-relaxed text-gray-500 sm:text-base">
-                                Vitamins, bags, LPG refills and home appliances
-                                from AWIC, LPG and MCONPINCO. Pay cash on
-                                delivery.
-                            </p>
-                            <div className="mt-8">
-                                <Button
-                                    className={PRIMARY_BUTTON_CLASS}
-                                    customColorClass={PRIMARY_BUTTON}
-                                    onClick={() => browse()}
-                                >
-                                    Shop Now
-                                </Button>
-                            </div>
-                        </div>
-                    </section>
-
-                    <MarketplaceStorePromoCard
-                        promos={storePromos}
-                        className="lg:col-span-2"
-                        onShop={shopStore}
+            <main>
+                <div className="mx-auto max-w-7xl px-4 pt-6 sm:px-6 lg:px-8">
+                    <MarketplaceHero
+                        productCount={catalog.records.length}
+                        storeCount={storeCards.length}
+                        categoryCount={shopCategories.length}
+                        onShopAll={() => browse()}
+                        onExploreStores={exploreStores}
                     />
                 </div>
 
-                <div className="space-y-16 pt-16">
+                <div className="mx-auto max-w-7xl px-4 pt-6 sm:px-6 lg:px-8">
+                    <MarketplaceReveal>
+                        <ShopValueBar />
+                    </MarketplaceReveal>
+                </div>
+
+                <div className="mx-auto max-w-7xl space-y-16 px-4 pb-16 pt-16 sm:px-6 lg:px-8">
+                    <MarketplaceReveal>
+                        <MarketplaceStoreShowcase
+                            promos={storePromos}
+                            onShop={shopStore}
+                        />
+                    </MarketplaceReveal>
+
                     {storeCards.length > 0 ? (
-                        <section aria-labelledby="official-stores-heading">
-                            <div className="mb-6">
-                                <h2
-                                    id="official-stores-heading"
-                                    className={SECTION_TITLE}
-                                >
-                                    Explore Official Brand Stores
-                                </h2>
-                                <p className={SECTION_SUBTITLE}>
-                                    Shop directly from AGC&apos;s verified
-                                    companies.
-                                </p>
-                            </div>
-                            <MarketplaceOfficialStores
-                                stores={storeCards}
-                                counts={storeCounts}
-                                activeStoreId={null}
-                                onSelect={shopStore}
-                            />
-                        </section>
+                        <MarketplaceReveal delay={60}>
+                            <section
+                                id="official-stores"
+                                aria-labelledby="official-stores-heading"
+                                className="scroll-mt-24"
+                            >
+                                <div className="mb-6">
+                                    <p className="text-xs font-semibold uppercase tracking-[0.18em] text-shop-600">
+                                        Official brand stores
+                                    </p>
+                                    <h2
+                                        id="official-stores-heading"
+                                        className={SECTION_TITLE}
+                                    >
+                                        Explore Official Brand Stores
+                                    </h2>
+                                    <p className={SECTION_SUBTITLE}>
+                                        Shop directly from verified brand
+                                        divisions.
+                                    </p>
+                                </div>
+                                <MarketplaceOfficialStores
+                                    stores={storeCards}
+                                    counts={storeCounts}
+                                    activeStoreId={null}
+                                    onSelect={shopStore}
+                                />
+                            </section>
+                        </MarketplaceReveal>
                     ) : null}
 
-                    <section aria-labelledby="categories-heading">
-                        <div className="mb-6">
-                            <h2
-                                id="categories-heading"
-                                className={SECTION_TITLE}
-                            >
-                                Explore Popular Categories
-                            </h2>
-                            <p className={SECTION_SUBTITLE}>
-                                Find what you need across every store.
-                            </p>
-                        </div>
-                        <MarketplaceCategoryGrid
-                            activeCategory={null}
-                            categories={shopCategories}
-                            onSelect={shopCategory}
-                        />
-                    </section>
+                    <MarketplaceReveal>
+                        <section aria-labelledby="categories-heading">
+                            <div className="mb-6">
+                                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-shop-600">
+                                    Browse by category
+                                </p>
+                                <h2
+                                    id="categories-heading"
+                                    className={SECTION_TITLE}
+                                >
+                                    Explore Popular Categories
+                                </h2>
+                                <p className={SECTION_SUBTITLE}>
+                                    Find what you need across every store.
+                                </p>
+                            </div>
+                            <MarketplaceCategoryGrid
+                                activeCategory={null}
+                                categories={shopCategories}
+                                onSelect={shopCategory}
+                            />
+                        </section>
+                    </MarketplaceReveal>
 
-                    <MarketplaceProductRow
-                        id="deals-heading"
-                        title="Today's Best Deals"
-                        products={shelves.deals}
-                        onViewAll={() => browse({ sort: 'discount' })}
-                        renderCard={renderCard}
-                    />
-                    <MarketplaceProductRow
-                        id="appliances-heading"
-                        title="Bestsellers In Home Appliances"
-                        products={shelves.ofDivision(APPLIANCES_DIVISION_ID)}
-                        onViewAll={() => shopStore(APPLIANCES_DIVISION_ID)}
-                        renderCard={renderCard}
-                    />
-                    <MarketplaceProductRow
-                        id="wellness-heading"
-                        title="Health & Wellness"
-                        products={shelves.ofDivision(RETAIL_DIVISION_ID)}
-                        onViewAll={() => shopStore(RETAIL_DIVISION_ID)}
-                        renderCard={renderCard}
-                    />
-                    <MarketplaceProductRow
-                        id="energy-heading"
-                        title="Energy & Gas Essentials"
-                        products={shelves.ofDivision(LPG_DIVISION_ID)}
-                        onViewAll={() => shopStore(LPG_DIVISION_ID)}
-                        renderCard={renderCard}
-                    />
+                    <MarketplaceReveal>
+                        <MarketplaceProductRow
+                            id="deals-heading"
+                            title="Today's Best Deals"
+                            products={shelves.deals}
+                            onViewAll={() => browse({ sort: 'discount' })}
+                            renderCard={renderCard}
+                        />
+                        <MarketplaceProductRow
+                            id="appliances-heading"
+                            title="Bestsellers In Home Appliances"
+                            products={shelves.ofDivision(
+                                APPLIANCES_DIVISION_ID,
+                            )}
+                            onViewAll={() => shopStore(APPLIANCES_DIVISION_ID)}
+                            renderCard={renderCard}
+                        />
+                        <MarketplaceProductRow
+                            id="wellness-heading"
+                            title="Health & Wellness"
+                            products={shelves.ofDivision(RETAIL_DIVISION_ID)}
+                            onViewAll={() => shopStore(RETAIL_DIVISION_ID)}
+                            renderCard={renderCard}
+                        />
+                        <MarketplaceProductRow
+                            id="energy-heading"
+                            title="Energy & Gas Essentials"
+                            products={shelves.ofDivision(LPG_DIVISION_ID)}
+                            onViewAll={() => shopStore(LPG_DIVISION_ID)}
+                            renderCard={renderCard}
+                        />
+                    </MarketplaceReveal>
+
+                    <MarketplaceReveal>
+                        <ShopHowItWorks />
+                    </MarketplaceReveal>
+                    <MarketplaceReveal>
+                        <ShopFaq />
+                    </MarketplaceReveal>
+                    <MarketplaceReveal>
+                        <ShopWhyUs />
+                    </MarketplaceReveal>
+
                     <StorefrontCatalogStatus
                         loading={catalog.loading}
                         error={catalog.error}
@@ -356,25 +401,39 @@ const MarketplacePage = () => {
                     />
 
                     {catalog.ready && catalog.records.length > 0 ? (
-                        <section className="flex flex-col items-center gap-4 rounded-2xl border border-shop-100 bg-gradient-to-br from-shop-50 via-white to-leaf-50/60 px-6 py-12 text-center shadow-sm">
-                            <h2 className={SECTION_TITLE}>
-                                Looking for something else?
-                            </h2>
-                            <p className={SECTION_SUBTITLE}>
-                                Browse all {catalog.records.length} products
-                                from every official store.
-                            </p>
-                            <Button
-                                className={PRIMARY_BUTTON_CLASS}
-                                customColorClass={PRIMARY_BUTTON}
-                                onClick={() => browse()}
-                            >
-                                View all products
-                            </Button>
-                        </section>
+                        <MarketplaceReveal>
+                            <section className="relative isolate overflow-hidden rounded-3xl bg-shop-950 px-6 py-14 text-center shadow-sm">
+                                <div
+                                    aria-hidden
+                                    className="pointer-events-none absolute -left-16 -top-24 h-72 w-72 rounded-full bg-shop-600/30 blur-3xl"
+                                />
+                                <div
+                                    aria-hidden
+                                    className="pointer-events-none absolute -bottom-32 -right-10 h-80 w-80 rounded-full bg-leaf-500/20 blur-3xl"
+                                />
+                                <h2 className="relative text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+                                    Looking for something else?
+                                </h2>
+                                <p className="relative mx-auto mt-3 max-w-lg text-sm leading-relaxed text-slate-300">
+                                    Browse all {catalog.records.length} products
+                                    from every official store.
+                                </p>
+                                <div className="relative mt-7 flex justify-center">
+                                    <Button
+                                        className={PRIMARY_BUTTON_CLASS}
+                                        customColorClass={PRIMARY_BUTTON}
+                                        onClick={() => browse()}
+                                    >
+                                        View all products
+                                    </Button>
+                                </div>
+                            </section>
+                        </MarketplaceReveal>
                     ) : null}
                 </div>
             </main>
+
+            <MarketplaceFooter />
         </div>
     )
 }

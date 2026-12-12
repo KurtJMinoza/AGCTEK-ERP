@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import PageContainer from '@/components/shared/PageContainer'
 import PageHeader from '@/components/shared/PageHeader'
+import CompanyLogo from '@/components/shared/CompanyLogo'
 import Breadcrumb from '@/components/shared/Breadcrumb'
 import AdaptiveCard from '@/components/shared/AdaptiveCard'
 import {
@@ -201,6 +202,7 @@ const OverviewPage = () => {
         <PageContainer>
             <Breadcrumb items={breadcrumbItems} />
             <PageHeader
+                icon={<CompanyLogo className="h-8 w-8" />}
                 title="Analytics Dashboard"
                 description="Charts and reports across Materials Management"
                 actions={

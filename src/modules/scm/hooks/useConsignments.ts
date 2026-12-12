@@ -43,5 +43,11 @@ export function useConsignments(initial?: ConsignmentListParams) {
         void reload()
     }, [reload])
 
+    useEffect(() => {
+        const refresh = () => void reload()
+        window.addEventListener('erp:fulfillment-changed', refresh)
+        return () => window.removeEventListener('erp:fulfillment-changed', refresh)
+    }, [reload])
+
     return { ...result, loading, error, params, setParams, reload }
 }

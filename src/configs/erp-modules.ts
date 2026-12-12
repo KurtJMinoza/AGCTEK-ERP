@@ -59,11 +59,11 @@ export const ERP_MODULES: ErpModule[] = [
                         icon: 'tag',
                     },
                     {
-                        code: 'pricing-conditions',
-                        title: 'Pricing Conditions',
+                        code: 'discounts',
+                        title: 'Discount Management',
                         description:
-                            'Define price lists, discounts, and condition records.',
-                        path: '/modules/sd/pricing-conditions',
+                            'Reusable discount templates, product and category assignments, and price preview.',
+                        path: '/modules/sd/discounts',
                         icon: 'receipt',
                     },
                 ],
@@ -227,6 +227,87 @@ export const ERP_MODULES: ErpModule[] = [
                             'Opening, period, and closing trial balance with reconciliation totals.',
                         path: '/modules/fico/trial-balance',
                         icon: 'lineChart',
+                    },
+                ],
+            },
+            {
+                code: 'accounts-receivable',
+                title: 'Accounts Receivable',
+                submodules: [
+                    {
+                        code: 'ar-workbench',
+                        permissionCode: 'fico.accounts-receivable',
+                        title: 'Accounts Receivable',
+                        description:
+                            'Customer invoices, collections, open items, credit exposure, and AR reconciliation.',
+                        path: '/modules/fico/accounts-receivable',
+                        icon: 'fileText',
+                    },
+                    {
+                        code: 'customer-accounts',
+                        permissionCode: 'fico.accounts-receivable',
+                        title: 'Customer Accounts',
+                        description:
+                            'Company-specific customer FI master: reconciliation account, payment terms, credit limit, blocks, and exposure.',
+                        path: '/modules/fico/accounts-receivable/customer-accounts',
+                        icon: 'users',
+                    },
+                ],
+            },
+            {
+                code: 'treasury',
+                title: 'Treasury & tax',
+                submodules: [
+                    {
+                        code: 'treasury-accounts',
+                        permissionCode: 'fico.treasury',
+                        title: 'Cash & bank',
+                        description:
+                            'Treasury master data, settlements, and payment account resolution.',
+                        path: '/modules/fico/treasury',
+                        icon: 'landmark',
+                    },
+                    {
+                        code: 'tax-reconciliation',
+                        permissionCode: 'fico.treasury',
+                        title: 'Tax reconciliation',
+                        description:
+                            'Posted tax snapshots vs tax G/L balances (management report, not statutory filing).',
+                        path: '/modules/fico/tax-reconciliation',
+                        icon: 'receipt',
+                    },
+                ],
+            },
+            {
+                code: 'accounts-payable',
+                title: 'Accounts Payable',
+                submodules: [
+                    {
+                        code: 'ap-workbench',
+                        permissionCode: 'fico.accounts-payable',
+                        title: 'Accounts Payable',
+                        description:
+                            'Supplier open items, AP documents, outgoing payments, and clearings (MM match → FICO subledger).',
+                        path: '/modules/fico/accounts-payable',
+                        icon: 'fileText',
+                    },
+                    {
+                        code: 'supplier-accounts',
+                        permissionCode: 'fico.accounts-payable',
+                        title: 'Supplier Accounts',
+                        description:
+                            'Company-specific supplier financial profile, balances, bank approvals, statements and audit history.',
+                        path: '/modules/fico/accounts-payable/supplier-accounts',
+                        icon: 'users',
+                    },
+                    {
+                        code: 'grir-clearing',
+                        permissionCode: 'fico.accounts-payable',
+                        title: 'GR/IR clearing',
+                        description:
+                            'Procurement GR/IR open items, invoice verification outcomes, blocked invoices, and G/L reconciliation.',
+                        path: '/modules/fico/grir-clearing',
+                        icon: 'fileText',
                     },
                 ],
             },

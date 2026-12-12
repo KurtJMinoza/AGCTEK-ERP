@@ -55,17 +55,31 @@ export class GoodsIssueService {
         }
 
         const resolvedLines = await this.resolveLinesFromReservationHeader(dto)
+        const isPosSale = await this.isPosSalesOrder(
+            dto.sourceDocumentType,
+            dto.sourceDocumentId,
+            dto.companyId,
+        )
 
         for (const line of resolvedLines) {
-            await this.validateLinePreconditions(dto, line)
+            await this.validateLinePreconditions(dto, line, isPosSale)
         }
 
         const docNumber = await this.generateDocNumber('GI')
 
+        const costByMaterial = await this.resolveIssueUnitCosts(
+            dto.companyId,
+            dto.warehouseId,
+            resolvedLines.map((l) => l.materialId),
+        )
+
         const lines = resolvedLines.map((l) => {
-            const unitCost = new Decimal(l.unitCost ?? 0)
+            const provided = new Decimal(l.unitCost ?? 0)
+            const unitCost = provided.gt(0)
+                ? provided
+                : new Decimal(costByMaterial.get(l.materialId) ?? 0)
             const totalCost =
-                l.totalCost !== undefined
+                l.totalCost !== undefined && new Decimal(l.totalCost).gt(0)
                     ? new Decimal(l.totalCost)
                     : unitCost.mul(l.quantity)
             return {
@@ -188,6 +202,35 @@ export class GoodsIssueService {
         })
     }
 
+    /** Attach an already posted source GI to its verified warehouse package. */
+    async linkPostedSourceToPackage(sourceDocumentType: string, sourceDocumentId: string, packageId: string) {
+        const pkg = await this.prisma.wmPackage.findUnique({
+            where: { id: packageId },
+            select: { id: true, companyId: true, warehouseId: true, status: true },
+        })
+        if (!pkg || !['VERIFIED', 'SEALED', 'READY_FOR_DISPATCH', 'DISPATCHED'].includes(pkg.status)) {
+            throw new BadRequestException('A verified MM package is required to link the Goods Issue')
+        }
+        const issues = await this.prisma.mmGoodsIssue.findMany({
+            where: { sourceDocumentType, sourceDocumentId, status: 'POSTED' },
+            select: { id: true, companyId: true, warehouseId: true, packageId: true },
+        })
+        if (!issues.length) throw new BadRequestException('No posted Goods Issue exists for this source')
+        for (const issue of issues) {
+            if (issue.companyId !== pkg.companyId || issue.warehouseId !== pkg.warehouseId) {
+                throw new BadRequestException('Goods Issue and package must belong to the same company and warehouse')
+            }
+            if (issue.packageId && issue.packageId !== packageId) {
+                throw new BadRequestException('Goods Issue is already linked to another package')
+            }
+        }
+        await this.prisma.mmGoodsIssue.updateMany({
+            where: { id: { in: issues.map((issue) => issue.id) }, packageId: null },
+            data: { packageId },
+        })
+        return issues.length
+    }
+
     async verifySupervisor(id: string, dto: VerifyGoodsIssueSupervisorDto) {
         const doc = await this.findOneOrFail(id)
         if (doc.status !== 'DRAFT') {
@@ -244,6 +287,11 @@ export class GoodsIssueService {
         await this.ensureSupervisorVerified(doc, validatedPackage)
 
         await this.periodGuard.assertCanPost(doc.companyId, doc.postingDate)
+        const isPosSale = await this.isPosSalesOrder(
+            doc.sourceDocumentType,
+            doc.sourceDocumentId,
+            doc.companyId,
+        )
 
         const lineTxnIds: string[] = []
 
@@ -258,7 +306,7 @@ export class GoodsIssueService {
                 where: { id: line.materialId },
             })
             if (!material) throw new BadRequestException('Material not found')
-            if (material.batchManaged && !line.batchId) {
+            if (material.batchManaged && !line.batchId && !isPosSale) {
                 throw new BadRequestException('Batch is required for batch-managed material')
             }
             if (material.serialManaged && !line.serialNumberId) {
@@ -310,9 +358,12 @@ export class GoodsIssueService {
                 sourceDocumentLineId: line.id,
                 createdBy: doc.createdBy ?? undefined,
                 stockCheckMode: consumeReserved ? 'ON_HAND' : 'AVAILABLE',
-                releaseReservedQuantity: consumeReserved
+                releaseReservedQuantity: consumeReserved && !isPosSale
                     ? Number(line.quantity)
                     : undefined,
+                ...(isPosSale && !line.batchId
+                    ? { allowUnbatchedBatchManaged: true }
+                    : {}),
                 idempotencyKey: postingKey('gi', doc.id, line.id),
             })
 
@@ -348,15 +399,26 @@ export class GoodsIssueService {
                     await this.reservations.fulfill(reservationId, line.quantity)
                 }
             } else if (doc.reservationHeaderId) {
-                const rLine = await this.findReservationLineForIssue(
+                const allocationLine = await this.findAllocationLineForIssue(
                     doc.reservationHeaderId,
-                    line.materialId,
+                    line,
                 )
-                if (rLine) {
-                    await this.reservationEngine.recordIssue(
-                        rLine.id,
+                if (allocationLine) {
+                    await this.allocationEngine.recordIssue(
+                        allocationLine.id,
                         new Decimal(line.quantity),
                     )
+                } else {
+                    const rLine = await this.findReservationLineForIssue(
+                        doc.reservationHeaderId,
+                        line.materialId,
+                    )
+                    if (rLine) {
+                        await this.reservationEngine.recordIssue(
+                            rLine.id,
+                            new Decimal(line.quantity),
+                        )
+                    }
                 }
             } else if (reservationId) {
                 await this.reservations.fulfill(reservationId, line.quantity)
@@ -375,7 +437,7 @@ export class GoodsIssueService {
         const integrationLines = sdLines.length
             ? sdLines
             : await this.buildProductionIssueLines(doc)
-        const enrichedLines = integrationLines.length
+        let enrichedLines = integrationLines.length
             ? integrationLines
             : doc.lines.map((l) => ({
                   materialId: l.materialId,
@@ -383,6 +445,28 @@ export class GoodsIssueService {
                   unitCost: Number(l.unitCost),
                   totalCost: Number(l.totalCost),
               }))
+
+        // Heal zero-valued lines so automatic COGS/expense posting can resolve.
+        if (enrichedLines.some((l) => !(Number(l.totalCost) > 0))) {
+            const costByMaterial = await this.resolveIssueUnitCosts(
+                doc.companyId,
+                doc.warehouseId,
+                enrichedLines.map((l) => l.materialId),
+            )
+            enrichedLines = enrichedLines.map((l) => {
+                const qty = Number(l.quantity)
+                let unitCost = Number(l.unitCost)
+                let totalCost = Number(l.totalCost)
+                if (!(totalCost > 0)) {
+                    unitCost =
+                        unitCost > 0
+                            ? unitCost
+                            : Number(costByMaterial.get(l.materialId) ?? 0)
+                    totalCost = unitCost * qty
+                }
+                return { ...l, unitCost, totalCost }
+            })
+        }
 
         // FICO: emit COGS/expense accounting event — do not hardcode GL accounts
         const payload = {
@@ -542,6 +626,142 @@ export class GoodsIssueService {
         return this.findOneOrFail(id)
     }
 
+    /**
+     * Read-only FICO journals + accounting events for this goods issue.
+     * COGS / inventory effect lives here — not on the sales order Accounting card.
+     */
+    async findAccounting(id: string) {
+        const doc = await this.findOneOrFail(id)
+
+        const [directJournals, events] = await Promise.all([
+            this.prisma.ficoJournalEntry.findMany({
+                where: {
+                    OR: [
+                        { sourceDocumentId: doc.id },
+                        {
+                            idempotencyKey: {
+                                contains: doc.id,
+                            },
+                        },
+                    ],
+                },
+                include: {
+                    lines: {
+                        orderBy: { lineNumber: 'asc' },
+                        include: {
+                            glAccount: {
+                                select: {
+                                    id: true,
+                                    accountCode: true,
+                                    accountName: true,
+                                },
+                            },
+                        },
+                    },
+                },
+                orderBy: [{ postingDate: 'asc' }, { createdAt: 'asc' }],
+            }),
+            this.prisma.mmAccountingEvent.findMany({
+                where: {
+                    OR: [
+                        { documentId: doc.id },
+                        { documentType: 'GOODS_ISSUE', documentId: doc.id },
+                    ],
+                },
+                orderBy: { createdAt: 'asc' },
+                select: {
+                    id: true,
+                    eventType: true,
+                    sourceModule: true,
+                    documentType: true,
+                    documentId: true,
+                    status: true,
+                    lastError: true,
+                    journalEntryId: true,
+                    createdAt: true,
+                    consumedAt: true,
+                },
+            }),
+        ])
+
+        const missingJournalIds = events
+            .map((event) => event.journalEntryId)
+            .filter(
+                (journalId): journalId is string =>
+                    Boolean(journalId) &&
+                    !directJournals.some((journal) => journal.id === journalId),
+            )
+
+        const eventJournals =
+            missingJournalIds.length > 0
+                ? await this.prisma.ficoJournalEntry.findMany({
+                      where: { id: { in: missingJournalIds } },
+                      include: {
+                          lines: {
+                              orderBy: { lineNumber: 'asc' },
+                              include: {
+                                  glAccount: {
+                                      select: {
+                                          id: true,
+                                          accountCode: true,
+                                          accountName: true,
+                                      },
+                                  },
+                              },
+                          },
+                      },
+                  })
+                : []
+
+        const journalsById = new Map(
+            [...directJournals, ...eventJournals].map((journal) => [
+                journal.id,
+                journal,
+            ]),
+        )
+
+        return {
+            goodsIssueId: doc.id,
+            documentNumber: doc.documentNumber,
+            journals: Array.from(journalsById.values()).map((journal) => ({
+                id: journal.id,
+                documentNumber: journal.documentNumber,
+                status: journal.status,
+                documentType: journal.documentType,
+                documentTypeCode: journal.documentType ?? null,
+                documentTypeName: null,
+                postingDate: journal.postingDate,
+                currencyCode: journal.currencyCode,
+                sourceModule: journal.sourceModule,
+                sourceDocumentType: journal.sourceDocumentType,
+                sourceDocumentId: journal.sourceDocumentId,
+                mmAccountingEventId: journal.mmAccountingEventId,
+                headerText: journal.description,
+                lines: journal.lines.map((line) => ({
+                    lineNumber: line.lineNumber,
+                    glAccountId: line.glAccountId,
+                    accountCode: line.glAccount?.accountCode ?? null,
+                    accountName: line.glAccount?.accountName ?? null,
+                    debit: Number(line.debitAmount),
+                    credit: Number(line.creditAmount),
+                    description: line.description,
+                })),
+            })),
+            events: events.map((event) => ({
+                id: event.id,
+                eventType: event.eventType,
+                sourceModule: event.sourceModule,
+                documentType: event.documentType,
+                documentId: event.documentId,
+                status: event.status,
+                lastError: event.lastError,
+                journalEntryId: event.journalEntryId,
+                createdAt: event.createdAt,
+                consumedAt: event.consumedAt,
+            })),
+        }
+    }
+
     private async validatePackageForIssue(packageId: string) {
         const pkg = await this.prisma.wmPackage.findUnique({
             where: { id: packageId },
@@ -551,9 +771,17 @@ export class GoodsIssueService {
             },
         })
         if (!pkg) throw new NotFoundException('Package not found')
-        if (pkg.status !== 'READY_FOR_DISPATCH' && pkg.status !== 'SEALED') {
+        // DISPATCHED is accepted for legacy packages released by the former
+        // External Platform flow. New third-party courier hand-offs remain
+        // READY_FOR_DISPATCH until SCM pickup, but this compatibility path lets
+        // an already-dispatched package finish its single pending Goods Issue.
+        if (
+            pkg.status !== 'READY_FOR_DISPATCH' &&
+            pkg.status !== 'SEALED' &&
+            pkg.status !== 'DISPATCHED'
+        ) {
             throw new BadRequestException(
-                `Package must be READY_FOR_DISPATCH (or SEALED). Current: ${pkg.status}`,
+                `Package must be READY_FOR_DISPATCH (or SEALED/DISPATCHED). Current: ${pkg.status}`,
             )
         }
         if (!pkg.packingListNumber?.trim()) {
@@ -671,6 +899,19 @@ export class GoodsIssueService {
         }
     }
 
+    private async isPosSalesOrder(
+        sourceDocumentType: string | null | undefined,
+        sourceDocumentId: string | null | undefined,
+        companyId: string,
+    ) {
+        if (sourceDocumentType !== 'SALES_ORDER' || !sourceDocumentId) return false
+        const order = await this.prisma.sdSalesOrder.findUnique({
+            where: { id: sourceDocumentId },
+            select: { channel: true, companyId: true },
+        })
+        return order?.channel === 'POS' && order.companyId === companyId
+    }
+
     private assertProductionIssueContract(dto: CreateGoodsIssueDto) {
         const productionPath =
             dto.issuePurpose === 'PRODUCTION' ||
@@ -768,6 +1009,84 @@ export class GoodsIssueService {
         })
     }
 
+    private async findAllocationLineForIssue(
+        reservationHeaderId: string,
+        line: {
+            materialId: string
+            storageBinId: string | null
+            batchId: string | null
+            serialNumberId: string | null
+            quantity: Prisma.Decimal
+        },
+    ) {
+        const candidates = await this.prisma.mmInventoryAllocationLine.findMany({
+            where: {
+                reservationLine: {
+                    is: {
+                        headerId: reservationHeaderId,
+                        materialId: line.materialId,
+                    },
+                },
+                storageBinId: line.storageBinId ?? undefined,
+                batchId: line.batchId,
+                serialNumberId: line.serialNumberId,
+                allocation: { is: { status: { not: 'RELEASED' } } },
+            },
+            orderBy: { createdAt: 'asc' },
+        })
+        return candidates.find((candidate) =>
+            new Decimal(candidate.quantity)
+                .minus(candidate.issuedQuantity)
+                .gte(line.quantity),
+        )
+    }
+
+    /**
+     * Resolve inventory issue unit cost from valuation (MAP → standard) then
+     * material master standard cost. Used when callers omit unitCost.
+     */
+    private async resolveIssueUnitCosts(
+        companyId: string,
+        warehouseId: string,
+        materialIds: string[],
+    ): Promise<Map<string, number>> {
+        const unique = [...new Set(materialIds.filter(Boolean))]
+        const costs = new Map<string, number>()
+        if (!unique.length) return costs
+
+        const [valuations, materials] = await Promise.all([
+            this.prisma.mmMaterialValuation.findMany({
+                where: {
+                    companyId,
+                    warehouseId,
+                    materialId: { in: unique },
+                    isActive: true,
+                },
+                select: {
+                    materialId: true,
+                    movingAverageCost: true,
+                    standardCost: true,
+                },
+            }),
+            this.prisma.mmMaterial.findMany({
+                where: { id: { in: unique } },
+                select: { id: true, standardCost: true },
+            }),
+        ])
+        const valuationByMaterial = new Map(
+            valuations.map((row) => [row.materialId, row]),
+        )
+        for (const material of materials) {
+            const valuation = valuationByMaterial.get(material.id)
+            const map = Number(valuation?.movingAverageCost ?? 0)
+            const std = Number(
+                valuation?.standardCost ?? material.standardCost ?? 0,
+            )
+            costs.set(material.id, map > 0 ? map : std > 0 ? std : 0)
+        }
+        return costs
+    }
+
     private async buildSdIssueLines(
         doc: Awaited<ReturnType<typeof this.findOneOrFail>>,
     ) {
@@ -825,6 +1144,7 @@ export class GoodsIssueService {
     private async validateLinePreconditions(
         dto: CreateGoodsIssueDto,
         line: CreateGoodsIssueDto['lines'][number],
+        isPosSale = false,
     ) {
         if (!line.storageBinId) {
             throw new BadRequestException('Each GI line requires storageBinId (source bin)')
@@ -833,7 +1153,7 @@ export class GoodsIssueService {
             where: { id: line.materialId },
         })
         if (!material) throw new BadRequestException(`Material ${line.materialId} not found`)
-        if (material.batchManaged && !line.batchId) {
+        if (material.batchManaged && !line.batchId && !isPosSale) {
             throw new BadRequestException('Batch required for batch-managed material')
         }
         if (material.serialManaged && !line.serialNumberId) {
@@ -962,19 +1282,17 @@ export class GoodsIssueService {
     private async retryGoodsIssueAccountingIfPending(
         doc: Awaited<ReturnType<typeof this.findOneOrFail>>,
     ): Promise<void> {
-        const idempotencyKey = this.accountingEvents.buildIdempotencyKey(
-            'GoodsIssuePosted',
-            'GOODS_ISSUE',
-            doc.id,
-        )
-        const event = await this.prisma.mmAccountingEvent.findUnique({
-            where: { idempotencyKey },
+        const event = await this.prisma.mmAccountingEvent.findFirst({
+            where: {
+                eventType: 'GoodsIssuePosted',
+                documentType: 'GOODS_ISSUE',
+                documentId: doc.id,
+            },
+            orderBy: { createdAt: 'desc' },
         })
-        if (
-            !event ||
-            event.status === 'CONSUMED' ||
-            event.status === 'SKIPPED'
-        ) {
+        const idempotencyKey = event?.idempotencyKey ?? null
+        if (!event || !idempotencyKey) return
+        if (event.status === 'CONSUMED' || event.status === 'SKIPPED') {
             return
         }
         const enrichedLines = doc.lines.map((l) => ({

@@ -1,16 +1,21 @@
-import {
+﻿import {
     BadRequestException,
     ConflictException,
     Injectable,
     Logger,
     NotFoundException,
+    Optional,
 } from '@nestjs/common'
+import { FicoArCreditCheckService } from '../../fico/fico-ar-credit-check.service'
+import { FicoAccountsReceivableService } from '../../fico/fico-accounts-receivable.service'
 import { Prisma } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import { PrismaService } from '../../prisma/prisma.service'
 import { GoodsIssueService } from '../../mm/stock-ops/goods-issue.service'
+import { AllocationEngineService } from '../../mm/inventory/reservation-allocation/allocation-engine.service'
 import { buildMaterialTaxProjection } from '../../mm/materials/material-tax'
 import { SalesOrderService } from '../sales-order.service'
+import { DiscountResolutionService } from '../discount/discount-resolution.service'
 import { MaterialResolutionService } from '../material-resolution.service'
 import { SdEventEmitterService } from '../sd-event-emitter.service'
 import { SD_EVENTS } from '../sd-event.types'
@@ -22,7 +27,7 @@ import {
     assertChargeAllowed,
     resolveChargeDueDate,
 } from './pos-charge'
-import { setDynamicMethodCodes } from './pos-tender'
+import { isValidCapturedTender, setDynamicMethodCodes } from './pos-tender'
 import {
     allocateTenders,
     allocatePartialTenders,
@@ -32,6 +37,15 @@ import {
 } from './pos-tender'
 import { POS_TENDER_SETTLEMENT_STATUS } from './pos.constants'
 import type { PosCheckoutDto, PosQuoteDto } from './dto/pos.dto'
+import {
+    SdSaleTaxResolutionService,
+    applyNonVatOutputToPosLine,
+} from '../sd-sale-tax-resolution.service'
+import {
+    assertPosBusinessDateNotFuture,
+    parsePosBusinessDate,
+    resolvePosTransactionDate,
+} from './pos-business-date'
 
 const round2 = (value: number) =>
     Math.round((value + Number.EPSILON) * 100) / 100
@@ -54,6 +68,10 @@ type ResolvedLine = {
     quantity: number
     unitPrice: number
     lineTotal: number
+    listUnitPrice: number
+    discountAmount: number
+    discountCode: string | null
+    discountName: string | null
     materialId: string | null
     taxClassification: string | null
     taxCode: string | null
@@ -70,11 +88,14 @@ export type PosReceipt = {
     orderNumber: string
     status: string
     completedAt: string
+    /** Commercial / business date of the sale (may differ from completedAt when backdated). */
+    transactionDate?: string | null
     branchId: string
     posSessionId: string | null
     cashierUserId: string | null
     /** Full name of the cashier (receipt "Prepared By"); null when unknown. */
     cashierName?: string | null
+    customerId: string
     customerName: string | null
     /** Set when the sale was voided. */
     voidedAt?: string | null
@@ -103,6 +124,12 @@ export type PosReceipt = {
         lineTotal: number
         /** MM material standard cost (display / margin); 0 when unmapped. */
         unitCost: number
+        /** Catalog unit price before the automatic template discount. */
+        listUnitPrice: number
+        /** Absolute discount per unit at sale time. */
+        discountAmount: number
+        discountCode: string | null
+        discountName: string | null
         /** VATABLE | VAT_EXEMPT | ZERO_RATED; null when the material has no tax setup. */
         taxClassification: string | null
         taxCode: string | null
@@ -111,6 +138,9 @@ export type PosReceipt = {
         taxAdded: number
     }>
     subtotal: number
+    /** Total product/category template reduction across all receipt lines. */
+    lineDiscountAmount: number
+    /** Cashier-entered transaction-level reduction. */
     discountAmount: number
     /** VAT added on top of VAT-exclusive prices (part of the total). */
     taxAmount: number
@@ -209,10 +239,15 @@ export class PosCheckoutService {
         private readonly salesOrders: SalesOrderService,
         private readonly sessions: PosSessionService,
         private readonly materials: MaterialResolutionService,
+        private readonly discounts: DiscountResolutionService,
         private readonly goodsIssue: GoodsIssueService,
         private readonly sdEvents: SdEventEmitterService,
         private readonly customers: PosCustomerService,
         private readonly paymentMethods: PosPaymentMethodService,
+        @Optional() private readonly arCreditCheck?: FicoArCreditCheckService,
+        @Optional() private readonly saleTax?: SdSaleTaxResolutionService,
+        @Optional() private readonly accountsReceivable?: FicoAccountsReceivableService,
+        @Optional() private readonly allocations?: AllocationEngineService,
     ) {}
 
     /** Ensure allocateTenders knows about admin-added payment methods. */
@@ -232,9 +267,16 @@ export class PosCheckoutService {
             dto.divisionId,
             dto.lines,
             dto.companyId,
+            dto.branchId,
         )
         const subtotal = round2(
             lines.reduce((sum, line) => sum + line.lineTotal, 0),
+        )
+        const lineDiscountAmount = round2(
+            lines.reduce(
+                (sum, line) => sum + line.discountAmount * line.quantity,
+                0,
+            ),
         )
         const discountAmount = round2(dto.discountAmount ?? 0)
         if (discountAmount > subtotal) {
@@ -252,17 +294,23 @@ export class PosCheckoutService {
 
         return {
             subtotal,
+            lineDiscountAmount,
             discountAmount,
             taxAmount,
             taxIncludedAmount,
             total,
             lines: lines.map((line) => ({
                 sku: line.sku,
+                variantId: line.variantId ?? null,
                 description: line.description ?? line.sku,
                 variantName: line.variantName ?? null,
                 quantity: line.quantity,
                 unitPrice: line.unitPrice,
                 lineTotal: line.lineTotal,
+                listUnitPrice: line.listUnitPrice,
+                discountAmount: line.discountAmount,
+                discountCode: line.discountCode,
+                discountName: line.discountName,
                 taxRate: line.taxRate,
                 taxTreatment: line.taxTreatment,
                 taxIncluded: line.taxIncluded,
@@ -285,7 +333,9 @@ export class PosCheckoutService {
             },
         })
         if (!order) throw new NotFoundException('Sale not found')
-        return this.withCashierName(this.receipt(order as never, order.payments))
+        return this.withCashierName(
+            this.receipt(order as never, order.payments),
+        )
     }
 
     /**
@@ -399,19 +449,16 @@ export class PosCheckoutService {
                 {
                     ...sale,
                     transactionType: 'SALE' as const,
-                    voidTransactionNumber:
-                        order.voidTransaction.voidNumber,
+                    voidTransactionNumber: order.voidTransaction.voidNumber,
                 },
                 {
                     ...sale,
                     receiptNumber: order.voidTransaction.voidNumber,
                     originalReceiptNumber: sale.receiptNumber,
                     transactionType: 'VOID' as const,
-                    voidTransactionNumber:
-                        order.voidTransaction.voidNumber,
+                    voidTransactionNumber: order.voidTransaction.voidNumber,
                     status: 'VOID',
-                    completedAt:
-                        order.voidTransaction.createdAt.toISOString(),
+                    completedAt: order.voidTransaction.createdAt.toISOString(),
                     total: Number(order.voidTransaction.amount),
                     tendered: 0,
                     change: 0,
@@ -439,7 +486,9 @@ export class PosCheckoutService {
                   branchId: dto.branchId,
                   terminalCode: dto.terminalCode?.trim() || 'POS-01',
                   cashierUserId:
-                      dto.cashierUserId?.trim() || dto.createdBy?.trim() || 'POS',
+                      dto.cashierUserId?.trim() ||
+                      dto.createdBy?.trim() ||
+                      'POS',
               })
 
         // A repeated checkout of the same cart returns the sale that exists.
@@ -473,6 +522,7 @@ export class PosCheckoutService {
             dto.divisionId,
             dto.lines,
             session.companyId,
+            dto.branchId,
         )
         const subtotal = round2(
             lines.reduce((sum, line) => sum + line.lineTotal, 0),
@@ -494,6 +544,11 @@ export class PosCheckoutService {
         )
 
         // Determine payment mode
+        if (dto.paymentMode === 'DEPOSIT') {
+            throw new BadRequestException(
+                'Use POST /sd/pos/deposits for customer deposits — no sale revenue is posted.',
+            )
+        }
         const isCharge = dto.paymentMode === 'CHARGE'
         const isDownPayment = dto.paymentMode === 'DOWN_PAYMENT'
         const wantsSplit =
@@ -559,6 +614,23 @@ export class PosCheckoutService {
             change = result.change
         }
 
+        // Only verified paid tenders are received for accounting. Pending
+        // e-wallet/bank/cheque evidence and salary deductions remain an
+        // outstanding customer balance until an authorized collection event.
+        const capturedInitialPayment = round2(
+            tenders
+                .filter((tender) => isValidCapturedTender(tender))
+                .reduce((sum, tender) => sum + tender.amount, 0),
+        )
+        const pendingTenderAmount = round2(
+            tenders
+                .filter((tender) => !isValidCapturedTender(tender))
+                .reduce((sum, tender) => sum + tender.amount, 0),
+        )
+        if (!isCharge) {
+            outstandingBalance = round2(total - capturedInitialPayment)
+        }
+
         const warnings = lines
             .map((line) => line.taxWarning)
             .filter((warning): warning is string => Boolean(warning))
@@ -575,6 +647,31 @@ export class PosCheckoutService {
                 : null
         const customerId = customer?.id ?? dto.customerId
         const customerName = customer?.companyName ?? dto.customerName
+
+        // Existing customer advances are liabilities until this sale is
+        // recognized. Apply them automatically only when there is no pending
+        // tender competing for the same amount; FICO validates and clears the
+        // exact advance open item when the sale journal is posted.
+        let advanceAppliedAmount = 0
+        if (
+            customerId &&
+            customerId !== 'WALK-IN' &&
+            pendingTenderAmount <= 0.005 &&
+            outstandingBalance > 0.005 &&
+            this.accountsReceivable
+        ) {
+            const availableAdvance =
+                await this.accountsReceivable.getAvailableCustomerAdvance(
+                    companyId,
+                    customerId,
+                )
+            advanceAppliedAmount = round2(
+                Math.min(outstandingBalance, availableAdvance),
+            )
+            outstandingBalance = round2(
+                outstandingBalance - advanceAppliedAmount,
+            )
+        }
 
         // A charge sale needs a Customer Master customer; a CREDIT account is
         // held to its limit (open POS receivables + this sale).
@@ -601,14 +698,47 @@ export class PosCheckoutService {
                 total,
                 openExposure: Number(exposure?._sum.balance ?? 0),
             })
+            if (
+                chargeCustomer?.customerAccountType === 'CREDIT' &&
+                chargeCustomer.id &&
+                companyId &&
+                this.arCreditCheck
+            ) {
+                await this.arCreditCheck.assertWithinCreditLimit({
+                    companyId,
+                    customerId: chargeCustomer.id,
+                    additionalExposure: total,
+                    context: `POS charge sale`,
+                })
+            }
         }
 
-        // A partial payment must have an identifiable customer
-        if (isDownPayment && outstandingBalance > 0) {
+        // Any amount not backed by a verified paid tender is a receivable. It
+        // therefore needs an identifiable customer regardless of the selected
+        // checkout mode.
+        if (outstandingBalance > 0.005) {
             if (!customerId || customerId === 'WALK-IN') {
                 throw new BadRequestException(
-                    'A partial payment requires an identified customer. Select or create a customer before completing the sale.',
+                    'An outstanding POS balance requires an identified customer. Select or create a customer before completing the sale.',
                 )
+            }
+            const balanceCustomer = await this.prisma.sdCustomer.findUnique(
+                {
+                    where: { id: customerId },
+                    select: { customerAccountType: true },
+                },
+            )
+            if (
+                companyId &&
+                this.arCreditCheck &&
+                balanceCustomer?.customerAccountType === 'CREDIT'
+            ) {
+                await this.arCreditCheck.assertWithinCreditLimit({
+                    companyId,
+                    customerId,
+                    additionalExposure: outstandingBalance,
+                    context: 'POS outstanding balance',
+                })
             }
         }
 
@@ -624,9 +754,7 @@ export class PosCheckoutService {
             await this.assertEmployeeCredit(customerId, salaryLoanAmount)
         }
 
-        const initialPayment = round2(
-            tenders.reduce((sum, t) => sum + t.amount, 0),
-        )
+        const initialPayment = capturedInitialPayment
 
         const order = await this.salesOrders.createRetail({
             channel: 'POS',
@@ -653,7 +781,7 @@ export class PosCheckoutService {
             deferCompletion: true,
             // Let createRetail accept paymentReceived < totalAmount when this
             // checkout is a down payment with an outstanding balance.
-            allowPartialPayment: isDownPayment && outstandingBalance > 0.005,
+            allowPartialPayment: outstandingBalance > 0.005,
             // Charge sale: nothing is collected now; the total is the receivable.
             chargeSale: isCharge,
             createdBy: dto.createdBy,
@@ -687,17 +815,26 @@ export class PosCheckoutService {
             idempotencyKey: dto.idempotencyKey,
         })
 
+        const transactionDate = resolvePosTransactionDate(session.businessDate)
+
         // The money is captured; now deduct the stock through the MM engine.
         // Products are released immediately, even on partial payment.
-        await this.postGoodsIssue(order, session)
+        await this.postGoodsIssue(order, session, transactionDate)
 
         // Paid only when the sale is fully covered and every tender has settled.
         // Partially Paid = balance still due; Unpaid / Pending Verification otherwise.
         // A charge sale has collected nothing yet: Unpaid, not Partially Paid.
-        const paymentStatus = isCharge
-            ? 'Unpaid'
-            : outstandingBalance > 0.005
-              ? 'Partially Paid'
+        const paymentStatus =
+            advanceAppliedAmount > 0.005 && outstandingBalance <= 0.005
+            ? 'Paid'
+            : isCharge
+              ? 'Unpaid'
+              : outstandingBalance > 0.005
+              ? pendingTenderAmount > 0.005
+                  ? POS_TENDER_SETTLEMENT_STATUS.PENDING_VERIFICATION
+                  : initialPayment > 0.005
+                    ? 'Partially Paid'
+                    : 'Unpaid'
               : resolvePosOrderPaymentStatus(tenders)
 
         const receiptNumber = await this.nextReceiptNumber(orderCompanyId)
@@ -725,10 +862,13 @@ export class PosCheckoutService {
                 receiptNumber,
                 outstandingBalance,
                 dueDate,
+                transactionDate,
                 downPaymentType: isDownPayment
                     ? (dto.downPaymentType ?? null)
                     : null,
-                downPaymentPct: isDownPayment ? (dto.downPaymentPct ?? null) : null,
+                downPaymentPct: isDownPayment
+                    ? (dto.downPaymentPct ?? null)
+                    : null,
                 downPaymentAmount: isDownPayment
                     ? round2(initialPayment)
                     : null,
@@ -750,6 +890,7 @@ export class PosCheckoutService {
                     customerId,
                     employeeId: salaryLoan?.employeeNumber ?? null,
                     originalAmount: outstandingBalance,
+                    pendingAmount: pendingTenderAmount,
                     balance: outstandingBalance,
                     dueDate,
                 },
@@ -781,12 +922,15 @@ export class PosCheckoutService {
             cashierUserId: dto.cashierUserId ?? null,
             customerId,
             currency: 'PHP',
+            postingDate: transactionDate.toISOString(),
+            transactionDate: transactionDate.toISOString(),
             subtotal: subtotal.toFixed(2),
             discountAmount: discountAmount.toFixed(2),
             taxAmount: taxAmount.toFixed(2),
             totalAmount: total.toFixed(2),
             outstandingBalance: outstandingBalance.toFixed(2),
             paymentStatus,
+            advanceAppliedAmount: advanceAppliedAmount.toFixed(2),
             tenders: tenders.map((tender) => ({
                 method: tender.method,
                 amount: tender.amount.toFixed(2),
@@ -802,6 +946,225 @@ export class PosCheckoutService {
         return this.withBusiness(
             this.receipt(completed, completed.payments ?? [], warnings),
         )
+    }
+
+    /**
+     * Supervisor-only correction of a completed POS sale's commercial date.
+     * Cascades documentDate (and draft GI postingDate) to linked MM/FICO docs.
+     * Posted journal postingDate stays immutable — returned in linkedUpdates.
+     */
+    async correctTransactionDate(
+        salesOrderId: string,
+        dto: {
+            transactionDate: string
+            reason: string
+            supervisorUserId: string
+        },
+    ) {
+        const order = await this.prisma.sdSalesOrder.findUnique({
+            where: { id: salesOrderId },
+            select: {
+                id: true,
+                channel: true,
+                status: true,
+                voidedAt: true,
+                transactionDate: true,
+                originalTransactionDate: true,
+                createdAt: true,
+                orderNumber: true,
+                receiptNumber: true,
+                companyId: true,
+            },
+        })
+        if (!order || order.channel !== 'POS') {
+            throw new NotFoundException('POS sale not found.')
+        }
+        if (order.status !== 'COMPLETED' || order.voidedAt) {
+            throw new BadRequestException(
+                'Only completed, non-voided POS sales can have their transaction date corrected.',
+            )
+        }
+        const reason = dto.reason?.trim()
+        if (!reason) {
+            throw new BadRequestException(
+                'A supervisor reason is required to correct the transaction date.',
+            )
+        }
+        if (!dto.supervisorUserId?.trim()) {
+            throw new BadRequestException('Supervisor user id is required.')
+        }
+        const nextDate = parsePosBusinessDate(dto.transactionDate)
+        if (!nextDate)
+            throw new BadRequestException('Invalid transaction date.')
+        assertPosBusinessDateNotFuture(nextDate)
+
+        const previous =
+            order.transactionDate ?? resolvePosTransactionDate(order.createdAt)
+
+        const linkedUpdates: Array<{
+            documentType: string
+            documentId: string
+            field: string
+            status: 'UPDATED' | 'SKIPPED'
+            detail: string
+        }> = []
+
+        await this.prisma.$transaction(async (tx) => {
+            await tx.sdSalesOrder.update({
+                where: { id: order.id },
+                data: {
+                    originalTransactionDate:
+                        order.originalTransactionDate ?? previous,
+                    transactionDate: nextDate,
+                    transactionDateCorrectedAt: new Date(),
+                    transactionDateCorrectedBy: dto.supervisorUserId.trim(),
+                    transactionDateCorrectionReason: reason,
+                },
+            })
+            linkedUpdates.push({
+                documentType: 'SALES_ORDER',
+                documentId: order.id,
+                field: 'transactionDate',
+                status: 'UPDATED',
+                detail: `POS sale ${order.receiptNumber ?? order.orderNumber}`,
+            })
+
+            await tx.sdSalesOrderPayment.updateMany({
+                where: {
+                    salesOrderId: order.id,
+                    transactionDate: { not: null },
+                },
+                data: { transactionDate: nextDate },
+            })
+
+            const issues = await tx.mmGoodsIssue.findMany({
+                where: {
+                    sourceDocumentType: 'SALES_ORDER',
+                    sourceDocumentId: order.id,
+                },
+                select: { id: true, status: true, documentNumber: true },
+            })
+            for (const issue of issues) {
+                if (issue.status === 'DRAFT') {
+                    await tx.mmGoodsIssue.update({
+                        where: { id: issue.id },
+                        data: {
+                            documentDate: nextDate,
+                            postingDate: nextDate,
+                        },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'GOODS_ISSUE',
+                        documentId: issue.id,
+                        field: 'postingDate+documentDate',
+                        status: 'UPDATED',
+                        detail: issue.documentNumber ?? issue.id,
+                    })
+                } else if (issue.status === 'POSTED') {
+                    await tx.mmGoodsIssue.update({
+                        where: { id: issue.id },
+                        data: { documentDate: nextDate },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'GOODS_ISSUE',
+                        documentId: issue.id,
+                        field: 'documentDate',
+                        status: 'UPDATED',
+                        detail: `${issue.documentNumber ?? issue.id} (postingDate kept; already posted)`,
+                    })
+                } else {
+                    linkedUpdates.push({
+                        documentType: 'GOODS_ISSUE',
+                        documentId: issue.id,
+                        field: 'postingDate',
+                        status: 'SKIPPED',
+                        detail: `Status ${issue.status}`,
+                    })
+                }
+            }
+
+            const journals = await tx.ficoJournalEntry.findMany({
+                where: {
+                    sourceDocumentId: order.id,
+                    OR: [
+                        { sourceDocumentType: 'SALES_ORDER' },
+                        { sourceModule: { in: ['SD', 'POS'] } },
+                    ],
+                },
+                select: {
+                    id: true,
+                    status: true,
+                    documentNumber: true,
+                    postingDate: true,
+                },
+            })
+            for (const journal of journals) {
+                if (journal.status === 'DRAFT') {
+                    await tx.ficoJournalEntry.update({
+                        where: { id: journal.id },
+                        data: {
+                            documentDate: nextDate,
+                            postingDate: nextDate,
+                        },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'JOURNAL',
+                        documentId: journal.id,
+                        field: 'postingDate+documentDate',
+                        status: 'UPDATED',
+                        detail: journal.documentNumber ?? journal.id,
+                    })
+                } else if (journal.status === 'POSTED') {
+                    // Posted GL postingDate is immutable for fiscal integrity.
+                    await tx.ficoJournalEntry.update({
+                        where: { id: journal.id },
+                        data: { documentDate: nextDate },
+                    })
+                    linkedUpdates.push({
+                        documentType: 'JOURNAL',
+                        documentId: journal.id,
+                        field: 'documentDate',
+                        status: 'UPDATED',
+                        detail: `${journal.documentNumber ?? journal.id} (postingDate ${journal.postingDate.toISOString().slice(0, 10)} kept)`,
+                    })
+                    linkedUpdates.push({
+                        documentType: 'JOURNAL',
+                        documentId: journal.id,
+                        field: 'postingDate',
+                        status: 'SKIPPED',
+                        detail: 'Posted journal postingDate is immutable; reverse/repost if fiscal date must move.',
+                    })
+                }
+            }
+
+            if (order.companyId) {
+                await tx.ficoAccountingAuditLog.create({
+                    data: {
+                        companyId: order.companyId,
+                        actorId: dto.supervisorUserId.trim(),
+                        action: 'POS_TRANSACTION_DATE_CORRECT',
+                        entityType: 'SdSalesOrder',
+                        entityId: order.id,
+                        reason,
+                        previousValues: {
+                            transactionDate: previous.toISOString(),
+                        },
+                        newValues: {
+                            transactionDate: nextDate.toISOString(),
+                            linkedUpdates,
+                        },
+                    },
+                })
+            }
+        })
+
+        return {
+            salesOrderId: order.id,
+            receiptNumber: order.receiptNumber,
+            previousTransactionDate: previous.toISOString(),
+            transactionDate: nextDate.toISOString(),
+            linkedUpdates,
+        }
     }
 
     /**
@@ -854,19 +1217,42 @@ export class PosCheckoutService {
                   companyId: order.companyId ?? '',
                   branchId: order.branchId as string,
                   terminalCode: 'POS-01',
-                  cashierUserId:
-                      actor ?? order.cashierUserId ?? 'POS',
+                  cashierUserId: actor ?? order.cashierUserId ?? 'POS',
               })
 
+        const transactionDate =
+            order.transactionDate ??
+            resolvePosTransactionDate(session.businessDate)
+
         // The stock still has to leave the shelf: reuse the draft goods issue.
-        await this.postGoodsIssue(order, session)
+        await this.postGoodsIssue(order, session, transactionDate)
 
         const payments = order.payments
+        const capturedPayment = round2(
+            payments
+                .filter((payment) => isValidCapturedTender(payment))
+                .reduce((sum, payment) => sum + Number(payment.amount), 0),
+        )
+        const pendingPayment = round2(
+            payments
+                .filter((payment) => !isValidCapturedTender(payment))
+                .reduce((sum, payment) => sum + Number(payment.amount), 0),
+        )
+        const stagedOutstanding = isCharge
+            ? Number(order.outstandingBalance ?? order.totalAmount ?? 0)
+            : round2(Math.max(0, Number(order.totalAmount ?? 0) - capturedPayment))
+        const stagedPaymentStatus = isCharge
+            ? 'Unpaid'
+            : stagedOutstanding > 0.005
+              ? pendingPayment > 0.005
+                  ? POS_TENDER_SETTLEMENT_STATUS.PENDING_VERIFICATION
+                  : capturedPayment > 0.005
+                    ? 'Partially Paid'
+                    : 'Unpaid'
+              : resolvePosOrderPaymentStatus(payments)
         const receiptNumber =
             order.receiptNumber ??
-            (await this.nextReceiptNumber(
-                order.companyId ?? session.companyId,
-            ))
+            (await this.nextReceiptNumber(order.companyId ?? session.companyId))
         const changeAmount = round2(
             Math.max(
                 0,
@@ -884,15 +1270,15 @@ export class PosCheckoutService {
                     : payments.length > 1
                       ? 'SPLIT'
                       : payments[0].paymentMethod,
-                paymentStatus: isCharge
-                    ? 'Unpaid'
-                    : resolvePosOrderPaymentStatus(payments),
+                paymentStatus: stagedPaymentStatus,
                 paymentReference: payments[0]?.referenceNumber ?? null,
                 paymentProvider: payments[0]?.paymentProvider ?? null,
                 changeAmount: order.changeAmount ?? changeAmount,
                 posSessionId: session.id,
                 cashierUserId: actor ?? order.cashierUserId,
                 receiptNumber,
+                outstandingBalance: stagedOutstanding,
+                transactionDate,
             },
             include: {
                 lines: { include: { material: MATERIAL_BARCODE_INCLUDE } },
@@ -902,15 +1288,16 @@ export class PosCheckoutService {
 
         // A charge sale owes its whole total: book the receivable (the same
         // one a completed checkout creates; safe to repeat).
-        if (isCharge) {
+        if (stagedOutstanding > 0.005) {
             await this.prisma.sdPosReceivable.upsert({
                 where: { salesOrderId: order.id },
                 create: {
                     companyId: order.companyId ?? session.companyId,
                     salesOrderId: order.id,
                     customerId: order.customerId,
-                    originalAmount: order.outstandingBalance as Prisma.Decimal,
-                    balance: order.outstandingBalance as Prisma.Decimal,
+                    originalAmount: stagedOutstanding,
+                    pendingAmount: pendingPayment,
+                    balance: stagedOutstanding,
                     dueDate: order.dueDate ?? null,
                 },
                 update: {},
@@ -927,16 +1314,18 @@ export class PosCheckoutService {
             cashierUserId: actor ?? order.cashierUserId,
             customerId: order.customerId,
             currency: order.currency ?? 'PHP',
+            postingDate: transactionDate.toISOString(),
+            transactionDate: transactionDate.toISOString(),
             totalAmount: (order.totalAmount ?? 0).toString(),
-            ...(isCharge
-                ? {
-                      outstandingBalance: (
-                          order.outstandingBalance ?? 0
-                      ).toString(),
-                      paymentStatus: 'Unpaid',
-                      tenders: [],
-                  }
-                : {}),
+            outstandingBalance: stagedOutstanding.toString(),
+            paymentStatus: stagedPaymentStatus,
+            tenders: payments.map((payment) => ({
+                method: payment.paymentMethod,
+                amount: payment.amount.toString(),
+                status: payment.status,
+                verificationStatus: payment.verificationStatus,
+                referenceNumber: payment.referenceNumber,
+            })),
             resumed: true,
             idempotencyKey: order.idempotencyKey ?? `pos:${order.id}`,
         })
@@ -946,7 +1335,7 @@ export class PosCheckoutService {
         )
     }
 
-    /** Cart lines → material, MM tax classification and the line tax split. */
+    /** Cart lines → discount, material, MM tax classification and the line tax split. */
     private async resolveLines(
         divisionId: string,
         lines: ReadonlyArray<{
@@ -958,6 +1347,7 @@ export class PosCheckoutService {
             unitPrice: number
         }>,
         companyId: string,
+        branchId?: string | null,
     ): Promise<ResolvedLine[]> {
         const resolved: ResolvedLine[] = []
 
@@ -991,15 +1381,26 @@ export class PosCheckoutService {
                 materialId = assignment.materialId
             }
 
-            const lineTotal = round2(line.unitPrice * line.quantity)
+            const discount = await this.discounts.resolveForProduct({
+                companyId,
+                branchId,
+                productId: product.id,
+                listUnitPrice: product.price,
+            })
+            const unitPrice = round2(Number(discount.unitPrice))
+            const lineTotal = round2(unitPrice * line.quantity)
             resolved.push({
                 sku: line.sku,
                 variantId: line.variantId,
                 variantName: line.variantName,
                 description: line.description,
                 quantity: line.quantity,
-                unitPrice: round2(line.unitPrice),
+                unitPrice,
                 lineTotal,
+                listUnitPrice: round2(Number(discount.listUnitPrice)),
+                discountAmount: round2(Number(discount.discountPerUnit)),
+                discountCode: discount.discountCode,
+                discountName: discount.discountName,
                 materialId,
                 taxClassification: null,
                 taxCode: null,
@@ -1060,6 +1461,16 @@ export class PosCheckoutService {
                 line.taxIncluded = round2(
                     line.lineTotal - line.lineTotal / (1 + rate / 100),
                 )
+            }
+        }
+
+        const posTax = (await this.saleTax?.resolvePosPolicy(companyId)) ?? {
+            policy: 'FOLLOW_MATERIAL' as const,
+            requireMaterialTax: true,
+        }
+        if (posTax.policy === 'NON_VAT_OUTPUT') {
+            for (let i = 0; i < resolved.length; i += 1) {
+                resolved[i] = applyNonVatOutputToPosLine(resolved[i])
             }
         }
 
@@ -1148,6 +1559,7 @@ export class PosCheckoutService {
             createdBy?: string | null
         },
         session: { companyId: string },
+        transactionDate?: Date,
     ) {
         const existingIssue = await this.prisma.mmGoodsIssue.findFirst({
             where: {
@@ -1176,20 +1588,23 @@ export class PosCheckoutService {
             where: { salesOrderId: order.id },
             orderBy: { lineNumber: 'asc' },
         })
-        const header = await this.prisma.mmInventoryReservationHeader.findFirst({
-            where: {
-                demandReferenceType: 'SALES_ORDER',
-                demandReferenceId: order.id,
-                status: { not: 'CANCELLED' },
+        const header = await this.prisma.mmInventoryReservationHeader.findFirst(
+            {
+                where: {
+                    demandReferenceType: 'SALES_ORDER',
+                    demandReferenceId: order.id,
+                    status: { not: 'CANCELLED' },
+                },
+                orderBy: { createdAt: 'desc' },
+                select: {
+                    id: true,
+                    companyId: true,
+                    warehouseId: true,
+                    createdBy: true,
+                    lines: true,
+                },
             },
-            orderBy: { createdAt: 'desc' },
-            select: {
-                id: true,
-                companyId: true,
-                warehouseId: true,
-                createdBy: true,
-            },
-        })
+        )
         if (!header) {
             throw new BadRequestException(
                 'No stock reservation was found for this sale; the stock was not deducted.',
@@ -1201,11 +1616,40 @@ export class PosCheckoutService {
         // carried the AGCTEK checkout default.
         const companyId =
             header.companyId || order.companyId || session.companyId
+        if (!this.allocations) {
+            throw new BadRequestException(
+                'POS inventory allocation is unavailable; stock was not deducted.',
+            )
+        }
+
+        const openReservation = header.lines.some((line) =>
+            new Decimal(line.reservedQuantity).gt(line.allocatedQuantity),
+        )
+        if (openReservation) {
+            await this.allocations.allocateHeader(header.id, {
+                strategy: 'FEFO',
+                generatePickTasks: false,
+                createdBy: header.createdBy ?? undefined,
+            })
+        }
+
+        const allocationLines = await this.prisma.mmInventoryAllocationLine.findMany({
+            where: {
+                reservationLineId: { in: header.lines.map((line) => line.id) },
+                status: 'ACTIVE',
+                allocation: { status: { not: 'RELEASED' } },
+            },
+            orderBy: { createdAt: 'asc' },
+        })
         const giLines: Array<{
             materialId: string
             quantity: number
             uomId: string
             storageBinId: string
+            batchId?: string
+            serialNumberId?: string
+            unitCost: number
+            totalCost: number
         }> = []
 
         for (const line of lines) {
@@ -1216,55 +1660,84 @@ export class PosCheckoutService {
             }
             const material = await this.prisma.mmMaterial.findUnique({
                 where: { id: line.materialId },
-                select: { baseUomId: true },
+                select: {
+                    baseUomId: true,
+                    standardCost: true,
+                },
             })
+            const valuation = await this.prisma.mmMaterialValuation.findFirst({
+                where: {
+                    companyId,
+                    materialId: line.materialId,
+                    warehouseId: header.warehouseId,
+                    isActive: true,
+                },
+                select: { movingAverageCost: true, standardCost: true },
+            })
+            // COGS needs a non-zero valued GI line. Prefer moving average, then
+            // valuation standard, then material master standard cost.
+            const map = Number(valuation?.movingAverageCost ?? 0)
+            const std = Number(
+                valuation?.standardCost ?? material?.standardCost ?? 0,
+            )
+            const unitCost = map > 0 ? map : std > 0 ? std : 0
             // Prefer quantity in base UOM when enrichment stamped it.
             const requiredQty = Number(
                 line.baseQuantity != null ? line.baseQuantity : line.quantity,
             )
-            // The quantity may sit across several bins: take it bin by bin
-            // until the line is covered, instead of failing on a bin that
-            // holds only part of it.
-            const balances = await this.prisma.mmInventoryBalance.findMany({
-                where: {
-                    companyId,
-                    warehouseId: header.warehouseId,
-                    materialId: line.materialId,
-                    stockStatus: 'UNRESTRICTED',
-                    batchId: null,
-                    serialNumberId: null,
-                    quantity: { gt: 0 },
-                    storageBinId: { not: null },
-                },
-                orderBy: { updatedAt: 'asc' },
-                select: { storageBinId: true, quantity: true },
-            })
+            const reservationLine = header.lines.find(
+                (reservedLine) =>
+                    reservedLine.demandReferenceLineId === line.id &&
+                    reservedLine.materialId === line.materialId,
+            )
+            if (!reservationLine) {
+                throw new BadRequestException(
+                    `No stock reservation line was found for ${line.sku}; the stock was not deducted.`,
+                )
+            }
+            const picks = allocationLines.filter(
+                (allocationLine) =>
+                    allocationLine.reservationLineId === reservationLine.id &&
+                    allocationLine.materialId === line.materialId,
+            )
             let remaining = requiredQty
-            for (const balance of balances) {
-                if (!balance.storageBinId || remaining <= 0) continue
-                const take = Math.min(remaining, Number(balance.quantity))
+            for (const pick of picks) {
+                if (remaining <= 0) continue
+                const openPickQty = Math.max(
+                    0,
+                    Number(pick.quantity) - Number(pick.issuedQuantity),
+                )
+                const take = Math.min(remaining, openPickQty)
                 if (take <= 0) continue
                 giLines.push({
                     materialId: line.materialId,
                     quantity: take,
                     uomId: material?.baseUomId ?? '',
-                    storageBinId: balance.storageBinId,
+                    storageBinId: pick.storageBinId,
+                    ...(pick.batchId ? { batchId: pick.batchId } : {}),
+                    ...(pick.serialNumberId
+                        ? { serialNumberId: pick.serialNumberId }
+                        : {}),
+                    unitCost,
+                    totalCost: round2(unitCost * take),
                 })
                 remaining = round2(remaining - take)
             }
             if (remaining > 0) {
                 throw new BadRequestException(
-                    `No stock bin holds ${line.sku}; the stock was not deducted.`,
+                    `The MM allocation does not cover ${line.sku}; the stock was not deducted.`,
                 )
             }
         }
 
-        const now = new Date().toISOString()
+        const businessInstant = (
+            transactionDate ?? resolvePosTransactionDate(null)
+        ).toISOString()
         const gi = await this.goodsIssue.create({
             companyId,
             warehouseId: header.warehouseId,
-            postingDate: now,
-            documentDate: now,
+            postingDate: businessInstant,
+            documentDate: businessInstant,
             issuePurpose: 'SALES',
             sourceDocumentType: 'SALES_ORDER',
             sourceDocumentId: order.id,
@@ -1277,7 +1750,8 @@ export class PosCheckoutService {
         // The cashier verified the sale at the register; the source reference
         // must match the sales order number.
         await this.goodsIssue.verifySupervisor(gi.id, {
-            verifiedBy: order.createdBy ?? 'POS_CASHIER',            sourceDocumentReference: order.orderNumber,
+            verifiedBy: order.createdBy ?? 'POS_CASHIER',
+            sourceDocumentReference: order.orderNumber,
             verificationNotes: 'POS counter sale verified at checkout',
         })
 
@@ -1331,7 +1805,7 @@ export class PosCheckoutService {
             const active = await tx.sdSalesOrderPayment.findMany({
                 where: {
                     salesOrderId: order.id,
-                    status: { notIn: ['Cancelled', 'Refunded'] },
+                    status: { notIn: ['Cancelled', 'Refunded', 'Corrected'] },
                 },
             })
             await tx.sdSalesOrder.update({
@@ -1513,6 +1987,7 @@ export class PosCheckoutService {
             branchId: string | null
             posSessionId: string | null
             cashierUserId: string | null
+            customerId: string
             customerName: string | null
             voidedAt?: Date | null
             voidedBy?: string | null
@@ -1536,6 +2011,7 @@ export class PosCheckoutService {
             notes?: string | null
             outstandingBalance?: Prisma.Decimal | null
             dueDate?: Date | null
+            transactionDate?: Date | null
             downPaymentType?: string | null
             downPaymentPct?: Prisma.Decimal | null
             downPaymentAmount?: Prisma.Decimal | null
@@ -1558,6 +2034,10 @@ export class PosCheckoutService {
                 quantity: Prisma.Decimal
                 unitPrice: Prisma.Decimal | null
                 lineTotal: Prisma.Decimal | null
+                listUnitPrice?: Prisma.Decimal | null
+                discountAmount?: Prisma.Decimal | null
+                discountCode?: string | null
+                discountName?: string | null
                 taxClassification?: string | null
                 taxCode?: string | null
                 taxRate?: Prisma.Decimal | null
@@ -1567,6 +2047,7 @@ export class PosCheckoutService {
             }>
         },
         payments: Array<{
+            id?: string
             paymentMethod: string
             amount: Prisma.Decimal
             tenderAmount: Prisma.Decimal
@@ -1588,65 +2069,110 @@ export class PosCheckoutService {
                 classification: line.taxClassification ?? null,
                 taxIncluded: inclusive ? tax : 0,
                 taxAdded: inclusive ? 0 : tax,
-                taxable: Number(line.taxableAmount ?? lineTotal - (inclusive ? tax : 0)),
+                taxable: Number(
+                    line.taxableAmount ?? lineTotal - (inclusive ? tax : 0),
+                ),
             }
         })
-        const sumWhere = (classification: string, pick: (l: (typeof lines)[number]) => number) =>
-            round2(lines.filter((l) => l.classification === classification).reduce((s, l) => s + pick(l), 0))
+        const sumWhere = (
+            classification: string,
+            pick: (l: (typeof lines)[number]) => number,
+        ) =>
+            round2(
+                lines
+                    .filter((l) => l.classification === classification)
+                    .reduce((s, l) => s + pick(l), 0),
+            )
+        const lineDiscountAmount = round2(
+            lines.reduce(
+                (sum, { line }) =>
+                    sum +
+                    Number(line.discountAmount ?? 0) * Number(line.quantity),
+                0,
+            ),
+        )
         return {
             receiptNumber: order.receiptNumber ?? order.orderNumber,
             salesOrderId: order.id,
             orderNumber: order.orderNumber,
             status: order.status,
             completedAt: order.updatedAt.toISOString(),
+            transactionDate: order.transactionDate
+                ? order.transactionDate.toISOString().slice(0, 10)
+                : null,
             branchId: order.branchId ?? '',
             posSessionId: order.posSessionId,
             cashierUserId: order.cashierUserId,
+            customerId: order.customerId,
             customerName: order.customerName,
             voidedAt: order.voidedAt?.toISOString() ?? null,
             voidedBy: order.voidedBy ?? null,
             voidReason: order.voidReason ?? null,
-            lines: lines.map(({ line, lineTotal, classification, taxIncluded, taxAdded }) => {
-                return {
-                    sku: line.sku ?? '',
-                    description: line.description,
-                    variantName: line.variantName,
-                    barcode:
-                        line.variantBarcode ??
-                        line.material?.barcodes?.find(
-                            (code) => code.isPrimary,
-                        )?.barcodeValue ??
-                        line.material?.barcodes?.[0]?.barcodeValue ??
-                        null,
-                    category: line.material?.materialCategory?.name?.trim() || null,
-                    brand: line.material?.brand?.trim() || null,
-                    imageUrl: line.productImageSnapshot?.trim() || null,
-                    quantity: Number(line.quantity),
-                    unitPrice: Number(line.unitPrice ?? 0),
+            lines: lines.map(
+                ({
+                    line,
                     lineTotal,
-                    unitCost: Number(line.material?.standardCost ?? 0),
-                    taxClassification: classification,
-                    taxCode: line.taxCode ?? null,
-                    taxRate: Number(line.taxRate ?? 0),
+                    classification,
                     taxIncluded,
                     taxAdded,
-                }
-            }),
+                }) => {
+                    return {
+                        sku: line.sku ?? '',
+                        description: line.description,
+                        variantName: line.variantName,
+                        barcode:
+                            line.variantBarcode ??
+                            line.material?.barcodes?.find(
+                                (code) => code.isPrimary,
+                            )?.barcodeValue ??
+                            line.material?.barcodes?.[0]?.barcodeValue ??
+                            null,
+                        category:
+                            line.material?.materialCategory?.name?.trim() ||
+                            null,
+                        brand: line.material?.brand?.trim() || null,
+                        imageUrl: line.productImageSnapshot?.trim() || null,
+                        quantity: Number(line.quantity),
+                        unitPrice: Number(line.unitPrice ?? 0),
+                        lineTotal,
+                        unitCost: Number(line.material?.standardCost ?? 0),
+                        listUnitPrice: Number(
+                            line.listUnitPrice ?? line.unitPrice ?? 0,
+                        ),
+                        discountAmount: Number(line.discountAmount ?? 0),
+                        discountCode: line.discountCode ?? null,
+                        discountName: line.discountName ?? null,
+                        taxClassification: classification,
+                        taxCode: line.taxCode ?? null,
+                        taxRate: Number(line.taxRate ?? 0),
+                        taxIncluded,
+                        taxAdded,
+                    }
+                },
+            ),
             subtotal: Number(order.subtotal ?? 0),
+            lineDiscountAmount,
             discountAmount: Number(order.discountAmount ?? 0),
             taxAmount: Number(order.taxAmount ?? 0),
-            taxIncludedAmount: round2(lines.reduce((s, l) => s + l.taxIncluded, 0)),
+            taxIncludedAmount: round2(
+                lines.reduce((s, l) => s + l.taxIncluded, 0),
+            ),
             vatableSales: sumWhere('VATABLE', (l) => l.taxable),
-            vatAmount: round2(lines.reduce((s, l) => s + l.taxIncluded + l.taxAdded, 0)),
+            vatAmount: round2(
+                lines.reduce((s, l) => s + l.taxIncluded + l.taxAdded, 0),
+            ),
             vatExemptSales: sumWhere('VAT_EXEMPT', (l) => l.lineTotal),
             zeroRatedSales: sumWhere('ZERO_RATED', (l) => l.lineTotal),
             nonVatSales: round2(
-                lines.filter((l) => !l.classification).reduce((s, l) => s + l.lineTotal, 0),
+                lines
+                    .filter((l) => !l.classification)
+                    .reduce((s, l) => s + l.lineTotal, 0),
             ),
             total: Number(order.totalAmount ?? 0),
             tendered: Number(order.paymentReceived ?? 0),
             change: Number(order.changeAmount ?? 0),
             tenders: payments.map((payment) => ({
+                id: payment.id,
                 method: payment.paymentMethod,
                 amount: Number(payment.amount),
                 tenderAmount: Number(payment.tenderAmount),

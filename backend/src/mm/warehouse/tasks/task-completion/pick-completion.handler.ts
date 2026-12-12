@@ -28,11 +28,11 @@ export class PickCompletionHandler {
         })
         if (!material) throw new BadRequestException('Material not found')
 
-        if (material.batchManaged) {
+        if (material.batchManaged && task.batchId) {
             if (!dto.scannedBatchId) {
                 throw new BadRequestException('WRONG_BATCH: Batch scan is required')
             }
-            if (task.batchId && dto.scannedBatchId !== task.batchId) {
+            if (dto.scannedBatchId !== task.batchId) {
                 throw new BadRequestException('WRONG_BATCH: Scanned batch does not match task')
             }
         }

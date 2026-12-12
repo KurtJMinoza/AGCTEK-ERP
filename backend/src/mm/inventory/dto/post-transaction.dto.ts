@@ -16,6 +16,9 @@ const MOVEMENT_TYPES = MM_MOVEMENT_TYPES.filter((t) => t !== 'STATUS_CHANGE')
 const STOCK_STATUSES = MM_STOCK_STATUSES
 
 export class PostTransactionDto {
+    /** Internal GoodsIssueService-only exception for POS legacy unbatched stock. */
+    allowUnbatchedBatchManaged?: boolean
+
     @IsString()
     @IsNotEmpty()
     companyId!: string

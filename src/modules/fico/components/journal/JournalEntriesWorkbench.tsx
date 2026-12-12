@@ -29,7 +29,13 @@ import {
 } from '../ficoTableUi'
 import JournalFiltersPanel from './JournalFiltersPanel'
 import {
+    JournalSourceBadge,
+    JournalSourceLink,
+    journalSourceSecondaryLabel,
+} from './journalSource'
+import {
     JOURNAL_TABS,
+    JournalPostingOriginBadge,
     JournalPostingStatus,
     formatJournalDate,
     formatMoney,
@@ -121,8 +127,44 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
                 ),
             },
             {
-                header: 'Supplier',
-                id: 'supplier',
+                header: 'Origin',
+                id: 'origin',
+                cell: ({ row }) => (
+                    <JournalPostingOriginBadge origin={row.original.postingOrigin} />
+                ),
+            },
+            {
+                header: 'Source',
+                id: 'source',
+                cell: ({ row }) => {
+                    const source = {
+                        sourceModule: row.original.sourceModule,
+                        sourceDocumentType: row.original.sourceDocumentType,
+                        sourceDocumentId: row.original.sourceDocumentId,
+                        description: row.original.description,
+                    }
+                    const secondary = journalSourceSecondaryLabel(source)
+                    return (
+                        <div className="flex min-w-0 flex-col gap-1">
+                            <JournalSourceBadge sourceModule={row.original.sourceModule} />
+                            {secondary ? (
+                                <JournalSourceLink source={source}>
+                                    <span className="block max-w-[10rem] truncate text-xs text-gray-500">
+                                        {secondary}
+                                    </span>
+                                </JournalSourceLink>
+                            ) : row.original.sourceDocumentNumber ? (
+                                <span className="block max-w-[10rem] truncate font-mono text-xs text-gray-500">
+                                    {row.original.sourceDocumentNumber}
+                                </span>
+                            ) : null}
+                        </div>
+                    )
+                },
+            },
+            {
+                header: 'Partner',
+                id: 'partner',
                 cell: ({ row }) =>
                     row.original.supplier ? (
                         <FicoTwoLineCell
@@ -130,9 +172,27 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
                             secondary={row.original.supplier.supplierName}
                             mono
                         />
+                    ) : row.original.customer ? (
+                        <FicoTwoLineCell
+                            primary={row.original.customer.customerNumber}
+                            secondary={row.original.customer.companyName}
+                            mono
+                        />
                     ) : (
                         <span className="text-sm text-gray-400">—</span>
                     ),
+            },
+            {
+                header: 'Debit / Credit',
+                id: 'drCr',
+                meta: { className: '!text-right' },
+                cell: ({ row }) => (
+                    <span className="block text-right text-xs tabular-nums text-gray-600 dark:text-gray-300">
+                        {row.original.totalDebit && row.original.totalCredit
+                            ? `${formatMoney(row.original.currencyCode, row.original.totalDebit)} · ${formatMoney(row.original.currencyCode, row.original.totalCredit)}`
+                            : '—'}
+                    </span>
+                ),
             },
             {
                 header: 'Posting',
@@ -212,6 +272,7 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
                 id: 'actions',
                 size: 52,
                 cell: ({ row }) => (
+                    <div data-stop-row-nav>
                     <Dropdown renderTitle={<EllipsisButton />} placement="bottom-end">
                         <Dropdown.Item
                             eventKey="view"
@@ -234,6 +295,7 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
                             </Dropdown.Item>
                         ) : null}
                     </Dropdown>
+                    </div>
                 ),
             },
         ],
@@ -251,6 +313,11 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
             }),
             onPress: (row: FicoJournalEntryListItem) => openDetail(row.id),
             fields: [
+                {
+                    label: 'Source',
+                    value: (row: FicoJournalEntryListItem) =>
+                        row.sourceModule?.trim() ? row.sourceModule : 'MANUAL',
+                },
                 {
                     label: 'Posting date',
                     value: (row: FicoJournalEntryListItem) =>
@@ -288,6 +355,7 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
             'Lines',
             'Description',
             'Source module',
+            'Source document type',
             'Source document',
         ]
         const data = items.map((row) => [
@@ -302,7 +370,8 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
             row.totalAmount,
             String(row.lines?.length ?? 0),
             row.description ?? '',
-            row.sourceModule ?? '',
+            row.sourceModule ?? 'MANUAL',
+            row.sourceDocumentType ?? '',
             row.sourceDocumentId ?? '',
         ])
         downloadCsv(
@@ -450,8 +519,9 @@ export default function JournalEntriesWorkbench({ companyId }: Props) {
                     mobile={mobile}
                     loading={loading}
                     noData={!loading && items.length === 0}
+                    onRowClick={(row) => openDetail(row.id)}
                     compact
-                    tableMinWidthClass="min-w-[1080px]"
+                    tableMinWidthClass="min-w-[1180px]"
                     pagingData={{
                         total,
                         pageIndex: page - 1,

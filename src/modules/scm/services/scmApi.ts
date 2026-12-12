@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios'
 import ErpAxiosBase from '@/services/axios/ErpAxiosBase'
 import type {
     Carrier,
@@ -54,6 +55,13 @@ function toQuery(params?: ListParams) {
     if (params.search) query.search = params.search
     if (params.vehicleId) query.vehicleId = params.vehicleId
     if (params.movementType) query.movementType = params.movementType
+    if (params.companyId) query.companyId = params.companyId
+    if (params.branchId) query.branchId = params.branchId
+    if (params.warehouseId) query.warehouseId = params.warehouseId
+    if (params.sourceModule) query.sourceModule = params.sourceModule
+    if (params.sourceDocumentType) query.sourceDocumentType = params.sourceDocumentType
+    if (params.executionMode) query.executionMode = params.executionMode
+    if (params.carrierId) query.carrierId = params.carrierId
     if (params.type) query.type = params.type
     if (params.purpose) query.purpose = params.purpose
     if (params.driverId) query.driverId = params.driverId
@@ -268,11 +276,20 @@ export async function apiUpdateConsignmentStatus(
         podUrl?: string
     },
 ) {
-    const { data } = await ErpAxiosBase.patch<CourierConsignment>(
-        `/scm/consignments/${encodeURIComponent(id)}/status`,
-        body,
-    )
-    return data
+    try {
+        const { data } = await ErpAxiosBase.patch<CourierConsignment>(
+            `/scm/consignments/${encodeURIComponent(id)}/status`,
+            body,
+        )
+        return data
+    } catch (error) {
+        if (isAxiosError(error)) {
+            const message = error.response?.data?.message
+            if (Array.isArray(message)) throw new Error(message.join('; '))
+            if (typeof message === 'string') throw new Error(message)
+        }
+        throw error
+    }
 }
 
 // ─── Delivery damage reports (customer return integration — Phase 2) ──────

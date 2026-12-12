@@ -107,6 +107,7 @@ export class FicoFinancialPostingEngine {
                 sourceDocumentType: request.sourceDocumentType ?? null,
                 sourceDocumentId: request.sourceDocumentId ?? null,
                 supplierId: request.supplierId ?? null,
+                customerId: request.customerId ?? null,
                 sourcePostingKey: request.sourcePostingKey ?? null,
                 metadata: request.metadata
                     ? (request.metadata as Prisma.InputJsonValue)
@@ -123,6 +124,9 @@ export class FicoFinancialPostingEngine {
                         description: line.description ?? null,
                         materialId: line.materialId ?? null,
                         warehouseId: line.warehouseId ?? null,
+                        branchId: line.branchId ?? null,
+                        costCenterId: line.costCenterId ?? null,
+                        profitCenterId: line.profitCenterId ?? null,
                     })),
                 },
             },

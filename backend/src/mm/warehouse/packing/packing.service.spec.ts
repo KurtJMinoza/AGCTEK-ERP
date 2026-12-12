@@ -566,3 +566,123 @@ describe('PackingService delivery pin prefill', () => {
         )
     })
 })
+
+describe('PackingService fulfillment method requirements', () => {
+    const basePackage: Record<string, unknown> = {
+        id: 'pkg-1',
+        packageNumber: 'PKG-1',
+        status: 'VERIFIED',
+        packingListNumber: 'PL-1',
+        warehouseId: 'wh-1',
+        warehouse: { code: 'WH1', name: 'Main', address: 'WH1, Manila' },
+        items: [
+            {
+                id: 'pi-1',
+                materialId: 'm-1',
+                expectedQty: new Decimal(2),
+                scannedQty: new Decimal(2),
+                material: { materialCode: 'MAT-1', description: 'Item' },
+            },
+        ],
+        salesOrder: null,
+        pickingTask: null,
+        shipToName: 'Customer',
+        shipToAddress: '123 Customer St',
+        shipToLat: 14.6,
+        shipToLng: 121,
+        weight: new Decimal(1),
+        length: new Decimal(10),
+        width: new Decimal(10),
+        height: new Decimal(10),
+        labelsAppliedAt: null,
+        trackingNumber: null,
+        shippingLabelRef: null,
+        carrier: null,
+        fulfillmentMethod: null,
+    }
+
+    function methodSetup(pkg: Record<string, unknown> = {}) {
+        const state: Record<string, unknown> = { ...basePackage, ...pkg }
+        const prisma: any = {
+            wmPackage: {
+                update: jest.fn(({ data }: { data: Record<string, unknown> }) => {
+                    Object.assign(state, data)
+                    return Promise.resolve({ ...state })
+                }),
+            },
+        }
+        const shipments = {
+            createFromPackage: jest
+                .fn()
+                .mockResolvedValue({ id: 'ship-1', reference: 'MM-PKG-1' }),
+        }
+        const service = new PackingService(
+            prisma as unknown as PrismaService,
+            shipments as never,
+        )
+        jest.spyOn(service, 'findOne').mockImplementation(
+            () => Promise.resolve({ ...state } as never),
+        )
+        return { prisma, shipments, service }
+    }
+
+    it('releases a customer pickup without courier, tracking or measurements', async () => {
+        const { service, shipments } = methodSetup({
+            shipToAddress: null,
+            weight: null,
+            length: null,
+            width: null,
+            height: null,
+        })
+
+        const result = await service.markReadyForDispatch('pkg-1', {
+            fulfillmentMethod: 'CUSTOMER_PICKUP',
+        })
+
+        expect(shipments.createFromPackage).toHaveBeenCalledWith('pkg-1')
+        expect(result.status).toBe('READY_FOR_DISPATCH')
+        expect(result.scmReleaseError).toBeNull()
+    })
+
+    it('releases a company delivery without an external tracking number', async () => {
+        const { service, shipments } = methodSetup({
+            fulfillmentMethod: 'COMPANY_DELIVERY',
+        })
+
+        await service.markReadyForDispatch('pkg-1', {
+            fulfillmentMethod: 'COMPANY_DELIVERY',
+        })
+
+        expect(shipments.createFromPackage).toHaveBeenCalledWith('pkg-1')
+    })
+
+    it('still requires courier and waybill for a third-party courier', async () => {
+        const { service } = methodSetup({
+            fulfillmentMethod: 'THIRD_PARTY_COURIER',
+        })
+
+        await expect(
+            service.markReadyForDispatch('pkg-1', {
+                fulfillmentMethod: 'THIRD_PARTY_COURIER',
+            }),
+        ).rejects.toThrow(
+            'Courier is required for a third-party courier shipment',
+        )
+    })
+
+    it('still requires dimensions for a platform-managed shipment', async () => {
+        const { service } = methodSetup({
+            fulfillmentMethod: 'PLATFORM_MANAGED',
+            weight: null,
+            length: null,
+            width: null,
+            height: null,
+        })
+
+        await expect(
+            service.markReadyForDispatch('pkg-1', {
+                fulfillmentMethod: 'PLATFORM_MANAGED',
+            }),
+        ).rejects.toThrow('Weight and dimensions')
+    })
+})

@@ -2,7 +2,6 @@ import { Type } from 'class-transformer'
 import {
     ArrayMinSize,
     IsArray,
-    IsBoolean,
     IsEmail,
     IsIn,
     IsNumber,
@@ -168,7 +167,10 @@ export class PosCheckoutDto {
      * no payment now, so the tenders are optional (and must be empty) there;
      * every other mode needs at least one tender.
      */
-    @ValidateIf((dto: PosCheckoutDto) => dto.paymentMode !== 'CHARGE')
+    @ValidateIf(
+        (dto: PosCheckoutDto) =>
+            dto.paymentMode !== 'CHARGE' && dto.paymentMode !== 'DEPOSIT',
+    )
     @IsArray()
     @ArrayMinSize(1)
     @ValidateNested({ each: true })
@@ -181,8 +183,8 @@ export class PosCheckoutDto {
      * (in one or several collections) against a receivable.
      */
     @IsOptional()
-    @IsIn(['FULL', 'SPLIT', 'DOWN_PAYMENT', 'CHARGE'])
-    paymentMode?: 'FULL' | 'SPLIT' | 'DOWN_PAYMENT' | 'CHARGE'
+    @IsIn(['FULL', 'SPLIT', 'DOWN_PAYMENT', 'CHARGE', 'DEPOSIT'])
+    paymentMode?: 'FULL' | 'SPLIT' | 'DOWN_PAYMENT' | 'CHARGE' | 'DEPOSIT'
 
     /** PERCENTAGE | FIXED — how the down-payment amount was chosen. */
     @IsOptional()
@@ -232,6 +234,34 @@ export class PosVoidDto {
     @IsOptional()
     @IsString()
     voidedBy?: string
+}
+
+/** Authorized reclassification of posted POS payment state. */
+export class PosPaymentCorrectionDto {
+    @IsIn(['UNPAID', 'PARTIALLY_PAID', 'PAID'])
+    targetPaymentStatus!: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    reason!: string
+
+    /** Required for PAID / PARTIALLY_PAID: actual captured tender evidence. */
+    @IsOptional()
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => PosTenderDto)
+    tenders?: PosTenderDto[]
+
+    @IsOptional()
+    @IsString()
+    posSessionId?: string
+
+    /** Client retry key; one correction journal per key. */
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(160)
+    idempotencyKey!: string
 }
 
 /** Finish a POS sale whose checkout stopped after the order was recorded. */
@@ -292,6 +322,10 @@ export class PosQuoteDto {
     @IsNotEmpty()
     companyId!: string
 
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
     @IsIn(RETAIL_SALES_DIVISIONS)
     divisionId!: (typeof RETAIL_SALES_DIVISIONS)[number]
 
@@ -329,10 +363,53 @@ export class OpenPosSessionDto {
     @Min(0)
     openingCash?: number
 
+    /** Optional business date for new sales in this shift (YYYY-MM-DD). */
+    @IsOptional()
+    @IsString()
+    businessDate?: string
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    businessDateReason?: string
+
     @IsOptional()
     @IsString()
     @MaxLength(500)
     notes?: string
+}
+
+export class SetPosSessionBusinessDateDto {
+    /** Business date applied to new POS checkouts (YYYY-MM-DD). Null clears override. */
+    @IsOptional()
+    @IsString()
+    businessDate?: string | null
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    reason!: string
+
+    @IsOptional()
+    @IsString()
+    setBy?: string
+}
+
+export class CorrectPosTransactionDateDto {
+    /** Corrected commercial / business date (YYYY-MM-DD). */
+    @IsString()
+    @IsNotEmpty()
+    transactionDate!: string
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    reason!: string
+
+    /** Supervisor / manager performing the correction. */
+    @IsString()
+    @IsNotEmpty()
+    supervisorUserId!: string
 }
 
 export class ClosePosSessionDto {
@@ -390,6 +467,43 @@ export class ListPosSessionsQueryDto {
     @IsOptional()
     @IsIn(['OPEN', 'CLOSED'])
     status?: string
+}
+
+/** Standalone customer deposit (advance liability; no sale revenue). */
+export class PosDepositDto {
+    @IsString()
+    @IsNotEmpty()
+    companyId!: string
+
+    @IsString()
+    @IsNotEmpty()
+    customerId!: string
+
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
+    @IsNumber({ maxDecimalPlaces: 2 })
+    @Min(0.01)
+    depositAmount!: number
+
+    @IsOptional()
+    @IsString()
+    currency?: string
+
+    @IsOptional()
+    @IsString()
+    reference?: string
+
+    @IsOptional()
+    @IsString()
+    idempotencyKey?: string
+
+    @IsArray()
+    @ArrayMinSize(1)
+    @ValidateNested({ each: true })
+    @Type(() => PosTenderDto)
+    tenders!: PosTenderDto[]
 }
 
 export class ListPosHoldsQueryDto {

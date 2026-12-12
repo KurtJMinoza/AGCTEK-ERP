@@ -35,6 +35,13 @@ const statusOptions: Option[] = [
     ].map((value) => ({ value, label: formatStatusLabel(value) })),
 ]
 
+const sourceFilterOptions: Option[] = [
+    { value: '', label: 'All sources' },
+    { value: 'SD:EXT_PLATFORM_SALE', label: 'External Platform' },
+    { value: 'SD:SALES_ORDER', label: 'SD Sales Order' },
+    { value: 'MM:WAREHOUSE_TRANSFER', label: 'Warehouse Transfer' },
+]
+
 const formatDate = (value: string | null) =>
     value ? new Date(value).toLocaleString() : '—'
 
@@ -92,6 +99,15 @@ export default function ConsignmentsPage() {
                         </p>
                     </div>
                 ),
+            },
+            {
+                header: 'Source',
+                cell: ({ row }) =>
+                    row.original.shipment?.externalPlatformName ||
+                    row.original.shipment?.externalOrderRef ||
+                    (row.original.shipment?.sourceModule
+                        ? `${row.original.shipment.sourceModule}${row.original.shipment.sourceDocumentType ? ` · ${row.original.shipment.sourceDocumentType}` : ''}`
+                        : '—'),
             },
             {
                 header: 'Ship-to',
@@ -191,6 +207,26 @@ export default function ConsignmentsPage() {
                                 carrierId: (option as Option | null)?.value || undefined,
                             }))
                         }
+                    />
+                    <Select
+                        className="md:w-56"
+                        options={sourceFilterOptions}
+                        value={
+                            sourceFilterOptions.find((option) =>
+                                option.value ===
+                                    `${params.sourceModule ?? ''}:${params.sourceDocumentType ?? ''}`,
+                            ) ?? sourceFilterOptions[0]
+                        }
+                        onChange={(option) => {
+                            const value = (option as Option | null)?.value || ''
+                            const [sourceModule, sourceDocumentType] = value.split(':')
+                            setParams((current) => ({
+                                ...current,
+                                page: 1,
+                                sourceModule: sourceModule || undefined,
+                                sourceDocumentType: sourceDocumentType || undefined,
+                            }))
+                        }}
                     />
                 </div>
             </AdaptiveCard>

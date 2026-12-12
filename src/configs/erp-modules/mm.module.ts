@@ -451,6 +451,11 @@ export const MM_CATEGORIES: ErpCategory[] = [
                     { code: 'picking', title: 'Picking', icon: 'clipboard' },
                     { code: 'packing', title: 'Packing', icon: 'package' },
                     {
+                        code: 'ext-platform-fulfillment',
+                        title: 'External Fulfillment',
+                        icon: 'truck',
+                    },
+                    {
                         code: 'transfer-orders',
                         title: 'Transfer Orders',
                         icon: 'truck',

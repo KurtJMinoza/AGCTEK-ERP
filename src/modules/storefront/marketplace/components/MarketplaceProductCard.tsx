@@ -1,6 +1,6 @@
 'use client'
 
-import { Heart, Tag } from 'lucide-react'
+import { BadgeCheck, Eye, Heart, ShoppingBag, Tag } from 'lucide-react'
 import Button from '@/components/ui/Button'
 import Card from '@/components/ui/Card'
 import classNames from '@/utils/classNames'
@@ -8,7 +8,6 @@ import { productSellerLabel } from '@/modules/sd/utils/productSellerLabel'
 import { productReviews } from './product/productContent'
 import { productImageGallery } from '@/modules/sd/services/productCatalogService'
 import type { SdProductRecord } from '@/modules/sd/services/productCatalogService'
-import { ErpAxios } from '@/services/axios/ErpAxios'
 import {
     PRIMARY_BUTTON,
     PRIMARY_BUTTON_CLASS,
@@ -18,15 +17,9 @@ import {
     SURFACE,
     CompanyLogo,
     divisionTheme,
-    SURFACE_HOVER,
     formatPrice,
 } from '../marketplaceUi'
-import {
-    useEffect,
-    useState,
-    type KeyboardEvent,
-    type MouseEvent,
-} from 'react'
+import { type KeyboardEvent, type MouseEvent } from 'react'
 
 type MarketplaceProductCardProps = {
     product: SdProductRecord
@@ -56,81 +49,29 @@ const stopCardClick = {
     onKeyDown: (event: KeyboardEvent) => event.stopPropagation(),
 }
 
+/** List-price display; Discount Management templates apply at checkout. */
 const usePricingResolve = ({
     product,
-    promoCode,
-    customerType,
 }: {
     product: SdProductRecord
     promoCode?: string
     customerType?: 'RETAIL' | 'B2B' | 'ALL'
 }) => {
-    const [resolved, setResolved] = useState<{
-        baseUnitPrice: number
-        unitPrice: number
-        discountPerUnit: number
-        hasActiveCondition: boolean
-        appliedConditionId: string | null
-        appliedConditionCode: string | null
-        appliedValueType: 'PERCENT_OFF' | 'FIXED_PRICE' | null
-        appliedValue: number | null
-    } | null>(null)
-
-    const [loading, setLoading] = useState(true)
-
-    useEffect(() => {
-        let cancelled = false
-
-        const resolve = async () => {
-            if (!product.sku) {
-                setResolved(null)
-                setLoading(false)
-                return
-            }
-
-            setLoading(true)
-            try {
-                const response = await fetch(
-                    '/api/v1/sd/pricing-conditions/resolve',
-                    {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({
-                            productId: product.id,
-                            sku: product.sku,
-                            quantity: 1,
-                            customerType: customerType ?? 'RETAIL',
-                            promoCode,
-                        }),
-                    }
-                )
-
-                if (!response.ok) {
-                    throw new Error('Failed to resolve pricing')
-                }
-                const data = await response.json()
-                if (!cancelled) {
-                    setResolved(data)
-                    setLoading(false)
-                }
-            } catch (err) {
-                if (!cancelled) {
-                    setResolved(null)
-                    setLoading(false)
-                }
-            }
-        }
-
-        resolve()
-
-        return () => {
-            cancelled = true
-        }
-    }, [product.id, product.sku, promoCode, customerType])
-
-    return { resolved, loading }
+    const price = Number(product.price ?? 0)
+    const resolved = {
+        baseUnitPrice: price,
+        unitPrice: price,
+        discountPerUnit: 0,
+        hasActiveCondition: false,
+        appliedConditionId: null,
+        appliedConditionCode: null,
+        appliedValueType: null as
+            | 'PERCENT_OFF'
+            | 'FIXED_PRICE'
+            | null,
+        appliedValue: null as number | null,
+    }
+    return { resolved, loading: false }
 }
 
 const MarketplaceProductCard = ({
@@ -145,10 +86,12 @@ const MarketplaceProductCard = ({
     promoCode,
     customerType,
 }: MarketplaceProductCardProps) => {
-    const { resolved, loading } = usePricingResolve({ product, promoCode, customerType })
-    const discount = product.originalPrice !== null && product.originalPrice > product.price
-        ? Math.round((1 - product.price / product.originalPrice) * 100)
-        : null
+    const { resolved, loading } = usePricingResolve({
+        product,
+        promoCode,
+        customerType,
+    })
+    const discount = discountPercent(product)
     const reviews = productReviews(product)
     const averageRating = reviews.length
         ? reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length
@@ -165,14 +108,23 @@ const MarketplaceProductCard = ({
     const hasActiveCondition = resolved?.hasActiveCondition ?? false
     const appliedConditionCode = resolved?.appliedConditionCode
 
+    const compareAt = hasActiveCondition ? basePrice : product.originalPrice
+    const onSale = Boolean(compareAt && compareAt > chargePrice)
+    const savings = onSale && compareAt ? compareAt - chargePrice : 0
+    const seller = productSellerLabel(product)
+    const theme = divisionTheme(product.divisionId)
+
     return (
         <Card
             clickable
             role="button"
             tabIndex={0}
             aria-label={`View ${product.name}`}
-            bodyClass="flex h-full flex-col gap-5 p-5 sm:p-6"
-            className={classNames('h-full rounded-2xl', SURFACE, SURFACE_HOVER)}
+            bodyClass="flex h-full flex-col gap-4 p-4 sm:p-5"
+            className={classNames(
+                'group/card h-full rounded-2xl border border-gray-100 transition-all duration-300 hover:-translate-y-1 hover:border-shop-200 hover:shadow-xl',
+                SURFACE,
+            )}
             onClick={onOpen}
             onKeyDown={(event) => {
                 if (
@@ -184,18 +136,19 @@ const MarketplaceProductCard = ({
                 }
             }}
         >
-            <div className="group relative overflow-hidden rounded-xl bg-white p-5">
+            {/* ── Media stage ─────────────────────────────────────────────── */}
+            <div className="group/media relative overflow-hidden rounded-xl bg-gradient-to-br from-gray-50 via-white to-shop-50/40 p-4 ring-1 ring-inset ring-gray-100">
                 <ProductImage
                     product={product}
                     fit="contain"
                     sizes={IMAGE_SIZES}
-                    className="aspect-square w-full !bg-transparent"
+                    className="aspect-square w-full !bg-transparent transition-transform duration-500 group-hover/media:scale-[1.04]"
                 />
                 {/* Second photo fades in on hover when the product has a gallery. */}
                 {hoverImage ? (
                     <div
                         aria-hidden
-                        className="pointer-events-none absolute inset-0 p-5 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+                        className="pointer-events-none absolute inset-0 p-4 opacity-0 transition-opacity duration-300 group-hover/media:opacity-100"
                     >
                         <ProductImage
                             product={{ imageUrl: hoverImage, name: product.name }}
@@ -205,16 +158,17 @@ const MarketplaceProductCard = ({
                         />
                     </div>
                 ) : null}
-                {product.category ? (
-                    <span className="absolute bottom-3 left-3 max-w-[55%] truncate rounded-md bg-white/90 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gray-600 shadow-sm">
-                        {product.category}
-                    </span>
-                ) : null}
+
                 {product.badge ? (
-                    <span className="absolute left-3 top-3 max-w-[65%] truncate rounded-md bg-rose-500 px-2 py-0.5 text-[11px] font-semibold text-white shadow-sm">
+                    <span className="absolute left-3 top-3 max-w-[70%] truncate rounded-md bg-gradient-to-r from-rose-500 to-orange-500 px-2 py-0.5 text-[11px] font-semibold text-white shadow-sm">
                         {product.badge}
                     </span>
+                ) : discount ? (
+                    <span className="absolute left-3 top-3 rounded-md bg-gradient-to-r from-rose-500 to-orange-500 px-2 py-0.5 text-[11px] font-semibold text-white shadow-sm">
+                        −{discount}% OFF
+                    </span>
                 ) : null}
+
                 <div className="absolute right-3 top-3" {...stopCardClick}>
                     <Button
                         size="xs"
@@ -225,9 +179,9 @@ const MarketplaceProductCard = ({
                                 ? `Remove ${product.name} from favourites`
                                 : `Add ${product.name} to favourites`
                         }
-                        className="!h-8 !w-8 border border-gray-100 shadow-sm"
+                        className="!h-8 !w-8 border border-gray-100 bg-white/95 shadow-sm backdrop-blur"
                         customColorClass={() =>
-                            'bg-white text-gray-400 hover:text-rose-500'
+                            'text-gray-400 hover:text-rose-500'
                         }
                         icon={
                             <Heart
@@ -241,23 +195,79 @@ const MarketplaceProductCard = ({
                         onClick={onToggleFavorite}
                     />
                 </div>
+
+                {gallery.length > 1 ? (
+                    <span className="pointer-events-none absolute left-1/2 top-3 flex -translate-x-1/2 gap-1">
+                        {gallery.slice(0, 4).map((_, index) => (
+                            <span
+                                key={index}
+                                className={classNames(
+                                    'h-1.5 rounded-full transition-all',
+                                    index === 0
+                                        ? 'w-3 bg-shop-500'
+                                        : 'w-1.5 bg-gray-300',
+                                )}
+                            />
+                        ))}
+                    </span>
+                ) : null}
+
+                {/* Quick view + category float above the photo on hover. */}
+                <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-end justify-between gap-2">
+                    {product.category ? (
+                        <span className="max-w-[70%] truncate rounded-md bg-white/95 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gray-600 shadow-sm backdrop-blur">
+                            {product.category}
+                        </span>
+                    ) : (
+                        <span />
+                    )}
+                    <span
+                        className="pointer-events-auto opacity-0 transition-opacity duration-200 group-hover/card:opacity-100 focus-within:opacity-100"
+                        {...stopCardClick}
+                    >
+                        <Button
+                            size="xs"
+                            shape="circle"
+                            aria-label={`Quick view ${product.name}`}
+                            className="!h-8 !w-8 border border-gray-100 bg-white/95 shadow-sm backdrop-blur"
+                            customColorClass={() =>
+                                'text-shop-600 hover:bg-shop-600 hover:text-white'
+                            }
+                            icon={<Eye aria-hidden className="h-4 w-4" />}
+                            onClick={onOpen}
+                        />
+                    </span>
+                </div>
             </div>
 
+            {/* ── Details ─────────────────────────────────────────────────── */}
             <div className="flex min-w-0 flex-1 flex-col gap-3">
-                <span
-                    className={classNames(
-                        'flex min-w-0 items-center gap-1.5 truncate text-xs font-medium',
-                        divisionTheme(product.divisionId).text,
-                    )}
-                >
-                    {product.company ? (
-                        <CompanyLogo company={product.company} size={18} />
-                    ) : null}
-                    <span className="truncate">
-                        {productSellerLabel(product)}
+                <span className="flex min-w-0 items-center gap-1.5">
+                    <span
+                        className={classNames(
+                            'inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-medium',
+                            theme.tile,
+                        )}
+                    >
+                        {product.company ? (
+                            <CompanyLogo company={product.company} size={16} />
+                        ) : null}
+                        <span className="truncate">{seller}</span>
+                        {product.company ? (
+                            <BadgeCheck
+                                aria-label="Official store"
+                                className="h-3.5 w-3.5 shrink-0 text-shop-600"
+                            />
+                        ) : null}
                     </span>
+                    {product.productType === 'SERVICE' ? (
+                        <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500">
+                            Service
+                        </span>
+                    ) : null}
                 </span>
-                <h3 className="line-clamp-2 min-h-[2.5rem] text-[15px] font-medium leading-snug text-gray-900">
+
+                <h3 className="line-clamp-2 min-h-[2.5rem] text-[15px] font-semibold leading-snug text-gray-900 transition-colors group-hover/card:text-shop-700">
                     {product.name}
                 </h3>
                 {product.description ? (
@@ -271,7 +281,7 @@ const MarketplaceProductCard = ({
                             <span
                                 key={variant.id}
                                 title={variant.sku}
-                                className="max-w-[9rem] truncate rounded-full border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-600"
+                                className="max-w-[9rem] truncate rounded-full border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-600 transition-colors group-hover/card:border-shop-200"
                             >
                                 {variant.name}
                             </span>
@@ -283,95 +293,80 @@ const MarketplaceProductCard = ({
                         ) : null}
                     </div>
                 ) : null}
-                <div className="mt-auto flex flex-col gap-2 pt-1">
-                    {averageRating !== null ? (
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <StarRating rating={averageRating} />
-                            <span className="text-xs font-semibold text-gray-700">
-                                {averageRating.toFixed(1)}
-                            </span>
-                            <span className="text-xs text-gray-400">
-                                ({reviews.length} review{reviews.length === 1 ? '' : 's'})
-                            </span>
-                        </span>
-                    ) : (
-                        <span className="text-xs text-gray-400">
-                            No reviews yet
-                        </span>
-                    )}
-                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5">
-                        {/* Show resolved price if conditions apply, otherwise catalog price */}
-                        {hasActiveCondition && basePrice > 0 ? (
+
+                <div className="mt-auto flex flex-col gap-3 pt-1">
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        {averageRating !== null ? (
                             <>
-                                <span
-                                    className={classNames(
-                                        'text-xl font-bold',
-                                        chargePrice < basePrice ? 'text-rose-600' : 'text-gray-900',
-                                    )}
-                                >
-                                    {formatPrice(chargePrice)}
+                                <StarRating rating={averageRating} />
+                                <span className="text-xs font-semibold text-gray-700">
+                                    {averageRating.toFixed(1)}
                                 </span>
-                                {chargePrice < basePrice && (
-                                    <span className="text-sm text-gray-400 line-through me-1">
-                                        {formatPrice(basePrice)}
-                                    </span>
-                                )}
-                                {appliedConditionCode && (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-600">
-                                            <Tag aria-hidden className="h-3 w-3" />
-                                            {appliedConditionCode}
-                                        </span>
-                                        <span className="text-xs font-medium text-shop-700">
-                                            You save{' '}
-                                            {formatPrice(basePrice - chargePrice)}
-                                        </span>
-                                    </div>
-                                )}
                                 <span className="text-xs text-gray-400">
-                                    {appliedConditionCode ? `(${appliedConditionCode} applied)` : ''}
+                                    ({reviews.length} review
+                                    {reviews.length === 1 ? '' : 's'})
                                 </span>
                             </>
                         ) : (
-                            /* Original catalog price display when no active condition */
-                            <>
-                                <span
-                                    className={classNames(
-                                        'text-xl font-bold',
-                                        discount ? 'text-rose-600' : 'text-gray-900',
-                                    )}
-                                >
-                                    {formatPrice(product.price)}
-                                </span>
-                                {discount && product.originalPrice !== null ? (
-                                    <span className="text-sm text-gray-400 line-through">
-                                        {formatPrice(product.originalPrice)}
-                                    </span>
-                                ) : null}
-                                {discount && product.originalPrice !== null ? (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-600">
-                                            <Tag aria-hidden className="h-3 w-3" />
-                                            −{discount}%
-                                        </span>
-                                        <span className="text-xs font-medium text-shop-700">
-                                            You save{' '}
-                                            {formatPrice(
-                                                product.originalPrice - product.price,
-                                            )}
-                                        </span>
-                                    </div>
-                                ) : null}
-                            </>
+                            <span className="text-xs text-gray-400">
+                                No reviews yet
+                            </span>
                         )}
+                    </span>
+
+                    <div className="rounded-xl border border-gray-100 bg-gradient-to-br from-white to-gray-50/80 p-3">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                            <span
+                                className={classNames(
+                                    'text-xl font-bold tracking-tight',
+                                    onSale ? 'text-rose-600' : 'text-gray-900',
+                                )}
+                            >
+                                {formatPrice(chargePrice)}
+                            </span>
+                            {onSale && compareAt ? (
+                                <span className="text-sm text-gray-400 line-through">
+                                    {formatPrice(compareAt)}
+                                </span>
+                            ) : null}
+                            {loading ? (
+                                <span className="ml-auto text-[10px] text-gray-400">
+                                    Checking price…
+                                </span>
+                            ) : null}
+                        </div>
+                        {onSale && savings > 0 ? (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-600">
+                                    <Tag aria-hidden className="h-3 w-3" />
+                                    {hasActiveCondition && discount === null
+                                        ? 'PROMO'
+                                        : `−${discount ?? Math.round((savings / compareAt!) * 100)}%`}
+                                </span>
+                                <span className="text-[11px] font-medium text-shop-700">
+                                    Save {formatPrice(savings)}
+                                </span>
+                            </div>
+                        ) : null}
+                        {appliedConditionCode ? (
+                            <p className="mt-1 text-[11px] text-gray-500">
+                                Promo{' '}
+                                <span className="font-semibold text-shop-700">
+                                    {appliedConditionCode}
+                                </span>{' '}
+                                applied
+                            </p>
+                        ) : null}
                     </div>
                 </div>
             </div>
 
+            {/* ── Cart action ─────────────────────────────────────────────── */}
             <div {...stopCardClick}>
                 {quantity > 0 ? (
-                    <div className="flex w-full items-center justify-between rounded-lg border border-shop-100 bg-shop-50 px-2 py-1">
-                        <span className="text-xs font-medium text-shop-700">
+                    <div className="flex w-full items-center justify-between rounded-xl border border-shop-100 bg-shop-50 px-2.5 py-1.5">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold text-shop-700">
+                            <span className="h-1.5 w-1.5 rounded-full bg-shop-500" />
                             In cart
                         </span>
                         <QuantityStepper
@@ -386,6 +381,7 @@ const MarketplaceProductCard = ({
                         block
                         className={PRIMARY_BUTTON_CLASS}
                         customColorClass={PRIMARY_BUTTON}
+                        icon={<ShoppingBag aria-hidden className="h-4 w-4" />}
                         aria-label={`Add ${product.name} to cart`}
                         onClick={onAdd}
                     >

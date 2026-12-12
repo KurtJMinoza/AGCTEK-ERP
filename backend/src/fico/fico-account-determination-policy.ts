@@ -1,9 +1,9 @@
 import { BadRequestException } from '@nestjs/common'
 import {
-    FICO_TRANSACTION_KEY_CATALOG,
     type FicoTransactionKeyCatalogEntry,
 } from './fico-transaction-key.catalog'
 import { FICO_DETERMINATION_TRANSACTION_TYPE_CODES } from './fico-account-determination.constants'
+import { ficoCatalogEntryForLogicalKey } from './fico-phase02-enterprise-keys.policy'
 
 /**
  * Deterministic precedence (highest wins first):
@@ -31,12 +31,24 @@ const KEY_DEFAULT_TRANSACTION_TYPE: Record<string, string> = {
     PAYMENT_CLEARING: 'PAYMENT_CLEARING',
     CUSTOMER_RECON: 'ACCOUNTS_RECEIVABLE',
     ACCOUNTS_RECEIVABLE: 'ACCOUNTS_RECEIVABLE',
+    CONTRACT_ASSET: 'CONTRACT_ASSET',
     CASH_ON_HAND: 'CUSTOMER_PAYMENT',
     BANK_ACCOUNT: 'CUSTOMER_PAYMENT',
     PETTY_CASH: 'CASH_MANAGEMENT',
     BANK_CLEARING: 'BANK_SETTLEMENT',
     CASH_IN_TRANSIT: 'BANK_SETTLEMENT',
     BANK_CHARGES: 'BANK_SETTLEMENT',
+    MARKETPLACE_COMMISSION: 'BANK_SETTLEMENT',
+    MARKETPLACE_SERVICE_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_TRANSACTION_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_PAYMENT_PROCESSING: 'BANK_SETTLEMENT',
+    MARKETPLACE_AFFILIATE_COMMISSION: 'BANK_SETTLEMENT',
+    MARKETPLACE_SHIPPING_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_PROMOTIONAL_FEE: 'BANK_SETTLEMENT',
+    MARKETPLACE_SUPPORT_PROGRAM: 'BANK_SETTLEMENT',
+    MARKETPLACE_OTHER_DEDUCTION: 'BANK_SETTLEMENT',
+    MARKETPLACE_FEES_PAYABLE: 'BANK_SETTLEMENT',
+    MARKETPLACE_PREPAID_ADVERTISING: 'BANK_SETTLEMENT',
     INTEREST_INCOME: 'INTEREST',
     INTEREST_EXPENSE: 'INTEREST',
     FX_GAIN: 'FX_REVALUATION',
@@ -65,6 +77,63 @@ const KEY_DEFAULT_TRANSACTION_TYPE: Record<string, string> = {
     PRODUCTION_ISSUE: 'PRODUCTION_ISSUE',
     PRODUCTION_RECEIPT: 'PRODUCTION_RECEIPT',
     PRODUCTION_SCRAP: 'PRODUCTION_SCRAP',
+    INVENTORY_REVALUATION: 'INVENTORY_REVALUATION',
+    INVENTORY: 'GOODS_RECEIPT',
+    INVENTORY_WRITEOFF: 'INVENTORY_WRITE_OFF',
+    CONSUMPTION_EXPENSE: 'INVENTORY_DECREASE',
+    MATERIAL_CONSUMPTION: 'INVENTORY_DECREASE',
+    PURCHASE_DISCOUNT: 'SUPPLIER_INVOICE',
+    PURCHASE_EXPENSE: 'SUPPLIER_INVOICE',
+    NONRECOVERABLE_TAX: 'SUPPLIER_INVOICE',
+    FREIGHT_IN: 'GOODS_RECEIPT',
+    GR_IR_ADJUSTMENT: 'GR_IR_CLEARING',
+    GRIR_ADJUSTMENT: 'GR_IR_CLEARING',
+    WITHHOLDING_TAX: 'SUPPLIER_INVOICE',
+    SUPPLIER_REFUND: 'SUPPLIER_RETURN',
+    AP_ADJUSTMENT: 'SUPPLIER_INVOICE',
+    CUSTOMER_ADVANCE: 'CUSTOMER_PAYMENT',
+    SALES_DISCOUNT: 'SALES_DISCOUNT',
+    CUSTOMER_REFUND: 'SALES_RETURN',
+    BAD_DEBT_EXPENSE: 'CUSTOMER_BILLING',
+    DOUBTFUL_ACCOUNT_ALLOWANCE: 'CUSTOMER_BILLING',
+    SALES_RETURN: 'SALES_RETURN',
+    CASH_SALES: 'CUSTOMER_PAYMENT',
+    CARD_SETTLEMENT: 'PAYMENT_CLEARING',
+    EWALLET_SETTLEMENT: 'PAYMENT_CLEARING',
+    WITHHOLDING_PAYABLE: 'SUPPLIER_INVOICE',
+    WITHHOLDING_RECEIVABLE: 'CUSTOMER_BILLING',
+    ROUNDING_DIFFERENCE: 'CUSTOMER_BILLING',
+    FX_GAIN_LOSS: 'FX_REVALUATION',
+    INPUT_VAT: 'SUPPLIER_INVOICE',
+    OUTPUT_VAT: 'OUTPUT_TAX',
+    AP_RECON: 'SUPPLIER_INVOICE',
+    AR_RECON: 'ACCOUNTS_RECEIVABLE',
+    GRIR: 'GR_IR_CLEARING',
+    CASH: 'CUSTOMER_PAYMENT',
+    BANK: 'CUSTOMER_PAYMENT',
+}
+
+/** Some logical keys are shared across modules, but their rule transaction
+ * types must stay inside the owning module's transaction type catalogue. */
+const SOURCE_MODULE_TRANSACTION_TYPE_OVERRIDES: Record<
+    string,
+    Record<string, string>
+> = {
+    SD: {
+        BANK_CLEARING: 'PAYMENT_CLEARING',
+        BANK_CHARGES: 'PAYMENT_CLEARING',
+        MARKETPLACE_COMMISSION: 'PAYMENT_CLEARING',
+        MARKETPLACE_SERVICE_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_TRANSACTION_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_PAYMENT_PROCESSING: 'PAYMENT_CLEARING',
+        MARKETPLACE_AFFILIATE_COMMISSION: 'PAYMENT_CLEARING',
+        MARKETPLACE_SHIPPING_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_PROMOTIONAL_FEE: 'PAYMENT_CLEARING',
+        MARKETPLACE_SUPPORT_PROGRAM: 'PAYMENT_CLEARING',
+        MARKETPLACE_OTHER_DEDUCTION: 'PAYMENT_CLEARING',
+        MARKETPLACE_FEES_PAYABLE: 'PAYMENT_CLEARING',
+        MARKETPLACE_PREPAID_ADVERTISING: 'PAYMENT_CLEARING',
+    },
 }
 
 /** Expected G/L account types per catalogue accounting category (not code patterns). */
@@ -74,10 +143,12 @@ export const FICO_ACCOUNTING_CATEGORY_GL_TYPES: Record<string, readonly string[]
     VARIANCE: ['EXPENSE', 'ASSET', 'LIABILITY'],
     REVENUE: ['REVENUE'],
     COGS: ['EXPENSE'],
+    EXPENSE: ['EXPENSE'],
     TAX: ['ASSET', 'LIABILITY'],
     CASH: ['ASSET'],
     RECEIVABLE: ['ASSET'],
     PAYABLE: ['LIABILITY'],
+    LIABILITY: ['LIABILITY'],
     TREASURY: ['ASSET', 'LIABILITY'],
     EQUITY: ['EQUITY'],
     ASSET: ['ASSET'],
@@ -86,8 +157,7 @@ export const FICO_ACCOUNTING_CATEGORY_GL_TYPES: Record<string, readonly string[]
 export function ficoCatalogEntryForKey(
     transactionKey: string,
 ): FicoTransactionKeyCatalogEntry | undefined {
-    const code = transactionKey.trim().toUpperCase()
-    return FICO_TRANSACTION_KEY_CATALOG.find((entry) => entry.code === code)
+    return ficoCatalogEntryForLogicalKey(transactionKey)
 }
 
 export function ficoResolveTransactionTypeForKey(
@@ -105,6 +175,10 @@ export function ficoResolveTransactionTypeForKey(
         return type
     }
     const code = transactionKey.trim().toUpperCase()
+    const moduleOverride = SOURCE_MODULE_TRANSACTION_TYPE_OVERRIDES[
+        sourceModule.trim().toUpperCase()
+    ]?.[code]
+    if (moduleOverride) return moduleOverride
     const mapped = KEY_DEFAULT_TRANSACTION_TYPE[code]
     if (mapped) return mapped
     if ((FICO_DETERMINATION_TRANSACTION_TYPE_CODES as readonly string[]).includes(code)) {
@@ -119,9 +193,9 @@ export function ficoAssertSourceModuleSupportsKey(
     entry: FicoTransactionKeyCatalogEntry,
     sourceModule: string,
 ) {
-    const module = sourceModule.trim().toUpperCase()
+    const normalizedModule = sourceModule.trim().toUpperCase()
     const allowed = entry.supportedSourceModules.map((m) => m.toUpperCase())
-    if (!allowed.includes(module)) {
+    if (!allowed.includes(normalizedModule)) {
         throw new BadRequestException(
             `Transaction key ${entry.code} is not enabled for source module ${sourceModule}.`,
         )
@@ -153,6 +227,21 @@ export function ficoPreferredSideForCategory(
         return 'CREDIT'
     }
     return 'DEBIT'
+}
+
+/** Paired postings validate the account role on each side of the journal. */
+export function ficoAccountingCategoryForLine(
+    entry: FicoTransactionKeyCatalogEntry,
+    side: string,
+): string {
+    const category = entry.accountingCategory.toUpperCase()
+    if (category === 'COGS' || category === 'INVENTORY') {
+        const inventoryOnDebit = entry.inventorySide === 'DEBIT_INVENTORY'
+        if (side === 'DEBIT') return inventoryOnDebit ? 'INVENTORY' : 'COGS'
+        return inventoryOnDebit ? 'COGS' : 'INVENTORY'
+    }
+    if (category === 'REVENUE' && side === 'DEBIT') return 'RECEIVABLE'
+    return category
 }
 
 export function ficoRuleLineSignature(

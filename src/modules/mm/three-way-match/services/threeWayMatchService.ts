@@ -1,5 +1,11 @@
 import ErpAxiosBase from '@/services/axios/ErpAxiosBase'
-import type { SupplierInvoice, MatchException, ListMeta } from '../types'
+import type {
+    SupplierInvoice,
+    MatchException,
+    ListMeta,
+    MatchPreviewResult,
+    SupplierInvoiceAttachment,
+} from '../types'
 
 const BASE = '/mm/three-way-match'
 
@@ -32,9 +38,9 @@ export const threeWayMatchService = {
         ).then((r) => r.data),
 
     matchPreview: (id: string) =>
-        ErpAxiosBase.get(`${BASE}/invoices/${id}/match-preview`).then(
-            (r) => r.data,
-        ),
+        ErpAxiosBase.get<MatchPreviewResult>(
+            `${BASE}/invoices/${id}/match-preview`,
+        ).then((r) => r.data),
 
     runMatch: (id: string) =>
         ErpAxiosBase.post<SupplierInvoice>(
@@ -46,6 +52,22 @@ export const threeWayMatchService = {
         ErpAxiosBase.post<SupplierInvoice>(
             `${BASE}/invoices/${id}/approve`,
             data ?? {},
+        ).then((r) => r.data),
+
+    listAttachments: (invoiceId: string) =>
+        ErpAxiosBase.get<SupplierInvoiceAttachment[]>(
+            `${BASE}/invoices/${invoiceId}/attachments`,
+        ).then((r) => r.data),
+
+    uploadAttachment: (invoiceId: string, data: Record<string, unknown>) =>
+        ErpAxiosBase.post<SupplierInvoiceAttachment>(
+            `${BASE}/invoices/${invoiceId}/attachments`,
+            data,
+        ).then((r) => r.data),
+
+    removeAttachment: (invoiceId: string, attachmentId: string) =>
+        ErpAxiosBase.delete(
+            `${BASE}/invoices/${invoiceId}/attachments/${attachmentId}`,
         ).then((r) => r.data),
 
     listExceptions: (params?: Record<string, unknown>) =>

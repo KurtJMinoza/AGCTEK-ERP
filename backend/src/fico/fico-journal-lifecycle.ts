@@ -100,6 +100,12 @@ export function resolveReversalDocumentType(originalDocumentType: string | null)
         case 'AP_ADVANCE':
         case 'AP_OPENING_BALANCE':
             return { documentType: 'AP_REVERSAL', numberingKey: 'AP_REVERSAL' }
+        case 'AR_CLEARING':
+        case 'AR_CREDIT_MEMO':
+        case 'AR_DEBIT_MEMO':
+        case 'AR_ADVANCE':
+        case 'AR_WRITE_OFF':
+            return { documentType: 'AR_REVERSAL', numberingKey: 'AR_REVERSAL' }
         default:
             return { documentType: 'JOURNAL', numberingKey: 'JOURNAL_REVERSAL' }
     }

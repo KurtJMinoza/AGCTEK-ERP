@@ -501,7 +501,11 @@ export class InventoryPostingService {
         if (dto.sourceBinId) await this.validateBin(dto.sourceBinId, dto.warehouseId)
         if (dto.destinationBinId) await this.validateBin(dto.destinationBinId, dto.warehouseId)
         await this.validateUom(dto.uomId)
-        if (material.batchManaged && !dto.batchId) {
+        if (
+            material.batchManaged &&
+            !dto.batchId &&
+            !(dto.allowUnbatchedBatchManaged && dto.sourceModule === 'STOCK_OPS' && dto.sourceDocumentType === 'GOODS_ISSUE')
+        ) {
             throw new BadRequestException('Batch ID is required for batch-managed material')
         }
         if (dto.batchId) await this.validateBatch(dto.batchId, dto.materialId)
@@ -780,8 +784,23 @@ export class InventoryPostingService {
         const batch = await this.prisma.mmBatch.findFirst({
             where: { id: batchId, materialId, deletedAt: null },
         })
-        if (!batch) throw new BadRequestException('Batch not found or does not belong to material')
-        return batch
+        if (batch) return batch
+
+        const referenced = await this.prisma.mmBatch.findUnique({
+            where: { id: batchId },
+            select: { batchNumber: true, materialId: true, deletedAt: true },
+        })
+        if (!referenced) {
+            throw new BadRequestException(`Batch ${batchId} was not found.`)
+        }
+        if (referenced.deletedAt) {
+            throw new BadRequestException(
+                `Batch ${referenced.batchNumber} is inactive in MM. Restore it or correct the package batch assignment before posting stock.`,
+            )
+        }
+        throw new BadRequestException(
+            `Batch ${referenced.batchNumber} belongs to another material. Correct the package batch assignment before posting stock.`,
+        )
     }
 
     private async validateSerial(serialId: string, materialId: string) {

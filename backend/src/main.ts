@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { loadEnvFile } from 'node:process'
 import { NestFactory } from '@nestjs/core'
 import { ValidationPipe } from '@nestjs/common'
 import { IoAdapter } from '@nestjs/platform-socket.io'
@@ -7,6 +10,14 @@ import {
 } from '@nestjs/platform-fastify'
 import multipart from '@fastify/multipart'
 import { AppModule } from './app.module'
+
+/**
+ * PM2 starts the API from its compiled entry point and does not load backend/.env
+ * automatically. Load it before AppModule initializes Prisma and other services.
+ * Existing process environment variables remain authoritative.
+ */
+const backendEnvPath = join(__dirname, '..', '.env')
+if (existsSync(backendEnvPath)) loadEnvFile(backendEnvPath)
 
 async function bootstrap() {
     const app = await NestFactory.create<NestFastifyApplication>(

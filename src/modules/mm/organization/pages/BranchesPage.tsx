@@ -3,6 +3,8 @@
 import { useCallback, useMemo, useState } from 'react'
 import type { ColumnDef } from '@/components/shared/DataTable'
 import StatusBadge from '@/components/shared/StatusBadge'
+import CompanyLogo from '@/components/shared/CompanyLogo'
+import { OrgCompanyCell } from '../components/organizationTableUi'
 import RefCrudPage from '@/modules/mm/material-master/components/RefCrudPage'
 import type { RefCrudField } from '@/modules/mm/material-master/components/RefCrudPage'
 import { orgService } from '@/modules/mm/material-master/services/referenceService'
@@ -60,7 +62,21 @@ const BranchesPage = () => {
         () => [
             { header: 'Code', accessorKey: 'code', size: 120, cell: ({ row }) => <span className="font-mono text-xs font-semibold">{row.original.code}</span> },
             { header: 'Name', accessorKey: 'name', size: 180 },
-            { header: 'Company', id: 'company', size: 180, cell: ({ row }) => row.original.company?.name ?? '—' },
+            {
+                header: 'Company',
+                id: 'company',
+                size: 220,
+                cell: ({ row }) => {
+                    const company = row.original.company
+                    return (
+                        <OrgCompanyCell
+                            code={company?.code ?? '—'}
+                            name={company?.name ?? '—'}
+                            logoUrl={company?.logoUrl}
+                        />
+                    )
+                },
+            },
             {
                 header: 'Status',
                 accessorKey: 'status',
@@ -91,6 +107,10 @@ const BranchesPage = () => {
             deleteItem={orgService.deleteBranch}
             getItemLabel={(item) => `${item.code} — ${item.name}`}
             prepareFormOpen={prepareFormOpen}
+            headerIcon={<CompanyLogo className="h-8 w-8" />}
+            animatedTable
+            integrateBreadcrumbs
+            tableMinWidthClass="min-w-[760px]"
         />
     )
 }

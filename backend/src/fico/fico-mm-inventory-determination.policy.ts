@@ -27,6 +27,14 @@ export const FICO_MM_EVENT_TRANSACTION_KEYS: ReadonlyArray<{
             payload.issuePurpose === 'SALES' ? 'GI_COGS' : 'CONSUMPTION_EXPENSE',
     },
     {
+        eventTypes: [
+            'CustomerReturnRestocked',
+            'CustomerReturnPosted',
+            'CustomerReturnReversed',
+        ],
+        resolve: () => 'SALES_RETURN',
+    },
+    {
         eventTypes: ['DisposalReversed'],
         resolve: () => 'INVENTORY_LOSS',
     },
@@ -55,6 +63,7 @@ export const FICO_MM_KEY_TO_TRANSACTION_TYPE: Record<string, string> = {
     INVENTORY: 'GOODS_RECEIPT',
     GI_COGS: 'INVENTORY_CONSUMPTION',
     COGS: 'INVENTORY_CONSUMPTION',
+    SALES_RETURN: 'SALES_RETURN',
     CONSUMPTION_EXPENSE: 'INVENTORY_DECREASE',
     GI_EXPENSE: 'INVENTORY_DECREASE',
     INVENTORY_GAIN: 'INVENTORY_INCREASE',
@@ -66,6 +75,7 @@ export const FICO_MM_KEY_TO_TRANSACTION_TYPE: Record<string, string> = {
     FREIGHT_CLEARING: 'GOODS_RECEIPT',
     PURCHASE_VARIANCE: 'SUPPLIER_INVOICE',
     PRICE_VARIANCE: 'SUPPLIER_INVOICE',
+    INVENTORY_REVALUATION: 'INVENTORY_REVALUATION',
 }
 
 /**
@@ -95,6 +105,12 @@ export const FICO_MM_POSTING_ROLE_GUIDE: ReadonlyArray<{
         transactionKey: 'GI_COGS',
         debitRole: 'COGS',
         creditRole: 'INVENTORY',
+    },
+    {
+        scenario: 'Customer sales return restock',
+        transactionKey: 'SALES_RETURN',
+        debitRole: 'INVENTORY',
+        creditRole: 'COGS',
     },
     {
         scenario: 'Inventory shortage',
@@ -145,6 +161,15 @@ export function ficoResolveMmTransactionKey(
             payload.issuePurpose === 'SALES' ? 'GI_COGS' : 'CONSUMPTION_EXPENSE',
         )
     }
+    if (
+        [
+            'CustomerReturnRestocked',
+            'CustomerReturnPosted',
+            'CustomerReturnReversed',
+        ].includes(payload.eventType)
+    ) {
+        return ficoCanonicalMmTransactionKey('SALES_RETURN')
+    }
     if (payload.eventType === 'DisposalReversed') {
         return ficoCanonicalMmTransactionKey('INVENTORY_LOSS')
     }
@@ -152,6 +177,9 @@ export function ficoResolveMmTransactionKey(
     if (effects.has('INVENTORY_LOSS')) return ficoCanonicalMmTransactionKey('INVENTORY_LOSS')
     if (effects.has('LANDED_COST')) return ficoCanonicalMmTransactionKey('LANDED_COST')
     if (effects.has('PRICE_VARIANCE')) return ficoCanonicalMmTransactionKey('PURCHASE_VARIANCE')
+    if (effects.has('INVENTORY_REVALUATION')) {
+        return ficoCanonicalMmTransactionKey('INVENTORY_REVALUATION')
+    }
     if (effects.has('INVENTORY_ADJUSTMENT')) {
         const increase = payload.lines.some((line) =>
             line.movementType.toUpperCase().includes('IN'),
@@ -171,6 +199,8 @@ export function ficoMmEventReversesPostingDirection(
         'GoodsReceiptReversed',
         'SupplierReturnPosted',
         'GoodsIssueReversed',
+        // SALES_RETURN already Dr Inv / Cr COGS; reverse undoes that direction.
+        'CustomerReturnReversed',
         'DisposalReversed',
     ].includes(payload.eventType)
 }

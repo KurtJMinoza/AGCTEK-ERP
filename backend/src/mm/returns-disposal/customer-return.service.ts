@@ -3,6 +3,7 @@ import {
     BadRequestException,
     NotFoundException,
     Inject,
+    Optional,
     forwardRef,
 } from '@nestjs/common'
 import { EventEmitter2 } from '@nestjs/event-emitter'
@@ -10,7 +11,11 @@ import { Prisma } from '@prisma/client'
 import { PrismaService } from '../../prisma/prisma.service'
 import { PermissionsService } from '../../permissions/permissions.service'
 import { InventoryPostingService } from '../inventory/inventory-posting.service'
+import { MmDomainEventsService } from '../common/mm-domain-events.service'
+import { MmPostingPeriodGuard } from '../integration/fico/mm-posting-period.guard'
 import { postingKey } from '../common/idempotency.util'
+import { MmAccountingEventService } from '../common/mm-accounting-event.service'
+import { MM_ACCOUNTING_EFFECT_HINTS } from '../common/mm-accounting-event.types'
 import { ReturnsDisposalConfigService } from './returns-disposal-config.service'
 import { DisposalService } from './disposal.service'
 import {
@@ -86,8 +91,12 @@ export class CustomerReturnService {
         private configService: ReturnsDisposalConfigService,
         @Inject(forwardRef(() => DisposalService))
         private disposalService: DisposalService,
-        private events: EventEmitter2,
+        private domainEvents: MmDomainEventsService,
+        private periodGuard: MmPostingPeriodGuard,
         private permissions: PermissionsService,
+        private accountingEvents: MmAccountingEventService,
+        /** Optional so Nest/tests without EventEmitter2 still construct; restock dispatch needs it. */
+        @Optional() private readonly events?: EventEmitter2,
     ) {}
 
     async create(dto: CreateCustomerReturnDto) {
@@ -593,6 +602,8 @@ export class CustomerReturnService {
             throw new BadRequestException('Duplicate customer return posting blocked')
         }
 
+        await this.periodGuard.assertCanPost(doc.companyId, new Date())
+
         const now = new Date().toISOString()
 
         for (const line of doc.lines) {
@@ -686,34 +697,65 @@ export class CustomerReturnService {
             }
         }
 
-        await this.prisma.mmAccountingEvent.create({
-            data: {
-                eventType: 'CUSTOMER_RETURN_COMPLETED',
-                sourceModule: 'RETURNS_DISPOSAL',
-                documentType: 'CUSTOMER_RETURN',
-                documentId: doc.id,
-                companyId: doc.companyId,
-                payload: {
-                    returnNumber: doc.returnNumber,
-                    lines: doc.lines.map((l) => ({
-                        materialId: l.materialId,
-                        quantity: Number(l.quantity),
-                        disposition: l.disposition,
-                    })),
-                },
-                status: 'PENDING',
-            },
+        const postedDoc = await this.prisma.mmCustomerReturn.findUnique({
+            where: { id },
+            include: DETAIL_INCLUDE,
         })
-        this.events.emit('accounting.entry.requested', {
-            sourceModule: 'RETURNS_DISPOSAL',
-            documentType: 'CUSTOMER_RETURN',
-            documentId: doc.id,
-            companyId: doc.companyId,
-        })
+        const accountingLines = (postedDoc?.lines ?? []).filter(
+            (l) => l.dispositionStatus === 'POSTED' && l.inventoryTxnId,
+        )
+        // FICO SALES_RETURN inventory/COGS leg — RESTOCK only (never dual-post with CustomerReturnPosted).
+        await this.emitRestockAccounting(postedDoc ?? doc)
+        if (accountingLines.length > 0) {
+            const references: Array<{ entityType: string; entityId: string }> = []
+            if (postedDoc?.sdSalesReturnId) {
+                references.push({
+                    entityType: 'SD_SALES_RETURN',
+                    entityId: postedDoc.sdSalesReturnId,
+                })
+            }
+            if (postedDoc?.damageReportId) {
+                references.push({
+                    entityType: 'SCM_DAMAGE_REPORT',
+                    entityId: postedDoc.damageReportId,
+                })
+            }
+            // Domain outbox for SD/traceability — non-RESTOCK lines only so FICO is not dual-written.
+            const domainLines = accountingLines.filter((l) => l.disposition !== 'RESTOCK')
+            if (domainLines.length > 0) {
+                await this.domainEvents.customerReturnPosted({
+                    companyId: doc.companyId,
+                    returnId: doc.id,
+                    payload: {
+                        returnNumber: doc.returnNumber,
+                        warehouseId: doc.warehouseId,
+                        postingDate: now,
+                        sdSalesReturnId: postedDoc?.sdSalesReturnId ?? null,
+                        customerRef: doc.customerRef,
+                        lines: domainLines.map((l) => ({
+                            materialId: l.materialId,
+                            warehouseId: doc.warehouseId,
+                            movementType: 'RETURN_IN',
+                            quantity: Number(l.quantity),
+                            unitCost: Number(l.unitCost),
+                            totalCost: Number(l.unitCost) * Number(l.quantity),
+                            inventoryTxnId: l.inventoryTxnId,
+                            disposition: l.disposition,
+                        })),
+                    },
+                    documentReferences: references.length ? references : undefined,
+                })
+            }
+        }
 
         const updated = await this.prisma.mmCustomerReturn.update({
             where: { id },
-            data: { status: 'CLOSED' },
+            data: {
+                status: 'CLOSED',
+                accountingPostingStatus: accountingLines.length
+                    ? 'PENDING_ACCOUNTING'
+                    : 'NOT_FINANCIALLY_RELEVANT',
+            },
             include: DETAIL_INCLUDE,
         })
         await this.audit(
@@ -761,21 +803,54 @@ export class CustomerReturnService {
             })
         }
 
-        await this.prisma.mmAccountingEvent.create({
-            data: {
-                eventType: 'CUSTOMER_RETURN_REVERSED',
-                sourceModule: 'RETURNS_DISPOSAL',
-                documentType: 'CUSTOMER_RETURN',
-                documentId: doc.id,
-                companyId: doc.companyId,
-                payload: { returnNumber: doc.returnNumber },
-                status: 'PENDING',
-            },
+        const reversalLines = doc.lines.filter(
+            (l) => l.dispositionStatus === 'POSTED' && l.inventoryTxnId,
+        )
+        // Financial undo: reverse the restock journal in FICO (never edit POSTED lines).
+        this.events?.emit('accounting.entry.requested', {
+            schemaVersion: 'v2',
+            eventType: 'CustomerReturnReversed',
+            companyId: doc.companyId,
+            documentType: 'CUSTOMER_RETURN',
+            documentId: doc.id,
+            sourceModule: 'RETURNS_DISPOSAL',
+            accountingEffects: [MM_ACCOUNTING_EFFECT_HINTS.REVERSAL],
+            lines: [],
+            financiallyRelevant: false,
+            returnNumber: doc.returnNumber,
+            idempotencyKey: `CustomerReturnReversed:CUSTOMER_RETURN:${doc.id}`,
         })
+        // Domain outbox for non-RESTOCK reversal consumers (RESTOCK undo is the FICO emit above).
+        const domainReversalLines = reversalLines.filter((l) => l.disposition !== 'RESTOCK')
+        if (domainReversalLines.length) {
+            await this.domainEvents.customerReturnReversed({
+                companyId: doc.companyId,
+                returnId: doc.id,
+                payload: {
+                    returnNumber: doc.returnNumber,
+                    warehouseId: doc.warehouseId,
+                    postingDate: new Date().toISOString(),
+                    lines: domainReversalLines.map((l) => ({
+                        materialId: l.materialId,
+                        warehouseId: doc.warehouseId,
+                        movementType: 'RETURN_IN_REVERSAL',
+                        quantity: Number(l.quantity),
+                        unitCost: Number(l.unitCost),
+                        totalCost: Number(l.unitCost) * Number(l.quantity),
+                        inventoryTxnId: l.inventoryTxnId,
+                    })),
+                },
+            })
+        }
 
         const updated = await this.prisma.mmCustomerReturn.update({
             where: { id },
-            data: { status: 'REVERSED' },
+            data: {
+                status: 'REVERSED',
+                accountingPostingStatus: reversalLines.length
+                    ? 'PENDING_ACCOUNTING'
+                    : doc.accountingPostingStatus,
+            },
             include: DETAIL_INCLUDE,
         })
         await this.audit(
@@ -917,6 +992,68 @@ export class CustomerReturnService {
             where: { legacyCustomerReturnId: doc.id },
             data: { intakePostedAt: new Date() },
         })
+    }
+
+    /**
+     * RESTOCK inventory leg → FICO SALES_RETURN (Dr Inventory / Cr COGS at cost).
+     * SCRAP uses Disposal/ScrapPosted → INVENTORY_SHRINKAGE. REFUND_ONLY has no MM journal.
+     */
+    private async emitRestockAccounting(
+        doc: Awaited<ReturnType<CustomerReturnService['findOneOrFail']>>,
+    ) {
+        const restockLines = doc.lines.filter((line) => {
+            if (line.disposition !== 'RESTOCK') return false
+            const qty = Number(line.quantity)
+            const unitCost = Number(line.unitCost)
+            return qty > 0 && unitCost >= 0 && qty * unitCost > 0
+        })
+        if (!restockLines.length) return
+
+        const idempotencyKey =
+            this.accountingEvents.buildIdempotencyKey(
+                'CustomerReturnRestocked',
+                'CUSTOMER_RETURN',
+                doc.id,
+            )
+
+        const record = await this.prisma.$transaction(async (tx) =>
+            this.accountingEvents.recordStandalone(tx, {
+                eventType: 'CustomerReturnRestocked',
+                sourceModule: 'RETURNS_DISPOSAL',
+                documentType: 'CUSTOMER_RETURN',
+                documentId: doc.id,
+                companyId: doc.companyId,
+                postingDate: new Date(),
+                idempotencyKey,
+                accountingEffects: [
+                    MM_ACCOUNTING_EFFECT_HINTS.INVENTORY_INCREASE,
+                    MM_ACCOUNTING_EFFECT_HINTS.COGS_EXPENSE,
+                ],
+                lines: restockLines.map((line) => ({
+                    materialId: line.materialId,
+                    warehouseId: doc.warehouseId,
+                    movementType: 'RETURN_IN',
+                    quantity: Number(line.quantity),
+                    unitCost: Number(line.unitCost),
+                    totalCost: Number(line.quantity) * Number(line.unitCost),
+                })),
+                financiallyRelevant: true,
+                extraPayload: {
+                    returnNumber: doc.returnNumber,
+                    sdReturnRequestRef: doc.sdReturnRequestRef ?? null,
+                    sdSalesReturnId: doc.sdSalesReturnId ?? null,
+                    dispositions: restockLines.map((line) => ({
+                        lineId: line.id,
+                        disposition: line.disposition,
+                    })),
+                },
+            }),
+        )
+
+        const payload = this.accountingEvents.toDispatchPayload(record)
+        if (payload) {
+            this.events?.emit('accounting.entry.requested', payload)
+        }
     }
 
     /**

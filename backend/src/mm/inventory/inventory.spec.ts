@@ -87,7 +87,7 @@ const mockPrisma: any = {
     warehouse: { findFirst: jest.fn() },
     wmStorageBin: { findFirst: jest.fn() },
     mmUom: { findFirst: jest.fn() },
-    mmBatch: { findFirst: jest.fn() },
+    mmBatch: { findFirst: jest.fn(), findUnique: jest.fn() },
     mmSerialNumber: { findFirst: jest.fn() },
     $transaction: jest.fn(),
 }
@@ -372,6 +372,26 @@ describe('Inventory Ledger Engine', () => {
                 baseDto({ batchId: 'batch-1' }),
             )
             expect(result).toBeDefined()
+        })
+
+        it('should explain when a package references an inactive batch', async () => {
+            mockPrisma.mmMaterial.findFirst.mockResolvedValue(
+                activeMaterial({ batchManaged: true }),
+            )
+            mockPrisma.mmBatch.findFirst.mockResolvedValue(null)
+            mockPrisma.mmBatch.findUnique.mockResolvedValue({
+                batchNumber: 'BATCH-MAT-000028-20261205',
+                materialId: 'mat-1',
+                deletedAt: new Date('2026-12-07T00:00:00.000Z'),
+            })
+
+            await expect(
+                service.postTransaction(
+                    baseDto({ movementType: 'ISSUE', batchId: 'batch-deleted' }),
+                ),
+            ).rejects.toThrow(
+                'Batch BATCH-MAT-000028-20261205 is inactive in MM. Restore it or correct the package batch assignment before posting stock.',
+            )
         })
     })
 

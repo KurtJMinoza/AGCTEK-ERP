@@ -93,6 +93,7 @@ const ProductCatalogTableSection = ({
 }: ProductCatalogTableSectionProps) => {
     const { canCreate, canUpdate, canDelete } = useResourceAccess('sd.product-catalog')
     const [filterOpen, setFilterOpen] = useState(false)
+    const [categoryFilter, setCategoryFilter] = useState('all')
     const [page, setPage] = useState(1)
     const [pageSize, setPageSize] = useState(10)
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -140,8 +141,41 @@ const ProductCatalogTableSection = ({
         }
     }, [products])
 
+    /** Category-only filter: options come from the categories actually loaded. */
+    const categoryOptions = useMemo<FilterOption[]>(() => {
+        const names = new Set<string>()
+        for (const product of products) {
+            const name = product.category?.trim()
+            if (name) names.add(name)
+        }
+        return [
+            { value: 'all', label: 'All categories' },
+            ...[...names]
+                .sort((a, b) => a.localeCompare(b))
+                .map((name) => ({ value: name, label: name })),
+        ]
+    }, [products])
+
+    // A company/status/search change can remove the selected category. Treat it
+    // as "all" instead of resetting state during render or in an effect.
+    const effectiveCategory = categoryOptions.some(
+        (option) => option.value === categoryFilter,
+    )
+        ? categoryFilter
+        : 'all'
+
+    const categoryFilteredProducts = useMemo(
+        () =>
+            effectiveCategory === 'all'
+                ? products
+                : products.filter(
+                      (product) => product.category === effectiveCategory,
+                  ),
+        [effectiveCategory, products],
+    )
+
     const sortedProducts = useMemo(() => {
-        const rows = [...products]
+        const rows = [...categoryFilteredProducts]
         if (!sort.key || !sort.order) return rows
         const dir = sort.order === 'desc' ? -1 : 1
         const compareString = (a: string, b: string) => a.localeCompare(b) * dir
@@ -178,7 +212,7 @@ const ProductCatalogTableSection = ({
             }
         })
         return rows
-    }, [products, sort, stockByProductId])
+    }, [categoryFilteredProducts, sort, stockByProductId])
 
     const total = sortedProducts.length
     const pagedProducts = useMemo(() => {
@@ -333,6 +367,24 @@ const ProductCatalogTableSection = ({
                 },
             },
             {
+                id: 'expiry',
+                header: 'Expiry',
+                enableSorting: false,
+                size: 112,
+                minSize: 96,
+                meta: { className: 'hidden lg:table-cell' },
+                cell: ({ row }) => {
+                    const v =
+                        variantsSummary[row.original.id]?.displayExpiryDate ??
+                        stockByProductId[row.original.id]?.primaryProductExpiry
+                    return v ? (
+                        <span className="font-mono text-xs">{v}</span>
+                    ) : (
+                        <span className="text-xs text-gray-400">—</span>
+                    )
+                },
+            },
+            {
                 id: 'badge',
                 header: 'Badge',
                 enableSorting: true,
@@ -445,7 +497,10 @@ const ProductCatalogTableSection = ({
                         icon={<HiOutlineUpload className="text-lg rotate-180" />}
                         disabled={!products.length}
                         onClick={() =>
-                            downloadProductCatalogCsv(products, stockByProductId)
+                            downloadProductCatalogCsv(
+                                sortedProducts,
+                                stockByProductId,
+                            )
                         }
                     >
                         Export
@@ -481,13 +536,24 @@ const ProductCatalogTableSection = ({
                 </div>
             </div>
 
-            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_auto]">
+            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_14rem_auto]">
                 <Input
                     prefix={<HiOutlineSearch className="text-lg text-gray-400" />}
                     placeholder="Search products…"
                     value={searchInput}
                     onChange={(e) => {
                         onSearchInputChange(e.target.value)
+                        setPage(1)
+                    }}
+                />
+                <Select<FilterOption>
+                    aria-label="Filter by category"
+                    options={categoryOptions}
+                    value={categoryOptions.find(
+                        (option) => option.value === effectiveCategory,
+                    )}
+                    onChange={(option) => {
+                        setCategoryFilter(option?.value ?? 'all')
                         setPage(1)
                     }}
                 />
@@ -515,6 +581,7 @@ const ProductCatalogTableSection = ({
                             )}
                             onChange={(option) => {
                                 onCompanyFilterChange(option?.value ?? 'all')
+                                setCategoryFilter('all')
                                 setPage(1)
                             }}
                         />
@@ -534,6 +601,7 @@ const ProductCatalogTableSection = ({
                                 onStatusFilterChange(
                                     value as 'all' | ProductLifecycleStatus,
                                 )
+                                setCategoryFilter('all')
                                 setPage(1)
                             }}
                         />
@@ -562,7 +630,7 @@ const ProductCatalogTableSection = ({
                     columns={columns}
                     data={pagedProducts}
                     loading={(loading || stockLoading || refreshing) && products.length === 0}
-                    noData={!loading && products.length === 0}
+                    noData={!loading && sortedProducts.length === 0}
                     selectable
                     checkboxChecked={(row) => selectedIds.has(row.id)}
                     onCheckBoxChange={handleCheckBoxChange}

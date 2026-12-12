@@ -1,7 +1,9 @@
 'use client'
 
-import { HiOutlineOfficeBuilding } from 'react-icons/hi'
+import CompanyLogo from '@/components/shared/CompanyLogo'
 import { rcvIconPopClass } from '@/modules/mm/receiving/components/receivingTableUi'
+
+export { COMPANY_LOGO_URL } from '@/components/shared/CompanyLogo'
 
 export {
     rcvTableRowEnterClass,
@@ -30,11 +32,7 @@ export function OrgCompanyCell({
                     className={`h-9 w-9 shrink-0 rounded-lg border border-gray-200 bg-white object-contain shadow-sm dark:border-gray-600 ${rcvIconPopClass(70)}`}
                 />
             ) : (
-                <span
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-subtle text-primary-deep dark:bg-primary/15 dark:text-primary-light ${rcvIconPopClass(70)}`}
-                >
-                    <HiOutlineOfficeBuilding className="text-lg" />
-                </span>
+                <CompanyLogo className="h-9 w-9" delayMs={70} />
             )}
             <div className="min-w-0">
                 <span className="block truncate font-mono text-xs font-semibold text-primary">

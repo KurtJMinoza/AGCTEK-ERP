@@ -17,6 +17,7 @@ import {
     signInWithGoogleCredential,
 } from '@/services/storefront/shopAuthService'
 import { toApiError } from '@/modules/sd/services/apiError'
+import { clearOtpSentAt, markOtpCodeSent } from '@/modules/storefront/shared/otpCountdown'
 import { PRIMARY_BUTTON } from '../marketplaceUi'
 import { MARKETPLACE_OTP_PATH, marketplaceAuthHref } from '../host'
 
@@ -52,6 +53,7 @@ export function readOtpEmail(): string {
 
 export function clearOtpEmail() {
     sessionStorage.removeItem(OTP_EMAIL_STORAGE_KEY)
+    clearOtpSentAt()
 }
 
 type Props = {
@@ -78,12 +80,7 @@ const MarketplaceGmailAuthForm = ({
     const buildTimeClientId =
         process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || ''
     const [runtimeClientId, setRuntimeClientId] = useState('')
-    const [pageOrigin, setPageOrigin] = useState('')
     const clientId = runtimeClientId || buildTimeClientId
-
-    useEffect(() => {
-        setPageOrigin(window.location.origin)
-    }, [])
 
     useEffect(() => {
         let cancelled = false
@@ -200,6 +197,7 @@ const MarketplaceGmailAuthForm = ({
         try {
             const result = await requestShopEmailCode(email)
             persistOtpEmail(email)
+            markOtpCodeSent()
             setInfo(result.message)
             const otpHref = marketplaceAuthHref(MARKETPLACE_OTP_PATH, returnPath)
             window.location.href = otpHref
@@ -253,18 +251,6 @@ const MarketplaceGmailAuthForm = ({
                         Continue with Google
                     </Button>
                 )}
-                {clientId && pageOrigin ? (
-                    <p className="mt-2 text-center text-xs text-gray-400">
-                        Google OAuth must allow this origin:{' '}
-                        <code className="rounded bg-gray-100 px-1">
-                            {pageOrigin}
-                        </code>
-                        . Use port{' '}
-                        <code className="rounded bg-gray-100 px-1">3010</code>{' '}
-                        locally (erp-edge), not{' '}
-                        <code className="rounded bg-gray-100 px-1">3020</code>.
-                    </p>
-                ) : null}
                 {!clientId ? (
                     <p className="mt-2 text-center text-xs text-gray-400">
                         Set{' '}

@@ -12,6 +12,7 @@ import { newIdempotencyKey } from './salesOrderDashboardService'
 import {
     PosCheckoutPayloadSchema,
     type PosCheckoutPayload,
+    type PosTenderInput,
 } from '../types/pos.schema'
 
 export type POSCheckoutLine = PricedLine
@@ -30,6 +31,11 @@ export type PosSession = {
     expectedCash?: number | null
     countedCash?: number | null
     varianceCash?: number | null
+    /** Override business date for new sales in this shift (YYYY-MM-DD). */
+    businessDate?: string | null
+    businessDateReason?: string | null
+    businessDateSetBy?: string | null
+    businessDateSetAt?: string | null
 }
 
 /** Money collected during a shift, per tender method. */
@@ -78,6 +84,12 @@ export type PosReceiptLine = {
     lineTotal: number
     /** MM material standard cost; 0 when the line has no material. */
     unitCost?: number
+    /** Catalog unit price before the automatic template discount. */
+    listUnitPrice?: number
+    /** Absolute discount per unit at sale time. */
+    discountAmount?: number
+    discountCode?: string | null
+    discountName?: string | null
     /** VATABLE | VAT_EXEMPT | ZERO_RATED, frozen at sale time; null = no tax setup. */
     taxClassification: string | null
     taxCode: string | null
@@ -87,6 +99,7 @@ export type PosReceiptLine = {
 }
 
 export type PosReceiptTender = {
+    id?: string
     method: string
     amount: number
     tenderAmount: number
@@ -110,11 +123,14 @@ export type PosReceipt = {
     orderNumber: string
     status: string
     completedAt: string
+    /** Commercial / business date of the sale (YYYY-MM-DD); may differ from completedAt. */
+    transactionDate?: string | null
     branchId: string
     posSessionId: string | null
     cashierUserId: string | null
     /** Full name of the cashier (receipt "Prepared By"). */
     cashierName?: string | null
+    customerId: string
     customerName: string | null
     /** Set when the sale was voided. */
     voidedAt?: string | null
@@ -128,6 +144,9 @@ export type PosReceipt = {
     originalReceiptNumber?: string | null
     lines: PosReceiptLine[]
     subtotal: number
+    /** Total automatic product/category template reduction across all lines. */
+    lineDiscountAmount: number
+    /** Cashier-entered transaction-level discount. */
     discountAmount: number
     /** VAT added on top of VAT-exclusive prices (part of the total). */
     taxAmount: number
@@ -171,17 +190,26 @@ export type PosReceiptBusiness = {
 /** Server quote of a running cart: the amount the checkout will ask for. */
 export type PosQuote = {
     subtotal: number
+    /** Automatic product/category template discount across all quoted lines. */
+    lineDiscountAmount: number
+    /** Cashier-entered transaction-level discount. */
     discountAmount: number
     taxAmount: number
     taxIncludedAmount: number
     total: number
     lines: Array<{
         sku: string
+        /** Variant identity lets the POS cart match a quoted price to its line. */
+        variantId: string | null
         description: string
         variantName: string | null
         quantity: number
         unitPrice: number
         lineTotal: number
+        listUnitPrice: number
+        discountAmount: number
+        discountCode: string | null
+        discountName: string | null
         taxRate: number
         taxTreatment: string | null
         taxIncluded: number
@@ -193,6 +221,13 @@ export type PosQuote = {
 type DecimalString = string | number | null
 
 const num = (value: DecimalString | undefined) => Number(value ?? 0)
+
+const toYmd = (value?: string | null): string | null => {
+    if (!value) return null
+    const raw = String(value).trim()
+    if (!raw) return null
+    return raw.slice(0, 10)
+}
 
 const toSession = (row: {
     id: string
@@ -207,12 +242,20 @@ const toSession = (row: {
     expectedCash?: DecimalString
     countedCash?: DecimalString
     varianceCash?: DecimalString
+    businessDate?: string | null
+    businessDateReason?: string | null
+    businessDateSetBy?: string | null
+    businessDateSetAt?: string | null
 }): PosSession => ({
     ...row,
     openingCash: num(row.openingCash),
     expectedCash: row.expectedCash === null ? null : num(row.expectedCash),
     countedCash: row.countedCash === null ? null : num(row.countedCash),
     varianceCash: row.varianceCash === null ? null : num(row.varianceCash),
+    businessDate: toYmd(row.businessDate),
+    businessDateReason: row.businessDateReason ?? null,
+    businessDateSetBy: row.businessDateSetBy ?? null,
+    businessDateSetAt: row.businessDateSetAt ?? null,
 })
 
 const toHold = (row: {
@@ -343,11 +386,83 @@ export async function closePosSession(
 }
 
 /**
+ * Cashier transaction settings: set or clear the business date used by new
+ * sales in an open shift (PATCH .../business-date).
+ */
+export async function setPosSessionBusinessDate(
+    sessionId: string,
+    input: {
+        businessDate?: string | null
+        reason: string
+        setBy?: string | null
+    },
+): Promise<PosSession> {
+    try {
+        const { data } = await ErpAxiosBase.patch<PosSession>(
+            `/sd/pos/sessions/${encodeURIComponent(sessionId)}/business-date`,
+            {
+                businessDate:
+                    input.businessDate === undefined
+                        ? null
+                        : input.businessDate,
+                reason: input.reason.trim(),
+                setBy: input.setBy ?? undefined,
+            },
+        )
+        return toSession(data)
+    } catch (error) {
+        throw toApiError(error, 'Unable to update the POS business date')
+    }
+}
+
+export type PosTransactionDateCorrection = {
+    salesOrderId: string
+    receiptNumber: string | null
+    previousTransactionDate: string
+    transactionDate: string
+    linkedUpdates: Array<{
+        documentType: string
+        documentId: string
+        field: string
+        status: 'UPDATED' | 'SKIPPED'
+        detail: string
+    }>
+}
+
+/**
+ * Supervisor correction of a completed receipt's commercial date
+ * (POST .../correct-transaction-date). Requires sd.pos delete.
+ */
+export async function correctPosTransactionDate(
+    orderId: string,
+    input: {
+        transactionDate: string
+        reason: string
+        supervisorUserId: string
+    },
+): Promise<PosTransactionDateCorrection> {
+    try {
+        const { data } = await ErpAxiosBase.post<PosTransactionDateCorrection>(
+            `/sd/pos/receipts/${encodeURIComponent(orderId)}/correct-transaction-date`,
+            {
+                transactionDate: input.transactionDate.trim(),
+                reason: input.reason.trim(),
+                supervisorUserId: input.supervisorUserId,
+            },
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to correct the transaction date')
+    }
+}
+
+/**
  * Prices the cart on the server: prices, discount and the MM tax
  * configuration. The terminal uses the quoted total as the amount due.
  */
 export async function quotePosCart(payload: {
     companyId: string
+    branchId?: string | null
     divisionId: string
     discountAmount?: number
     lines: Array<{
@@ -362,6 +477,7 @@ export async function quotePosCart(payload: {
     try {
         const { data } = await ErpAxiosBase.post<PosQuote>('/sd/pos/quote', {
             companyId: payload.companyId,
+            branchId: payload.branchId ?? undefined,
             divisionId: payload.divisionId,
             discountAmount: payload.discountAmount,
             lines: payload.lines,
@@ -519,6 +635,85 @@ export async function voidPosSale(
         return data
     } catch (error) {
         throw toApiError(error, 'Unable to void the sale')
+    }
+}
+
+export type PosPaymentCorrectionPreview = {
+    salesOrderId: string
+    orderNumber: string
+    receiptNumber: string | null
+    current: {
+        paymentStatus: string
+        paidAmount: number
+        outstandingBalance: number
+        tenders: Array<{ method: string; amount: string; status: string; verificationStatus: string }>
+    }
+    proposed: {
+        paymentStatus: string
+        paidAmount: number
+        outstandingBalance: number
+        tenders: Array<{ method: string; amount: number; referenceNumber: string | null }>
+    }
+    adjustment: {
+        lines: Array<{ glAccountId: string; debit: string; credit: string; description: string }>
+        total: number
+    }
+    requiresApproval: boolean
+    revenueAndInventoryUnchanged: boolean
+}
+
+export type PosPaymentCorrectionResult = {
+    correctionId: string
+    salesOrderId: string
+    status: string
+    paymentStatus: string
+    paidAmount: number
+    outstandingBalance: number
+    adjustmentJournalId: string | null
+    reason: string
+}
+
+/** Preview the balanced payment/AR adjustment before it is posted. */
+export async function previewPosPaymentCorrection(
+    orderId: string,
+    input: {
+        targetPaymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'
+        reason: string
+        tenders?: PosTenderInput[]
+        posSessionId?: string | null
+        idempotencyKey: string
+    },
+): Promise<PosPaymentCorrectionPreview> {
+    try {
+        const { data } = await ErpAxiosBase.post<PosPaymentCorrectionPreview>(
+            `/sd/pos/orders/${encodeURIComponent(orderId)}/payment-correction/preview`,
+            input,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to preview the payment correction')
+    }
+}
+
+/** Apply an authorized POS payment correction through the central FICO engine. */
+export async function applyPosPaymentCorrection(
+    orderId: string,
+    input: {
+        targetPaymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID'
+        reason: string
+        tenders?: PosTenderInput[]
+        posSessionId?: string | null
+        idempotencyKey: string
+    },
+): Promise<PosPaymentCorrectionResult> {
+    try {
+        const { data } = await ErpAxiosBase.post<PosPaymentCorrectionResult>(
+            `/sd/pos/orders/${encodeURIComponent(orderId)}/payment-correction`,
+            input,
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to apply the payment correction')
     }
 }
 
@@ -729,11 +924,42 @@ export async function collectPayment(
     return data
 }
 
+/** Verify an initial pending tender and post it as an AR collection. */
+export async function verifyPendingPayment(
+    paymentId: string,
+    verifiedBy: string,
+): Promise<CollectionReceipt> {
+    const { data } = await ErpAxiosBase.post<CollectionReceipt>(
+        `/sd/pos/payments/${encodeURIComponent(paymentId)}/verify`,
+        { verifiedBy },
+    )
+    return data
+}
+
 export async function getCollectionReceipt(
     collectionId: string,
 ): Promise<CollectionReceipt> {
     const { data } = await ErpAxiosBase.get<CollectionReceipt>(
         `/sd/pos/collections/${encodeURIComponent(collectionId)}/receipt`,
+    )
+    return data
+}
+
+export type PosSaleAccountingReconcileResult = {
+    orderNumber: string
+    dryRun: boolean
+    action: 'NONE' | 'WOULD_RETRY' | 'RETRIED'
+    notes: string[]
+}
+
+export async function reconcilePosSaleAccounting(
+    salesOrderId: string,
+    dryRun = true,
+): Promise<PosSaleAccountingReconcileResult> {
+    const { data } = await ErpAxiosBase.post<PosSaleAccountingReconcileResult>(
+        `/sd/pos/orders/${encodeURIComponent(salesOrderId)}/accounting/reconcile`,
+        {},
+        { params: { dryRun: dryRun ? 'true' : 'false' } },
     )
     return data
 }
