@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Button from '@/components/ui/Button'
 import Input from '@/components/ui/Input'
@@ -26,6 +26,7 @@ import { computeTrackingMetrics } from '../utils/trackingMetrics'
 import type { GeofenceZone } from '../utils/geofences'
 import type { GeofenceDraft } from '../components/tracking/GeofenceDrawLayer'
 import { formatStatusLabel } from '../utils/status'
+import classNames from '@/utils/classNames'
 
 type Option = { value: string; label: string }
 
@@ -48,6 +49,33 @@ const purposeOptions: Option[] = [
  * GPS Fleet Map + Tile38 geofencing (SCM telematics / last-mile visibility).
  */
 export default function TrackingPage() {
+    const monitorRef = useRef<HTMLDivElement>(null)
+    const [monitorMode, setMonitorMode] = useState(false)
+    const [showDetails, setShowDetails] = useState(true)
+    const [monitorError, setMonitorError] = useState<string | null>(null)
+    useEffect(() => {
+        const onFullscreenChange = () =>
+            setMonitorMode(document.fullscreenElement === monitorRef.current)
+        document.addEventListener('fullscreenchange', onFullscreenChange)
+        return () =>
+            document.removeEventListener('fullscreenchange', onFullscreenChange)
+    }, [])
+
+    const toggleMonitor = async () => {
+        setMonitorError(null)
+        try {
+            if (document.fullscreenElement === monitorRef.current) {
+                await document.exitFullscreen()
+            } else {
+                await monitorRef.current?.requestFullscreen()
+            }
+        } catch {
+            setMonitorError(
+                'Full screen is unavailable in this browser. Use the expand control on the browser panel instead.',
+            )
+        }
+    }
+
     const searchParams = useSearchParams()
     const initialPurpose = searchParams.get('purpose') ?? ''
     const initialTripId = searchParams.get('tripId') ?? ''
@@ -119,17 +147,44 @@ export default function TrackingPage() {
     }
 
     return (
-        <PageContainer>
+        <PageContainer
+            ref={monitorRef}
+            className={classNames(
+                'min-w-0 bg-white dark:bg-gray-900',
+                monitorMode && 'h-dvh overflow-y-auto p-4',
+            )}
+        >
             <PageHeader
                 title="Live Tracking"
-                description="Live GPS via Socket.IO — pins update as flespi pings arrive; select a unit for trail and trip context."
-                breadcrumbs={scmPageBreadcrumbs('Tracking')}
+                description={
+                    monitorMode
+                        ? undefined
+                        : 'Live GPS via Socket.IO — pins update as flespi pings arrive; select a unit for trail and trip context.'
+                }
+                breadcrumbs={
+                    monitorMode ? undefined : scmPageBreadcrumbs('Tracking')
+                }
                 actions={
                     <div className="flex flex-wrap gap-2">
+                        <Button
+                            size="sm"
+                            onClick={() => setShowDetails((value) => !value)}
+                            aria-pressed={showDetails}
+                            disabled={drawing}
+                        >
+                            {showDetails ? 'Hide details' : 'Show details'}
+                        </Button>
+                        <Button size="sm" onClick={() => void toggleMonitor()}>
+                            {monitorMode
+                                ? 'Exit full screen'
+                                : 'Full screen monitor'}
+                        </Button>
                         {canCreate && (
                             <Button
                                 size="sm"
-                                variant={drawing && !editing ? 'solid' : undefined}
+                                variant={
+                                    drawing && !editing ? 'solid' : undefined
+                                }
                                 onClick={startAdd}
                             >
                                 Add hub / geofence
@@ -146,8 +201,19 @@ export default function TrackingPage() {
                 }
             />
 
+            {monitorError && (
+                <Alert type="warning" className="mb-4">
+                    {monitorError}
+                </Alert>
+            )}
+
             {error ? (
-                <Alert showIcon type="danger" className="mb-4" title="API error">
+                <Alert
+                    showIcon
+                    type="danger"
+                    className="mb-4"
+                    title="API error"
+                >
                     {error}
                 </Alert>
             ) : null}
@@ -164,9 +230,9 @@ export default function TrackingPage() {
             ) : null}
 
             <AdaptiveCard className="relative z-20 mb-4">
-                <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+                <div className="flex flex-wrap items-center gap-3">
                     <Input
-                        className="md:max-w-xs"
+                        className="w-full sm:w-64 sm:shrink-0"
                         placeholder="Search plate, code, make…"
                         value={filters.search ?? ''}
                         onChange={(e) =>
@@ -177,7 +243,7 @@ export default function TrackingPage() {
                         }
                     />
                     <Select
-                        className="md:w-56"
+                        className="w-full sm:w-44 sm:shrink-0"
                         options={statusOptions}
                         menuPosition="fixed"
                         styles={{
@@ -199,7 +265,7 @@ export default function TrackingPage() {
                         }
                     />
                     <Select
-                        className="md:w-48"
+                        className="w-full sm:w-44 sm:shrink-0"
                         options={purposeOptions}
                         menuPosition="fixed"
                         styles={{
@@ -234,17 +300,48 @@ export default function TrackingPage() {
                             liveTransport={liveTransport}
                         />
                     </div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">
+                    <p className="shrink-0 text-sm text-gray-500 dark:text-gray-400">
                         {withGpsCount}/{items.length} with GPS ·{' '}
                         {geofences.data.length} geofences
                     </p>
                 </div>
             </AdaptiveCard>
 
-            <div className="relative z-0 grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <AdaptiveCard
+                className="min-w-0 h-[max(480px,calc(100dvh-300px))]"
+                bodyClass="h-full min-h-0 p-2"
+            >
+                <FleetMapPanel
+                    items={items}
+                    selectedVehicleId={selectedVehicleId}
+                    onSelect={(id) => setSelectedVehicleId(id)}
+                    history={history}
+                    geofences={
+                        drawing && editing
+                            ? geofences.data.filter((z) => z.id !== editing.id)
+                            : geofences.data
+                    }
+                    centerRequest={centerRequest}
+                    focusGeofenceId={focusGeofenceId}
+                    drawGeofenceEnabled={drawing}
+                    draftGeofence={draftGeofence}
+                    onDraftGeofenceChange={setDraftGeofence}
+                />
+            </AdaptiveCard>
+
+            <div className="my-4">
+                <TrackingStatsBar metrics={metrics} />
+            </div>
+
+            <div
+                className={classNames(
+                    'relative z-0 grid grid-cols-1 gap-4',
+                    showDetails || drawing ? 'lg:grid-cols-2' : 'grid-cols-1',
+                )}
+            >
                 <AdaptiveCard
-                    className="xl:col-span-3"
-                    bodyClass="flex h-full flex-col p-0"
+                    className="min-w-0 h-[480px]"
+                    bodyClass="flex h-full min-h-0 flex-col overflow-hidden p-0"
                 >
                     <TrackingFleetList
                         items={items}
@@ -252,7 +349,7 @@ export default function TrackingPage() {
                         loading={loading}
                         onSelect={toggleSelectVehicle}
                     />
-                    <div className="border-t border-gray-200 dark:border-gray-700">
+                    <div className="shrink-0 border-t border-gray-200 dark:border-gray-700">
                         <div className="px-4 py-2">
                             <h6 className="text-xs font-semibold uppercase tracking-wide text-gray-400">
                                 Hubs / geofences
@@ -287,7 +384,9 @@ export default function TrackingPage() {
                                             {canUpdate && (
                                                 <Button
                                                     size="xs"
-                                                    onClick={() => startEdit(zone)}
+                                                    onClick={() =>
+                                                        startEdit(zone)
+                                                    }
                                                 >
                                                     Edit
                                                 </Button>
@@ -320,82 +419,58 @@ export default function TrackingPage() {
                     </div>
                 </AdaptiveCard>
 
-                <AdaptiveCard
-                    className="xl:col-span-6"
-                    bodyClass="h-full min-h-[480px] p-2"
-                >
-                    <FleetMapPanel
-                        items={items}
-                        selectedVehicleId={selectedVehicleId}
-                        onSelect={(id) => setSelectedVehicleId(id)}
-                        history={history}
-                        geofences={
-                            drawing && editing
-                                ? geofences.data.filter(
-                                      (z) => z.id !== editing.id,
-                                  )
-                                : geofences.data
-                        }
-                        centerRequest={centerRequest}
-                        focusGeofenceId={focusGeofenceId}
-                        drawGeofenceEnabled={drawing}
-                        draftGeofence={draftGeofence}
-                        onDraftGeofenceChange={setDraftGeofence}
-                    />
-                </AdaptiveCard>
-
-                <AdaptiveCard
-                    className="xl:col-span-3"
-                    bodyClass="flex h-full flex-col"
-                >
-                    {drawing ? (
-                        <GeofenceEditPanel
-                            initial={editing}
-                            draft={draftGeofence}
-                            onDraftChange={setDraftGeofence}
-                            onCancel={exitDrawMode}
-                            onSave={async (body) => {
-                                if (editing) {
-                                    await geofences.update(editing.id, body)
-                                    setFocusGeofenceId(
-                                        `${editing.id}:${Date.now()}`,
-                                    )
-                                } else {
-                                    const created =
-                                        await geofences.create(body)
-                                    setFocusGeofenceId(
-                                        `${created.id}:${Date.now()}`,
-                                    )
-                                }
-                                exitDrawMode()
-                            }}
-                        />
-                    ) : (
-                        <>
-                            <TrackingUnitCallout
-                                item={selected}
-                                onClear={() => setSelectedVehicleId(null)}
-                                onCenter={() => {
-                                    if (selectedVehicleId) {
-                                        setCenterRequest((n) => n + 1)
+                {(showDetails || drawing) && (
+                    <AdaptiveCard
+                        className="min-w-0 h-[480px]"
+                        bodyClass="flex h-full flex-col overflow-y-auto"
+                    >
+                        {drawing ? (
+                            <GeofenceEditPanel
+                                initial={editing}
+                                draft={draftGeofence}
+                                onDraftChange={setDraftGeofence}
+                                onCancel={exitDrawMode}
+                                onSave={async (body) => {
+                                    if (editing) {
+                                        await geofences.update(editing.id, body)
+                                        setFocusGeofenceId(
+                                            `${editing.id}:${Date.now()}`,
+                                        )
+                                    } else {
+                                        const created =
+                                            await geofences.create(body)
+                                        setFocusGeofenceId(
+                                            `${created.id}:${Date.now()}`,
+                                        )
                                     }
+                                    exitDrawMode()
                                 }}
                             />
-                            <div className="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
-                                <StatusBadge tone="info">Tile38</StatusBadge>
-                                <p className="mt-2 text-xs text-gray-500">
-                                    GPS ingest updates fleet points in Tile38.
-                                    Active hubs register NEARBY FENCE hooks for
-                                    enter/exit.
-                                </p>
-                            </div>
-                        </>
-                    )}
-                </AdaptiveCard>
-            </div>
-
-            <div className="mt-4">
-                <TrackingStatsBar metrics={metrics} />
+                        ) : (
+                            <>
+                                <TrackingUnitCallout
+                                    item={selected}
+                                    onClear={() => setSelectedVehicleId(null)}
+                                    onCenter={() => {
+                                        if (selectedVehicleId) {
+                                            setCenterRequest((n) => n + 1)
+                                        }
+                                    }}
+                                />
+                                <div className="mt-4 border-t border-gray-200 pt-3 dark:border-gray-700">
+                                    <StatusBadge tone="info">
+                                        Tile38
+                                    </StatusBadge>
+                                    <p className="mt-2 text-xs text-gray-500">
+                                        GPS ingest updates fleet points in
+                                        Tile38. Active hubs register NEARBY
+                                        FENCE hooks for enter/exit.
+                                    </p>
+                                </div>
+                            </>
+                        )}
+                    </AdaptiveCard>
+                )}
             </div>
         </PageContainer>
     )

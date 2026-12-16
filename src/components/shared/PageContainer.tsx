@@ -1,5 +1,5 @@
 import classNames from '@/utils/classNames'
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 /**
  * Lightweight content wrapper for module pages.
@@ -9,10 +9,15 @@ import type { ReactNode } from 'react'
 type PageContainerProps = {
     children: ReactNode
     className?: string
+    ref?: Ref<HTMLDivElement>
 }
 
-const PageContainer = ({ children, className }: PageContainerProps) => {
-    return <div className={classNames('h-full', className)}>{children}</div>
+const PageContainer = ({ children, className, ref }: PageContainerProps) => {
+    return (
+        <div ref={ref} className={classNames('h-full', className)}>
+            {children}
+        </div>
+    )
 }
 
 export default PageContainer

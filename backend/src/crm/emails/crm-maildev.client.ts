@@ -32,7 +32,7 @@ export class CrmMaildevClient {
     }
 
     async listEmails(): Promise<MaildevEmailSummary[]> {
-        const url = `${this.baseUrl()}/email`
+        const url = `${this.baseUrl()}/api/email`
         try {
             const res = await fetch(url)
             if (!res.ok) {
