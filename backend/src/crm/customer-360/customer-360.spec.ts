@@ -15,10 +15,13 @@ const sdOrder = {
     orderNumber: 'SO-000001',
     status: 'CONFIRMED',
     channel: 'STANDARD',
+    source: 'ERP',
     currency: 'PHP',
     totalAmount: new Decimal('150'),
     lines: [{}, {}],
     createdAt: new Date('2026-10-01T00:00:00Z'),
+    companyId: 'co-1',
+    company: { id: 'co-1', code: 'AGC', name: 'AGC Tek' },
 }
 
 const shipment = { id: 'shp-1', reference: 'SHP-1', status: 'IN_TRANSIT', salesOrderId: 'so-1' }
@@ -167,6 +170,8 @@ describe('CrmCustomer360Service', () => {
                 orderNumber: 'SO-000001',
                 totalAmount: '150.00',
                 lineCount: 2,
+                companyId: 'co-1',
+                company: { id: 'co-1', code: 'AGC', name: 'AGC Tek' },
                 opportunity: { id: 'opp-1', name: 'Big deal' },
             }),
         ])

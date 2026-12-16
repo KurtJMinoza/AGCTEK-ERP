@@ -68,9 +68,8 @@ export function useCustomer360(customerId: string) {
     }
 
     const rateCustomer = async (body: RateCustomerInput) => {
-        const created = await apiRateCustomer(customerId, body)
+        await apiRateCustomer(customerId, body)
         await reload()
-        return created
     }
 
     return {

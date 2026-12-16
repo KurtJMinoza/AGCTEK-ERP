@@ -62,8 +62,8 @@ export type CreateCustomerInput = {
     creditStatus?: CreditStatus
     /** CASH | BANK_TRANSFER | LOAN_SALARY_DEDUCT — how a non-credit customer pays */
     paymentMode?: PaymentMode
-    /** YYYY-MM-DD */
-    birthDate?: string
+    /** ISO date (YYYY-MM-DD), or null when unset. */
+    birthDate?: string | null
 }
 
 export type UpdateCustomerInput = Partial<
