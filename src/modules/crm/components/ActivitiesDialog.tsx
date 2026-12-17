@@ -58,6 +58,7 @@ export default function ActivitiesDialog({
     const [formError, setFormError] = useState<string | null>(null)
 
     const canSchedule = isOpenStage && (completing ? canUpdate && canCreate : canCreate)
+    const completedCount = activities.filter((activity) => activity.doneAt).length
 
     useEffect(() => {
         setForm(emptyForm())
@@ -116,7 +117,15 @@ export default function ActivitiesDialog({
                 </Alert>
             ) : null}
 
-            <h6 className="mb-2">Activities</h6>
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+                <h6>Activities</h6>
+                {activities.length > 0 && (
+                    <>
+                        <StatusBadge tone="success">{completedCount} completed</StatusBadge>
+                        <StatusBadge>{activities.length - completedCount} pending</StatusBadge>
+                    </>
+                )}
+            </div>
             {loading && activities.length === 0 ? (
                 <p className="text-sm text-gray-500">Loading…</p>
             ) : activities.length === 0 ? (
@@ -134,7 +143,7 @@ export default function ActivitiesDialog({
                                     <div className="flex flex-wrap items-center gap-2">
                                         <StatusBadge>{formatEnumLabel(activity.type)}</StatusBadge>
                                         <StatusBadge tone={dueTone[activity.dueStatus]}>
-                                            {formatEnumLabel(activity.dueStatus)}
+                                            {open ? formatEnumLabel(activity.dueStatus) : 'Completed'}
                                         </StatusBadge>
                                         <span
                                             className={
@@ -150,7 +159,7 @@ export default function ActivitiesDialog({
                                         Due {new Date(activity.dueAt).toLocaleString()} ·{' '}
                                         {assigneeName(activity)}
                                         {activity.doneAt
-                                            ? ` · Done ${new Date(activity.doneAt).toLocaleString()}`
+                                            ? ` · Completed ${new Date(activity.doneAt).toLocaleString()}`
                                             : ''}
                                     </p>
                                 </div>
@@ -168,7 +177,7 @@ export default function ActivitiesDialog({
                                                 )
                                             }
                                         >
-                                            Done
+                                            Mark complete
                                         </Button>
                                         {isOpenStage && canCreate ? (
                                             <Button

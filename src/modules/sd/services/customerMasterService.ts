@@ -46,6 +46,8 @@ export type CustomerListParams = {
     search?: string
     status?: CustomerStatus | 'ALL'
     customerAccountType?: CustomerAccountType | 'ALL'
+    /** Customers with at least one non-cancelled order for this company. */
+    companyId?: string
 }
 
 export type CreateCustomerInput = {
@@ -171,6 +173,10 @@ export async function getCustomers(
                     params.customerAccountType === 'ALL'
                         ? undefined
                         : params.customerAccountType,
+                companyId:
+                    !params.companyId || params.companyId === 'all'
+                        ? undefined
+                        : params.companyId,
             },
         })
         return data.map(toCustomer)

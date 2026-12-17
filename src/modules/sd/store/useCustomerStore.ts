@@ -14,6 +14,8 @@ export type CustomerFilters = {
     search: string
     status: CustomerStatus | 'ALL'
     customerAccountType: CustomerAccountType | 'ALL'
+    /** `all` lists every customer. A company id lists buyers with a non-cancelled order there. */
+    companyId: string
 }
 
 type CustomerState = {
@@ -36,7 +38,7 @@ let latestRequest = 0
 
 export const useCustomerStore = create<CustomerState>((set, get) => ({
     customers: [],
-    filters: { search: '', status: 'ALL', customerAccountType: 'ALL' },
+    filters: { search: '', status: 'ALL', customerAccountType: 'ALL', companyId: 'all' },
     loading: false,
     error: null,
     lastFetchedAt: null,
@@ -51,6 +53,7 @@ export const useCustomerStore = create<CustomerState>((set, get) => ({
                 search: filters.search,
                 status: filters.status === 'ALL' ? undefined : filters.status,
                 customerAccountType: filters.customerAccountType,
+                companyId: filters.companyId,
             })
             if (requestId !== latestRequest) return
             set({ customers, lastFetchedAt: Date.now() })

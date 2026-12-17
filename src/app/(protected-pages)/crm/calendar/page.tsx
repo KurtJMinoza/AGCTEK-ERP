@@ -1,7 +1,6 @@
-import ActivityCalendar from '@/modules/crm/pages/ActivityCalendar'
-import { requireRead } from '@/server/actions/permissions/getMyPermissions'
+import { redirect } from 'next/navigation'
 
-export default async function Page() {
-    await requireRead('crm.activities')
-    return <ActivityCalendar />
+/** Activity calendar now lives on CRM Home. */
+export default function CrmCalendarRedirect() {
+    redirect('/crm?tab=calendar')
 }

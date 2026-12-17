@@ -63,6 +63,7 @@ export type Lead = {
     /** Present on list payloads. */
     nextActivityStatus?: NextActivityStatus
     nextActivityDueAt?: string | null
+    completedActivityCount?: number
 }
 
 /** Leads accept activities from intake on; a converted lead's follow-ups live on its opportunity. */
@@ -227,8 +228,17 @@ export type LinkedSalesOrder = {
     createdAt: string
     /** Document company when present (SD-owned). */
     companyId?: string | null
-    company?: { id: string; code?: string | null; name: string } | null
+    company?: {
+        id: string
+        code?: string | null
+        name: string
+        logoUrl?: string | null
+    } | null
     companyName?: string | null
+    /** POS register branch when the order has one. Ecommerce leaves this empty. */
+    branchId?: string | null
+    branch?: { id: string; code?: string | null; name: string } | null
+    branchName?: string | null
     /** GET :id/sales-order only: read-only O2C status from SD (CRM never writes these). */
     signals?: SalesOrderSignals
 }
@@ -734,6 +744,12 @@ export type Customer360 = {
     }
     /** Same-email shop accounts not linked to this Customer Master: their orders are not included. */
     unlinkedShopAccounts: { id: string; email: string }[]
+    /** Companies that appear on this customer's orders (not limited to the current page). */
+    orderCompanies: Customer360OrderCompany[]
+    /** Orders with no companyId. Badge label is Unassigned. */
+    unassignedOrderCount: number
+    /** Orders matching the current company filter (equals salesOrders when unfiltered). */
+    orderMatchCount: number
     opportunities: Opportunity[]
     tickets: Ticket[]
     /** null when the loyalty section is unavailable. */
@@ -761,6 +777,14 @@ export type Customer360Section =
 export type Customer360SectionState =
     | { status: 'ok' }
     | { status: 'unavailable' | 'not_connected'; message: string }
+
+export type Customer360OrderCompany = {
+    id: string
+    code: string | null
+    name: string
+    logoUrl?: string | null
+    orderCount: number
+}
 
 export type Customer360Order = LinkedSalesOrder & {
     /** CRM opportunity that handed this order to SD, if any. */

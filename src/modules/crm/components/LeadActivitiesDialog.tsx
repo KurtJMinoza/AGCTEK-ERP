@@ -33,6 +33,7 @@ export default function LeadActivitiesDialog({ lead, ...rest }: LeadActivitiesDi
                         <ActivityStatusBadge
                             status={lead.nextActivityStatus}
                             dueAt={lead.nextActivityDueAt}
+                            completedCount={lead.completedActivityCount}
                         />
                     </div>
                 ) : null

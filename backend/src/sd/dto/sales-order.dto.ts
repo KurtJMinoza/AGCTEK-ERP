@@ -241,7 +241,16 @@ export class CreateRetailSalesOrderDto {
     @IsIn(RETAIL_SALES_DIVISIONS)
     divisionId!: (typeof RETAIL_SALES_DIVISIONS)[number]
 
-    /** Required for POS sales; optional for e-commerce (MM Branch id). */
+    /**
+     * Selling company. POS checkout passes the open register shift's company.
+     * Ecommerce omits it and the server uses the configured selling company.
+     */
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
+    companyId?: string
+
+    /** Required for POS sales; ecommerce leaves this empty (no invented branch). */
     @IsOptional()
     @IsString()
     @MaxLength(64)

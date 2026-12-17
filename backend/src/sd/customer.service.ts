@@ -50,23 +50,39 @@ export function parseCustomerBirthDate(value: string | null): Date | null {
 export class CustomerService {
     constructor(private prisma: PrismaService) {}
 
-    list(query: ListCustomersQueryDto) {
+    async list(query: ListCustomersQueryDto) {
         const search = query.search?.trim()
+        const companyId = query.companyId?.trim()
+        const and: Prisma.SdCustomerWhereInput[] = []
+        if (search) {
+            and.push({
+                OR: [
+                    { customerNumber: { contains: search, mode: 'insensitive' } },
+                    { companyName: { contains: search, mode: 'insensitive' } },
+                    { contactName: { contains: search, mode: 'insensitive' } },
+                    { email: { contains: search, mode: 'insensitive' } },
+                ],
+            })
+        }
+        if (companyId) {
+            // One global customer. Company membership is commercial activity:
+            // a non-cancelled order whose customerId is the master or its shop account.
+            const buyers = await this.prisma.sdSalesOrder.groupBy({
+                by: ['customerId'],
+                where: { companyId, status: { not: 'CANCELLED' } },
+            })
+            const buyerIds = buyers.map((row) => row.customerId).filter(Boolean)
+            if (buyerIds.length === 0) return []
+            and.push({
+                OR: [{ id: { in: buyerIds } }, { retailClientId: { in: buyerIds } }],
+            })
+        }
         const where: Prisma.SdCustomerWhereInput = {
             ...(query.status ? { status: query.status } : {}),
             ...(query.customerAccountType
                 ? { customerAccountType: query.customerAccountType }
                 : {}),
-            ...(search
-                ? {
-                      OR: [
-                          { customerNumber: { contains: search, mode: 'insensitive' } },
-                          { companyName: { contains: search, mode: 'insensitive' } },
-                          { contactName: { contains: search, mode: 'insensitive' } },
-                          { email: { contains: search, mode: 'insensitive' } },
-                      ],
-                  }
-                : {}),
+            ...(and.length ? { AND: and } : {}),
         }
         return this.prisma.sdCustomer.findMany({
             where,

@@ -24,7 +24,15 @@ type RatingHistoryRow = {
 type OrdersRead = {
     rows: ReturnType<typeof salesOrderSummary>[]
     total: number
+    matchTotal?: number
     unlinkedShopAccounts: { id: string; email: string }[]
+    orderCompanies?: {
+        id: string
+        code: string | null
+        name: string
+        orderCount: number
+    }[]
+    unassignedOrderCount?: number
 }
 const EMPTY_ORDERS: OrdersRead = { rows: [], total: 0, unlinkedShopAccounts: [] }
 const OPEN_TICKET_STATUSES = ['OPEN', 'IN_PROGRESS', 'WAITING_CUSTOMER']
@@ -91,14 +99,16 @@ export class CrmCustomer360Service {
         private readonly shipments: ShipmentsService,
     ) {}
 
-    async get(customerId: string) {
+    async get(customerId: string, companyId?: string) {
         const customer = await this.prisma.sdCustomer.findUnique({
             where: { id: customerId },
             select: CUSTOMER_360_SELECT,
         })
         if (!customer) throw new NotFoundException('Customer not found')
 
-        const ordersRead = this.section(customerId, 'orders', EMPTY_ORDERS, () => this.readOrders(customerId))
+        const ordersRead = this.section(customerId, 'orders', EMPTY_ORDERS, () =>
+            this.readOrders(customerId, companyId),
+        )
         const [profile, opportunities, tickets, loyalty, orders, shipments, ratings] =
             await Promise.all([
                 this.section(customerId, 'profile', null, () =>
@@ -148,6 +158,9 @@ export class CrmCustomer360Service {
             loyalty: loyalty[0],
             /** Same-email shop accounts not linked to this Customer Master: their orders are missing above. */
             unlinkedShopAccounts: orders[0].unlinkedShopAccounts,
+            orderCompanies: orders[0].orderCompanies ?? [],
+            unassignedOrderCount: orders[0].unassignedOrderCount ?? 0,
+            orderMatchCount: orders[0].matchTotal ?? orders[0].total,
             orders: orders[0].rows.map((order) => ({
                 ...order,
                 opportunity: opportunityBySalesOrder.get(order.id) ?? null,
@@ -211,12 +224,18 @@ export class CrmCustomer360Service {
     }
 
     /** Orders on the master id and on its linked shop account (SD resolves the identities). */
-    private async readOrders(customerId: string): Promise<OrdersRead> {
-        const { rows, total, unlinkedShopAccounts } = await this.salesOrders.listForCustomerMaster(
-            customerId,
-            ORDER_LIMIT,
-        )
-        return { rows: rows.map(salesOrderSummary), total, unlinkedShopAccounts }
+    private async readOrders(customerId: string, companyId?: string): Promise<OrdersRead> {
+        const listed = companyId
+            ? await this.salesOrders.listForCustomerMaster(customerId, ORDER_LIMIT, companyId)
+            : await this.salesOrders.listForCustomerMaster(customerId, ORDER_LIMIT)
+        return {
+            rows: listed.rows.map(salesOrderSummary),
+            total: listed.total,
+            matchTotal: listed.matchTotal,
+            unlinkedShopAccounts: listed.unlinkedShopAccounts,
+            orderCompanies: listed.orderCompanies,
+            unassignedOrderCount: listed.unassignedOrderCount,
+        }
     }
 
     /** Shipments are found through the same resolved SD orders, so they depend on that read. */

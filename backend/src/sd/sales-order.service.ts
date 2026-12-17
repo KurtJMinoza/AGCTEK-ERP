@@ -347,6 +347,10 @@ export class SalesOrderService {
         }
         const { lines } = commercial
 
+        // POS and retail checkout already refuse a sale with no company.
+        // CRM handoff stamps the checkout company when one is configured;
+        // confirm still resolves material scope if this stays null.
+        const companyId = await this.resolveCheckoutCompanyId()
         const order = await tx.sdSalesOrder.create({
             data: {
                 orderNumber: await this.nextOrderNumber('SO', attempt, tx),
@@ -355,6 +359,7 @@ export class SalesOrderService {
                 customerEmail: customer.email,
                 channel: 'ECOMMERCE',
                 source: 'CRM',
+                ...(companyId ? { companyId } : {}),
                 crmOpportunityId: input.crmOpportunityId,
                 quotationId: commercial.quotationId,
                 divisionId: commercial.divisionId,
@@ -373,27 +378,118 @@ export class SalesOrderService {
     }
 
     /**
+     * Checkout company for a new order, or null when none is configured.
+     * Callers that must refuse a sale (POS / retail) check the null themselves.
+     */
+    private async resolveCheckoutCompanyId(): Promise<string | null> {
+        const resolve = this.mmPipeline?.resolveCheckoutCompanyId
+        if (typeof resolve !== 'function') return null
+        try {
+            const companyId = await resolve.call(this.mmPipeline)
+            return companyId || null
+        } catch {
+            return null
+        }
+    }
+
+    /**
      * All commercial orders of one Customer Master, newest first: orders on its own id and on its
      * linked shop account (storefront orders store the shop account id). `total` counts them all;
      * `unlinkedShopAccounts` names a same-email shop account whose orders are not linked yet.
+     *
+     * `companyId` limits the page (`unassigned` = orders with no company). Company badges use
+     * `orderCompanies`, which stays the full set so a filter can list every company this
+     * customer has bought from. A null company is labeled Unassigned in CRM.
      */
-    async listForCustomerMaster(masterCustomerId: string, limit = 20) {
+    async listForCustomerMaster(
+        masterCustomerId: string,
+        limit = 20,
+        companyId?: string,
+    ) {
         const ids = await resolveCommercialCustomerIds(this.prisma, masterCustomerId)
         if (!ids) throw new NotFoundException('Customer not found')
-        const where: Prisma.SdSalesOrderWhereInput = { customerId: { in: ids.orderCustomerIds } }
-        const [rows, total] = await Promise.all([
+        const baseWhere: Prisma.SdSalesOrderWhereInput = {
+            customerId: { in: ids.orderCustomerIds },
+        }
+        const companyFilter = companyId?.trim()
+        const where: Prisma.SdSalesOrderWhereInput = {
+            ...baseWhere,
+            ...(companyFilter === 'unassigned'
+                ? { companyId: null }
+                : companyFilter && companyFilter !== 'all'
+                  ? { companyId: companyFilter }
+                  : {}),
+        }
+        const [rows, total, matchTotal, companyGroups] = await Promise.all([
             this.prisma.sdSalesOrder.findMany({
                 where,
                 orderBy: { createdAt: 'desc' },
                 take: limit,
                 include: {
                     lines: { orderBy: { lineNumber: 'asc' } },
-                    company: { select: { id: true, code: true, name: true } },
+                    company: { select: { id: true, code: true, name: true, logoUrl: true } },
                 },
             }),
+            this.prisma.sdSalesOrder.count({ where: baseWhere }),
             this.prisma.sdSalesOrder.count({ where }),
+            this.prisma.sdSalesOrder.groupBy({
+                by: ['companyId'],
+                where: baseWhere,
+                _count: { _all: true },
+            }),
         ])
-        return { rows, total, unlinkedShopAccounts: ids.unlinkedShopAccounts }
+        const assignedIds = companyGroups
+            .map((group) => group.companyId)
+            .filter((id): id is string => Boolean(id))
+        const companies = assignedIds.length
+            ? await this.prisma.company.findMany({
+                  where: { id: { in: assignedIds } },
+                  select: { id: true, code: true, name: true, logoUrl: true },
+              })
+            : []
+        const companyById = new Map(companies.map((company) => [company.id, company]))
+        const branchIds = [
+            ...new Set(
+                rows
+                    .map((row) => row.branchId)
+                    .filter((id): id is string => Boolean(id)),
+            ),
+        ]
+        const branches = branchIds.length
+            ? await this.prisma.branch.findMany({
+                  where: { id: { in: branchIds } },
+                  select: { id: true, code: true, name: true },
+              })
+            : []
+        const branchById = new Map(branches.map((branch) => [branch.id, branch]))
+        const orderCompanies = companyGroups
+            .filter((group) => group.companyId)
+            .map((group) => {
+                const company = companyById.get(group.companyId!)
+                return {
+                    id: group.companyId!,
+                    code: company?.code ?? null,
+                    name: company?.name ?? 'Company',
+                    logoUrl: company?.logoUrl ?? null,
+                    orderCount: group._count._all,
+                }
+            })
+            .sort((a, b) => (a.code ?? a.name).localeCompare(b.code ?? b.name))
+        const unassignedOrderCount =
+            companyGroups.find((group) => !group.companyId)?._count._all ?? 0
+        return {
+            rows: rows.map((row) => ({
+                ...row,
+                branch: row.branchId
+                    ? (branchById.get(row.branchId) ?? null)
+                    : null,
+            })),
+            total,
+            matchTotal,
+            unlinkedShopAccounts: ids.unlinkedShopAccounts,
+            orderCompanies,
+            unassignedOrderCount,
+        }
     }
 
     async list(query: ListSalesOrdersQueryDto) {
@@ -541,11 +637,18 @@ export class SalesOrderService {
             dto.lines,
             dto.divisionId,
         )
-        let checkoutCompanyId: string | null = null
-        try {
-            checkoutCompanyId = await this.mmPipeline.resolveCheckoutCompanyId()
-        } catch {
-            checkoutCompanyId = null
+        // POS passes the open register shift's company. Ecommerce (and a POS
+        // call that did not) uses the configured selling company. Branch stays
+        // whatever the caller sent: required for POS, empty for ecommerce.
+        const requestedCompanyId = dto.companyId?.trim() || null
+        let checkoutCompanyId = requestedCompanyId
+        if (!checkoutCompanyId) {
+            try {
+                checkoutCompanyId =
+                    await this.mmPipeline.resolveCheckoutCompanyId()
+            } catch {
+                checkoutCompanyId = null
+            }
         }
         if (!checkoutCompanyId) {
             throw new BadRequestException(
@@ -590,6 +693,20 @@ export class SalesOrderService {
                 })
                 const { integrated, order: enriched } =
                     await this.mmPipeline.integrateConfirmedOrder(created.id)
+                // Material resolution may move the header onto the company that
+                // holds the stock. A POS sale's commercial company and branch
+                // stay the register shift; goods issue still uses the reservation.
+                let current = enriched ?? created
+                if (isPos && requestedCompanyId && dto.branchId) {
+                    current = await this.prisma.sdSalesOrder.update({
+                        where: { id: created.id },
+                        data: {
+                            companyId: requestedCompanyId,
+                            branchId: dto.branchId,
+                        },
+                        include: { lines: { orderBy: { lineNumber: 'asc' } } },
+                    })
+                }
                 // A staged POS checkout completes the order only after the
                 // tenders are captured and the goods issue is posted.
                 if (isPos && integrated && dto.deferCompletion !== true) {
@@ -603,7 +720,7 @@ export class SalesOrderService {
                 // material (e.g. AWIC stock while checkout defaulted to AGCTEK).
                 // Return that refreshed row so POS goods-issue looks up bins
                 // under the company that actually holds the stock.
-                if (enriched) return enriched
+                if (current) return current
                 return this.prisma.sdSalesOrder.findUniqueOrThrow({
                     where: { id: created.id },
                     include: { lines: { orderBy: { lineNumber: 'asc' } } },
@@ -717,10 +834,9 @@ export class SalesOrderService {
         )
         const snapshots = await this.retailLineSnapshots(dto.cartItems, null)
 
-        // Sales Order company comes from the Organization setup (validated to
-        // exist) — never from the client. Block checkout with a clear error
-        // when no company is configured instead of recording an order without
-        // one (no division/branch/fallback guessing).
+        // Ecommerce company comes from the Organization selling company
+        // (validated to exist) — never from the client, and never a branch.
+        // Block checkout when no company is configured.
         let checkoutCompanyId: string | null = null
         try {
             checkoutCompanyId = await this.mmPipeline.resolveCheckoutCompanyId()

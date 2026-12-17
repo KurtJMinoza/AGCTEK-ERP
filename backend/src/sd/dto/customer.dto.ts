@@ -55,6 +55,15 @@ export class ListCustomersQueryDto {
     @IsOptional()
     @IsIn(CUSTOMER_ACCOUNT_TYPES)
     customerAccountType?: CustomerAccountType
+
+    /**
+     * Customers with at least one non-cancelled sales order for this company.
+     * Cancelled orders do not count. Customers with no orders stay on the unfiltered list.
+     */
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
+    companyId?: string
 }
 
 export class CreateCustomerDto {

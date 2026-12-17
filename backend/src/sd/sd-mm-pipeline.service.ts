@@ -246,10 +246,12 @@ export class SdMmPipelineService {
             linesByWarehouse.keys().next().value ??
             null
 
-        // E-commerce orders don't pick a branch at checkout — carry the
-        // Organization branch of the fulfillment warehouse (e.g. HQ Branch).
+        // POS already carries the register branch. Ecommerce stays without one
+        // (a warehouse branch is not a store the shopper chose).
         let primaryWarehouseBranchId: string | null = null
-        if (!order.branchId && primaryWarehouse) {
+        const inferBranch =
+            order.channel !== 'POS' && order.channel !== 'ECOMMERCE'
+        if (!order.branchId && primaryWarehouse && inferBranch) {
             const warehouse =
                 await this.prisma.warehouse.findUnique({
                     where: { id: primaryWarehouse },

@@ -25,7 +25,12 @@ export default function StalledPanel({
                 <div>
                     <h5>Stalled opportunities</h5>
                     <p className="text-xs text-gray-500">
-                        Open deals in the same stage for more than {threshold} days
+                        {data?.scope === 'all'
+                            ? 'Team deals'
+                            : data
+                              ? 'Your deals'
+                              : 'Open deals'}{' '}
+                        in the same stage for more than {threshold} days
                     </p>
                 </div>
                 {data ? <StatusBadge tone={data.count ? 'danger' : 'default'}>{data.count}</StatusBadge> : null}

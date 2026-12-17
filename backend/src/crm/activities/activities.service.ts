@@ -291,12 +291,23 @@ export class CrmActivitiesService {
         rows: T[],
         now = new Date(),
     ) {
-        const summaries = await this.nextActivityByParent(
-            kind,
-            rows.map((r) => r.id),
-            now,
-        )
-        return rows.map((row) => ({ ...row, ...(summaries.get(row.id) ?? NO_NEXT_ACTIVITY) }))
+        const parentIds = rows.map((r) => r.id)
+        const [summaries, completed] = await Promise.all([
+            this.nextActivityByParent(kind, parentIds, now),
+            kind === 'lead' && parentIds.length > 0
+                ? this.prisma.crmActivity.groupBy({
+                      by: ['leadId'],
+                      where: { leadId: { in: parentIds }, doneAt: { not: null } },
+                      _count: { _all: true },
+                  })
+                : Promise.resolve([]),
+        ])
+        const completedCounts = new Map(completed.map((group) => [group.leadId, group._count._all]))
+        return rows.map((row) => ({
+            ...row,
+            ...(summaries.get(row.id) ?? NO_NEXT_ACTIVITY),
+            ...(kind === 'lead' ? { completedActivityCount: completedCounts.get(row.id) ?? 0 } : {}),
+        }))
     }
 
     /**

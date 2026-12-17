@@ -13,7 +13,8 @@ export const CRM_PATHS = {
     leads: '/crm/leads',
     opportunities: '/crm/opportunities',
     tickets: '/crm/tickets',
-    calendar: '/crm/calendar',
+    home: '/crm',
+    calendar: '/crm?tab=calendar',
 } as const
 
 export const opportunityHref = (id: string) => `${CRM_PATHS.opportunities}/${encodeURIComponent(id)}`

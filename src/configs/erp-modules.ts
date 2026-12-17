@@ -487,20 +487,11 @@ export const ERP_MODULES: ErpModule[] = [
                 submodules: [
                     {
                         code: 'dashboard',
-                        title: 'CRM Dashboard',
+                        title: 'Home',
                         description:
-                            'New leads, pipeline by stage and open tickets at a glance.',
+                            'Priorities and the activity calendar for your work or the team.',
                         path: '/crm',
                         icon: 'barChart',
-                    },
-                    {
-                        code: 'calendar',
-                        title: 'Activity calendar',
-                        description:
-                            'Week and month view of calls, meetings and tasks (Asia/Manila).',
-                        path: '/crm/calendar',
-                        icon: 'calendar',
-                        permissionCode: 'crm.activities',
                     },
                     {
                         code: 'customers',

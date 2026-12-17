@@ -5,12 +5,9 @@ import { useMemo, useState } from 'react'
 import Alert from '@/components/ui/Alert'
 import Button from '@/components/ui/Button'
 import AdaptiveCard from '@/components/shared/AdaptiveCard'
-import PageContainer from '@/components/shared/PageContainer'
-import PageHeader from '@/components/shared/PageHeader'
 import StatusBadge from '@/components/shared/StatusBadge'
 import CrmSelect from '../components/CrmSelect'
 import { useCrmActivityCalendar } from '../hooks/useCrmActivityCalendar'
-import { crmPageBreadcrumbs } from '../utils/breadcrumbs'
 import {
     manilaDayEnd,
     manilaDayStart,
@@ -34,10 +31,10 @@ function parentHref(activity: CrmCalendarActivity) {
     return CRM_PATHS.leads
 }
 
-export default function ActivityCalendarPage() {
+/** Calendar workspace. Assignee scope comes from CRM Home. */
+export default function ActivityCalendar({ scope }: { scope: 'mine' | 'all' }) {
     const [view, setView] = useState<CalendarView>('week')
     const [anchor, setAnchor] = useState(todayManila)
-    const [scope, setScope] = useState<'mine' | 'all'>('mine')
     const [includeDone, setIncludeDone] = useState(false)
 
     const grid = useMemo(
@@ -66,61 +63,45 @@ export default function ActivityCalendarPage() {
     const today = todayManila()
 
     return (
-        <PageContainer>
-            <PageHeader
-                title="Activity calendar"
-                description="Plan the week or month. Days use Asia/Manila. Click an activity to open its lead, opportunity, or ticket."
-                breadcrumbs={crmPageBreadcrumbs('/crm/calendar')}
-                actions={
-                    <div className="flex flex-wrap items-center gap-2">
-                        <CrmSelect
-                            className="w-32"
-                            options={[
-                                { value: 'week', label: 'Week' },
-                                { value: 'month', label: 'Month' },
-                            ]}
-                            value={view}
-                            onChange={(value) => setView(value as CalendarView)}
-                        />
-                        <CrmSelect
-                            className="w-36"
-                            options={[
-                                { value: 'mine', label: 'My activities' },
-                                { value: 'all', label: 'All owners' },
-                            ]}
-                            value={scope}
-                            onChange={(value) => setScope(value as 'mine' | 'all')}
-                        />
-                        <Button
-                            size="sm"
-                            variant={includeDone ? 'solid' : 'plain'}
-                            onClick={() => setIncludeDone((v) => !v)}
-                        >
-                            {includeDone ? 'Including done' : 'Open only'}
-                        </Button>
-                        <Button size="sm" onClick={() => setAnchor(todayManila())}>
-                            Today
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="plain"
-                            onClick={() => setAnchor(shiftAnchor(anchor, view, -1))}
-                        >
-                            Prev
-                        </Button>
-                        <Button
-                            size="sm"
-                            variant="plain"
-                            onClick={() => setAnchor(shiftAnchor(anchor, view, 1))}
-                        >
-                            Next
-                        </Button>
-                        <Button onClick={() => void reload()} loading={loading}>
-                            Refresh
-                        </Button>
-                    </div>
-                }
-            />
+        <div>
+            <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
+                <CrmSelect
+                    className="w-32"
+                    options={[
+                        { value: 'week', label: 'Week' },
+                        { value: 'month', label: 'Month' },
+                    ]}
+                    value={view}
+                    onChange={(value) => setView(value as CalendarView)}
+                />
+                <Button
+                    size="sm"
+                    variant={includeDone ? 'solid' : 'plain'}
+                    onClick={() => setIncludeDone((v) => !v)}
+                >
+                    {includeDone ? 'Including done' : 'Open only'}
+                </Button>
+                <Button size="sm" onClick={() => setAnchor(todayManila())}>
+                    Today
+                </Button>
+                <Button
+                    size="sm"
+                    variant="plain"
+                    onClick={() => setAnchor(shiftAnchor(anchor, view, -1))}
+                >
+                    Prev
+                </Button>
+                <Button
+                    size="sm"
+                    variant="plain"
+                    onClick={() => setAnchor(shiftAnchor(anchor, view, 1))}
+                >
+                    Next
+                </Button>
+                <Button onClick={() => void reload()} loading={loading}>
+                    Refresh
+                </Button>
+            </div>
 
             {error ? (
                 <Alert showIcon type="danger" className="mb-4" title="API error">
@@ -209,6 +190,6 @@ export default function ActivityCalendarPage() {
                     </div>
                 )}
             </AdaptiveCard>
-        </PageContainer>
+        </div>
     )
 }

@@ -98,6 +98,7 @@ describe('PosCheckoutService', () => {
                 sku: 'SKU-1',
                 description: 'Item',
                 variantName: null,
+                id: 'line-1',
                 lineNumber: 1,
                 materialId: MATERIAL_ID,
                 quantity: 1,
@@ -180,7 +181,27 @@ describe('PosCheckoutService', () => {
                     companyId: COMPANY_ID,
                     warehouseId: 'wh-1',
                     createdBy: 'cashier-1',
+                    lines: [
+                        {
+                            id: 'rl-1',
+                            materialId: MATERIAL_ID,
+                            demandReferenceLineId: 'line-1',
+                            reservedQuantity: 1,
+                            allocatedQuantity: 1,
+                        },
+                    ],
                 }),
+            },
+            mmInventoryAllocationLine: {
+                findMany: jest.fn().mockResolvedValue([
+                    {
+                        reservationLineId: 'rl-1',
+                        materialId: MATERIAL_ID,
+                        quantity: 1,
+                        issuedQuantity: 0,
+                        storageBinId: 'bin-1',
+                    },
+                ]),
             },
             mmInventoryBalance: {
                 findFirst: jest
@@ -293,6 +314,10 @@ describe('PosCheckoutService', () => {
             sdEvents,
             customers,
             paymentMethods,
+            undefined,
+            undefined,
+            undefined,
+            { allocateHeader: jest.fn().mockResolvedValue(undefined) } as never,
         )
     })
 
@@ -324,6 +349,8 @@ describe('PosCheckoutService', () => {
         expect(salesOrders.createRetail).toHaveBeenCalledWith(
             expect.objectContaining({
                 channel: 'POS',
+                companyId: COMPANY_ID,
+                branchId: 'branch-1',
                 deferCompletion: true,
                 subtotal: 7300,
                 totalAmount: 7300,
@@ -357,6 +384,40 @@ describe('PosCheckoutService', () => {
         expect(receipt.total).toBe(7300)
         expect(receipt.change).toBe(700)
         expect(receipt.receiptNumber).toBe('RCP-000005')
+    })
+
+    it('stamps the open shift when the terminal sends a different branch', async () => {
+        sessions.requireOpen.mockResolvedValue({
+            id: 'session-1',
+            companyId: COMPANY_ID,
+            branchId: 'shift-branch',
+            status: 'OPEN',
+            businessDate: null,
+        })
+
+        await service.complete(dto({ branchId: 'other-branch' }) as never)
+
+        expect(salesOrders.createRetail).toHaveBeenCalledWith(
+            expect.objectContaining({
+                companyId: COMPANY_ID,
+                branchId: 'shift-branch',
+            }),
+        )
+    })
+
+    it('refuses to complete a sale when the shift has no branch', async () => {
+        sessions.requireOpen.mockResolvedValue({
+            id: 'session-1',
+            companyId: COMPANY_ID,
+            branchId: ' ',
+            status: 'OPEN',
+            businessDate: null,
+        })
+
+        await expect(service.complete(dto() as never)).rejects.toBeInstanceOf(
+            BadRequestException,
+        )
+        expect(salesOrders.createRetail).not.toHaveBeenCalled()
     })
 
     it('returns automatic product/category discounts separately in a quote', async () => {

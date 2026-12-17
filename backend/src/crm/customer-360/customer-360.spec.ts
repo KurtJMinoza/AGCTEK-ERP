@@ -146,12 +146,34 @@ describe('CrmCustomer360Service', () => {
                 mockAccrual: false,
             },
             unlinkedShopAccounts: [],
+            orderCompanies: [],
+            unassignedOrderCount: 0,
+            orderMatchCount: 0,
             orders: [],
             shipments: [],
             invoices: [],
             sections: allOk,
         })
         expect(scm.findBySalesOrderIds).toHaveBeenCalledWith([])
+    })
+
+    it('asks SD for one company without changing the unfiltered call shape', async () => {
+        const { service, salesOrders } = setup(mockPrisma(), [sdOrder])
+        salesOrders.listForCustomerMaster.mockResolvedValue({
+            rows: [sdOrder],
+            total: 2,
+            matchTotal: 1,
+            unlinkedShopAccounts: [],
+            orderCompanies: [{ id: 'co-1', code: 'AGC', name: 'AGC Tek', orderCount: 2 }],
+            unassignedOrderCount: 0,
+        })
+        const result = await service.get('cust-1', 'co-1')
+        expect(salesOrders.listForCustomerMaster).toHaveBeenCalledWith('cust-1', 20, 'co-1')
+        expect(result.orderMatchCount).toBe(1)
+        expect(result.summary.salesOrders).toBe(2)
+        expect(result.orderCompanies).toEqual([
+            { id: 'co-1', code: 'AGC', name: 'AGC Tek', orderCount: 2 },
+        ])
     })
 
     it('reads SD orders and SCM shipments live and links orders to their opportunity', async () => {
@@ -163,6 +185,9 @@ describe('CrmCustomer360Service', () => {
         const result = await service.get('cust-1')
 
         expect(salesOrders.listForCustomerMaster).toHaveBeenCalledWith('cust-1', 20)
+        expect(result.orderCompanies).toEqual([])
+        expect(result.unassignedOrderCount).toBe(0)
+        expect(result.orderMatchCount).toBe(1)
         expect(scm.findBySalesOrderIds).toHaveBeenCalledWith(['so-1'])
         expect(result.orders).toEqual([
             expect.objectContaining({
@@ -171,7 +196,9 @@ describe('CrmCustomer360Service', () => {
                 totalAmount: '150.00',
                 lineCount: 2,
                 companyId: 'co-1',
-                company: { id: 'co-1', code: 'AGC', name: 'AGC Tek' },
+                company: { id: 'co-1', code: 'AGC', name: 'AGC Tek', logoUrl: null },
+                branchId: null,
+                branch: null,
                 opportunity: { id: 'opp-1', name: 'Big deal' },
             }),
         ])

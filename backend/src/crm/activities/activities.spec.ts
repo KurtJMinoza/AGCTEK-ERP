@@ -111,6 +111,40 @@ const service = (prisma: ReturnType<typeof mockPrisma>) =>
 const dto = { type: 'CALL' as const, summary: 'Call buyer', dueAt: hoursFromNow(2) }
 
 describe('CrmActivitiesService', () => {
+    it('counts completed lead activities while preserving pending activity priority', async () => {
+        const prisma = mockPrisma()
+        prisma.crmActivity.groupBy
+            .mockResolvedValueOnce([{ leadId: 'pending', _min: { dueAt: hoursFromNow(-1) } }])
+            .mockResolvedValueOnce([
+                { leadId: 'finished', _count: { _all: 2 } },
+                { leadId: 'pending', _count: { _all: 1 } },
+            ])
+
+        const rows = await service(prisma).withNextActivityFor(
+            'lead',
+            [{ id: 'finished' }, { id: 'pending' }, { id: 'empty' }],
+            NOW,
+        )
+
+        expect(rows).toEqual([
+            { id: 'finished', nextActivityStatus: 'NONE', nextActivityDueAt: null, completedActivityCount: 2 },
+            { id: 'pending', nextActivityStatus: 'OVERDUE', nextActivityDueAt: hoursFromNow(-1), completedActivityCount: 1 },
+            { id: 'empty', nextActivityStatus: 'NONE', nextActivityDueAt: null, completedActivityCount: 0 },
+        ])
+        expect(prisma.crmActivity.groupBy).toHaveBeenCalledTimes(2)
+        expect(prisma.crmActivity.groupBy).toHaveBeenCalledWith({
+            by: ['leadId'],
+            where: { leadId: { in: ['finished', 'pending', 'empty'] }, doneAt: { not: null } },
+            _count: { _all: true },
+        })
+    })
+
+    it('does not query activities for an empty lead list', async () => {
+        const prisma = mockPrisma()
+        expect(await service(prisma).withNextActivityFor('lead', [], NOW)).toEqual([])
+        expect(prisma.crmActivity.groupBy).not.toHaveBeenCalled()
+    })
+
     it('creates an activity on an open opportunity, assigned to the creator by default', async () => {
         const prisma = mockPrisma()
         const created = await service(prisma).createForOpportunity('opp-1', dto, 'user-1')

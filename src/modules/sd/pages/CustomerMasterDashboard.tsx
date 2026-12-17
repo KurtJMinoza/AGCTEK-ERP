@@ -28,6 +28,7 @@ import Select from '@/components/ui/Select'
 import Alert from '@/components/ui/Alert'
 import Notification from '@/components/ui/Notification'
 import toast from '@/components/ui/toast'
+import { orgService } from '@/modules/mm/material-master/services/referenceService'
 import CustomerFormDialog from '../components/CustomerFormDialog'
 import type {
     CreateCustomerInput,
@@ -57,6 +58,8 @@ const ACCOUNT_TYPE_FILTER_OPTIONS: AccountTypeFilterOption[] = [
     { value: 'NON_CREDIT', label: 'Cash (Non-Credit)' },
     { value: 'CREDIT', label: 'Credit' },
 ]
+
+type CompanyFilterOption = { value: string; label: string }
 
 const formatPrice = (value: number) =>
     new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' }).format(
@@ -91,6 +94,33 @@ const CustomerMasterDashboard = () => {
     const breadcrumbItems = useMemo(() => buildErpBreadcrumbs(ROUTE_PATH), [])
     const [searchInput, setSearchInput] = useState(filters.search)
     const [dialog, setDialog] = useState<DialogState>(null)
+    const [companyOptions, setCompanyOptions] = useState<CompanyFilterOption[]>([])
+
+    useEffect(() => {
+        let alive = true
+        orgService
+            .companies()
+            .then((rows) => {
+                if (!alive) return
+                setCompanyOptions(
+                    rows.map((company) => ({
+                        value: company.id,
+                        label: company.code
+                            ? `${company.code} — ${company.name}`
+                            : company.name,
+                    })),
+                )
+            })
+            .catch(() => undefined)
+        return () => {
+            alive = false
+        }
+    }, [])
+
+    const companyFilterOptions = useMemo<CompanyFilterOption[]>(
+        () => [{ value: 'all', label: 'All companies' }, ...companyOptions],
+        [companyOptions],
+    )
 
     useEffect(() => {
         void fetchCustomers()
@@ -318,6 +348,18 @@ const CustomerMasterDashboard = () => {
                         )}
                         onChange={(option) =>
                             void setFilters({ status: option?.value ?? 'ALL' })
+                        }
+                    />
+                </div>
+                <div className="md:w-64">
+                    <Select<CompanyFilterOption>
+                        isSearchable
+                        options={companyFilterOptions}
+                        value={companyFilterOptions.find(
+                            (option) => option.value === (filters.companyId || 'all'),
+                        )}
+                        onChange={(option) =>
+                            void setFilters({ companyId: option?.value ?? 'all' })
                         }
                     />
                 </div>

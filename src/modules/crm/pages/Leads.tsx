@@ -130,6 +130,7 @@ export default function LeadsPage() {
                         <ActivityStatusBadge
                             status={row.original.nextActivityStatus}
                             dueAt={row.original.nextActivityDueAt}
+                            completedCount={row.original.completedActivityCount}
                         />
                     ) : (
                         <span className="text-gray-400">On opportunity</span>

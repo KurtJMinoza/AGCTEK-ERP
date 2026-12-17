@@ -490,6 +490,13 @@ export class PosCheckoutService {
                       dto.createdBy?.trim() ||
                       'POS',
               })
+        const sellingCompanyId = session.companyId?.trim() || ''
+        const sellingBranchId = session.branchId?.trim() || ''
+        if (!sellingCompanyId || !sellingBranchId) {
+            throw new BadRequestException(
+                'The open register shift needs a company and a branch before the sale can be completed.',
+            )
+        }
 
         // A repeated checkout of the same cart returns the sale that exists.
         const existing = await this.prisma.sdSalesOrder.findUnique({
@@ -521,8 +528,8 @@ export class PosCheckoutService {
         const lines = await this.resolveLines(
             dto.divisionId,
             dto.lines,
-            session.companyId,
-            dto.branchId,
+            sellingCompanyId,
+            sellingBranchId,
         )
         const subtotal = round2(
             lines.reduce((sum, line) => sum + line.lineTotal, 0),
@@ -760,7 +767,8 @@ export class PosCheckoutService {
             channel: 'POS',
             idempotencyKey: dto.idempotencyKey,
             divisionId: dto.divisionId,
-            branchId: dto.branchId,
+            companyId: sellingCompanyId,
+            branchId: sellingBranchId,
             customerId,
             customerName: customerName ?? 'Walk-in customer',
             lines: lines.map((line) => ({
@@ -804,7 +812,7 @@ export class PosCheckoutService {
             })
         }
 
-        const orderCompanyId = order.companyId ?? session.companyId
+        const orderCompanyId = sellingCompanyId
         await this.recordTenders({
             orderId: order.id,
             companyId: orderCompanyId,
@@ -917,7 +925,7 @@ export class PosCheckoutService {
             orderNumber: completed.orderNumber,
             receiptNumber,
             companyId: orderCompanyId,
-            branchId: dto.branchId,
+            branchId: sellingBranchId,
             posSessionId: session.id,
             cashierUserId: dto.cashierUserId ?? null,
             customerId,
@@ -1219,6 +1227,13 @@ export class PosCheckoutService {
                   terminalCode: 'POS-01',
                   cashierUserId: actor ?? order.cashierUserId ?? 'POS',
               })
+        const sellingCompanyId = session.companyId?.trim() || ''
+        const sellingBranchId = session.branchId?.trim() || ''
+        if (!sellingCompanyId || !sellingBranchId) {
+            throw new BadRequestException(
+                'The open register shift needs a company and a branch before the sale can be completed.',
+            )
+        }
 
         const transactionDate =
             order.transactionDate ??
@@ -1252,7 +1267,7 @@ export class PosCheckoutService {
               : resolvePosOrderPaymentStatus(payments)
         const receiptNumber =
             order.receiptNumber ??
-            (await this.nextReceiptNumber(order.companyId ?? session.companyId))
+            (await this.nextReceiptNumber(sellingCompanyId))
         const changeAmount = round2(
             Math.max(
                 0,
@@ -1265,6 +1280,8 @@ export class PosCheckoutService {
             where: { id: order.id },
             data: {
                 status: 'COMPLETED',
+                companyId: sellingCompanyId,
+                branchId: sellingBranchId,
                 paymentMethod: isCharge
                     ? POS_CHARGE_PAYMENT_METHOD
                     : payments.length > 1
@@ -1292,7 +1309,7 @@ export class PosCheckoutService {
             await this.prisma.sdPosReceivable.upsert({
                 where: { salesOrderId: order.id },
                 create: {
-                    companyId: order.companyId ?? session.companyId,
+                    companyId: sellingCompanyId,
                     salesOrderId: order.id,
                     customerId: order.customerId,
                     originalAmount: stagedOutstanding,
@@ -1308,8 +1325,8 @@ export class PosCheckoutService {
             salesOrderId: completed.id,
             orderNumber: completed.orderNumber,
             receiptNumber,
-            companyId: order.companyId ?? session.companyId,
-            branchId: order.branchId,
+            companyId: sellingCompanyId,
+            branchId: sellingBranchId,
             posSessionId: session.id,
             cashierUserId: actor ?? order.cashierUserId,
             customerId: order.customerId,

@@ -20,7 +20,7 @@ import type {
 import { getApiErrorMessage } from '@/modules/scm/utils/apiError'
 
 /** Customer 360 read model; every mutation reloads it so summary counts stay server-derived. */
-export function useCustomer360(customerId: string) {
+export function useCustomer360(customerId: string, companyId?: string) {
     const [data, setData] = useState<Customer360 | null>(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
@@ -30,14 +30,14 @@ export function useCustomer360(customerId: string) {
         setLoading(true)
         setError(null)
         try {
-            setData(await apiGetCustomer360(customerId))
+            setData(await apiGetCustomer360(customerId, companyId))
         } catch (err) {
             setData(null)
             setError(getApiErrorMessage(err, 'Failed to load customer'))
         } finally {
             setLoading(false)
         }
-    }, [customerId])
+    }, [customerId, companyId])
 
     useEffect(() => {
         void reload()

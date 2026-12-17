@@ -19,17 +19,23 @@ const badge: Record<NextActivityStatus, { tone: StatusTone; label: string }> = {
 type ActivityStatusBadgeProps = {
     status: NextActivityStatus | undefined
     dueAt?: string | null
+    completedCount?: number
     className?: string
 }
 
 /** Server-computed next-activity state for any activity parent (opportunity or ticket). */
-export function ActivityStatusBadge({ status, dueAt, className }: ActivityStatusBadgeProps) {
+export function ActivityStatusBadge({ status, dueAt, completedCount = 0, className }: ActivityStatusBadgeProps) {
     if (!status) return null
-    const { tone, label } = badge[status]
+    const { tone, label } = status === 'NONE' && completedCount > 0
+        ? { tone: 'success' as const, label: 'Completed' }
+        : badge[status]
     return (
         <span title={dueAt ? `Next activity due ${new Date(dueAt).toLocaleString()}` : undefined}>
             <StatusBadge tone={tone} className={className}>
                 {label}
+                {completedCount > 0
+                    ? status === 'NONE' ? ` (${completedCount})` : ` · ${completedCount} completed`
+                    : ''}
             </StatusBadge>
         </span>
     )

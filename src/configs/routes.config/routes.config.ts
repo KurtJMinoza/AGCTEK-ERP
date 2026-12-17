@@ -221,6 +221,22 @@ export const protectedRoutes: Routes = {
             pageContainerType: 'contained',
         },
     },
+    '/crm/dashboard': {
+        key: 'crmDashboardRedirect',
+        authority: [],
+        meta: {
+            pageBackgroundType: 'plain',
+            pageContainerType: 'contained',
+        },
+    },
+    '/crm/calendar': {
+        key: 'crmCalendarRedirect',
+        authority: [],
+        meta: {
+            pageBackgroundType: 'plain',
+            pageContainerType: 'contained',
+        },
+    },
     '/crm/leads': {
         key: 'crmLeads',
         authority: [],

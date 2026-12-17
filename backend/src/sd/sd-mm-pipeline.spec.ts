@@ -5,6 +5,7 @@ import { SD_MM_ERROR } from './sd-integration.errors'
 describe('SdMmPipelineService', () => {
     const prisma = {
         sdSalesOrder: { findUnique: jest.fn(), update: jest.fn() },
+        warehouse: { findUnique: jest.fn() },
         sdSalesOrderLine: { update: jest.fn() },
         sdFulfillment: { findMany: jest.fn() },
         sdProduct: { findUnique: jest.fn() },
@@ -37,6 +38,29 @@ describe('SdMmPipelineService', () => {
             fulfillment as any,
             sdEvents as any,
         )
+    })
+
+    it('does not copy a warehouse branch onto an ecommerce order', async () => {
+        prisma.sdSalesOrder.findUnique.mockResolvedValue({
+            id: 'so-1',
+            orderNumber: 'SO-000009',
+            channel: 'ECOMMERCE',
+            companyId: 'co-1',
+            warehouseId: 'wh-1',
+            branchId: null,
+            divisionId: null,
+            lines: [],
+        })
+        prisma.sdSalesOrder.update.mockResolvedValue({})
+        prisma.warehouse.findUnique.mockResolvedValue({ branchId: 'br-hq' })
+
+        await service.enrichOrderForMmIntegration('so-1')
+
+        expect(prisma.warehouse.findUnique).not.toHaveBeenCalled()
+        expect(prisma.sdSalesOrder.update).toHaveBeenCalledWith({
+            where: { id: 'so-1' },
+            data: { companyId: 'co-1', warehouseId: 'wh-1' },
+        })
     })
 
     it('isMmLinked requires company, warehouse, material and base qty', () => {

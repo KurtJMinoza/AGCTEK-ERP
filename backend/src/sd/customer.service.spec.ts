@@ -198,3 +198,54 @@ describe('CustomerService.update birthDate', () => {
         )
     })
 })
+
+describe('CustomerService.list company filter', () => {
+    it('returns nobody when the company has no non-cancelled orders', async () => {
+        const prisma = {
+            sdSalesOrder: { groupBy: jest.fn().mockResolvedValue([]) },
+            sdCustomer: { findMany: jest.fn() },
+        }
+        const service = new CustomerService(prisma as never)
+        await expect(service.list({ companyId: 'co-1' })).resolves.toEqual([])
+        expect(prisma.sdCustomer.findMany).not.toHaveBeenCalled()
+        expect(prisma.sdSalesOrder.groupBy).toHaveBeenCalledWith({
+            by: ['customerId'],
+            where: { companyId: 'co-1', status: { not: 'CANCELLED' } },
+        })
+    })
+
+    it('keeps one master when the order is on the master or its shop account', async () => {
+        const prisma = {
+            sdSalesOrder: {
+                groupBy: jest.fn().mockResolvedValue([
+                    { customerId: 'cust-1' },
+                    { customerId: 'shop-1' },
+                ]),
+            },
+            sdCustomer: { findMany: jest.fn().mockResolvedValue([{ id: 'cust-1' }]) },
+        }
+        const service = new CustomerService(prisma as never)
+        await service.list({ companyId: 'co-1', search: 'acme' })
+        expect(prisma.sdCustomer.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    AND: [
+                        expect.objectContaining({
+                            OR: expect.arrayContaining([
+                                expect.objectContaining({
+                                    companyName: { contains: 'acme', mode: 'insensitive' },
+                                }),
+                            ]),
+                        }),
+                        {
+                            OR: [
+                                { id: { in: ['cust-1', 'shop-1'] } },
+                                { retailClientId: { in: ['cust-1', 'shop-1'] } },
+                            ],
+                        },
+                    ],
+                }),
+            }),
+        )
+    })
+})

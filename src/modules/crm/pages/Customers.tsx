@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { ColumnDef } from '@tanstack/react-table'
 import Alert from '@/components/ui/Alert'
 import Input from '@/components/ui/Input'
@@ -24,6 +24,14 @@ const statusFilterOptions = [
 
 export default function CustomersPage() {
     const { customers, loading, error, params, setParams } = useCrmCustomers()
+    const [page, setPage] = useState(1)
+    const [pageSize, setPageSize] = useState(10)
+    const pageCount = Math.max(1, Math.ceil(customers.length / pageSize) || 1)
+    const currentPage = Math.min(page, pageCount)
+    const rows = useMemo(() => {
+        const start = (currentPage - 1) * pageSize
+        return customers.slice(start, start + pageSize)
+    }, [customers, currentPage, pageSize])
 
     const columns = useMemo<ColumnDef<Customer>[]>(
         () => [
@@ -86,20 +94,22 @@ export default function CustomersPage() {
                         className="md:max-w-xs"
                         placeholder="Search number, company, contact, email…"
                         value={params.search ?? ''}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                            setPage(1)
                             setParams((current) => ({ ...current, search: e.target.value }))
-                        }
+                        }}
                     />
                     <CrmSelect
                         className="md:w-48"
                         options={statusFilterOptions}
                         value={params.status ?? ''}
-                        onChange={(value) =>
+                        onChange={(value) => {
+                            setPage(1)
                             setParams((current) => ({
                                 ...current,
                                 status: (value || undefined) as Customer['status'] | undefined,
                             }))
-                        }
+                        }}
                     />
                 </div>
             </AdaptiveCard>
@@ -107,10 +117,20 @@ export default function CustomersPage() {
             <AdaptiveCard>
                 <DataTable
                     columns={columns}
-                    data={customers}
+                    data={rows}
                     loading={loading}
                     noData={!loading && customers.length === 0}
-                    hidePagination
+                    pagingData={{
+                        total: customers.length,
+                        pageIndex: currentPage,
+                        pageSize,
+                    }}
+                    onPaginationChange={setPage}
+                    onSelectChange={(nextSize) => {
+                        setPage(1)
+                        setPageSize(nextSize)
+                    }}
+                    getRowId={(row) => row.id}
                 />
             </AdaptiveCard>
         </PageContainer>

@@ -49,6 +49,12 @@ export function saveCompanyLogo(buffer: Buffer): string {
     return COMPANY_LOGO_URL_PREFIX + fileName
 }
 
+/** Absolute path of a stored company logo, or null when the name is not a generated file. */
+export function companyLogoFilePath(fileName: string): string | null {
+    if (!FILE_NAME_PATTERN.test(fileName)) return null
+    return join(UPLOAD_ROOT, fileName)
+}
+
 export function deleteCompanyLogoByUrl(
     logoUrl: string | null | undefined,
 ): void {

@@ -13,9 +13,23 @@ function setup() {
             create: jest.fn((args: { data: Record<string, unknown> }) =>
                 Promise.resolve({ id: 'so-1', ...args.data, lines: [] }),
             ),
+            update: jest.fn().mockResolvedValue({
+                id: 'so-1',
+                companyId: 'session-co',
+                branchId: 'branch-1',
+                lines: [],
+            }),
         },
         sdProduct: {
             findMany: jest.fn().mockResolvedValue([]),
+            findFirst: jest.fn().mockResolvedValue({
+                id: 'prod-1',
+                sku: 'SKU-1',
+                price: new Decimal('100.00'),
+            }),
+        },
+        branch: {
+            findUnique: jest.fn().mockResolvedValue({ companyId: 'company-1' }),
         },
         sdProductVariant: {
             findMany: jest.fn().mockResolvedValue([]),
@@ -36,6 +50,18 @@ function setup() {
     const commercialAvailability = {
         assertCheckoutAvailability: jest.fn().mockResolvedValue(undefined),
     }
+    const discountResolution = {
+        resolveForProduct: jest.fn().mockResolvedValue({
+            unitPrice: 100,
+            listUnitPrice: 100,
+            discountPerUnit: 0,
+            discountTemplateId: null,
+            discountCode: null,
+            discountName: null,
+            discountType: null,
+            discountValue: null,
+        }),
+    }
     const service = new SalesOrderService(
         prisma as unknown as PrismaService,
         {} as never,
@@ -45,6 +71,8 @@ function setup() {
         {} as never,
         commercialAvailability as never,
         {} as never,
+        {} as never,
+        discountResolution as never,
     )
     return { prisma, service, commercialAvailability }
 }
@@ -83,14 +111,46 @@ describe('SalesOrderService retail order source', () => {
         expect(prisma.sdSalesOrder.create.mock.calls[0][0].data).toMatchObject({
             channel: 'POS',
             source: 'POS',
+            companyId: 'company-1',
+            branchId: 'BR_AWIC_DAVAO_MAIN',
         })
+    })
+
+    it('keeps a POS register company and branch after enrichment', async () => {
+        const { prisma, service } = setup()
+        await service.createRetail(
+            retailOrder({
+                channel: 'POS',
+                companyId: 'session-co',
+                branchId: 'branch-1',
+                shippingAmount: 0,
+                totalAmount: 200,
+                paymentReceived: 200,
+                deferCompletion: true,
+            }),
+        )
+        expect(prisma.sdSalesOrder.create.mock.calls[0][0].data).toMatchObject({
+            companyId: 'session-co',
+            branchId: 'branch-1',
+        })
+        expect(prisma.sdSalesOrder.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { id: 'so-1' },
+                data: { companyId: 'session-co', branchId: 'branch-1' },
+            }),
+        )
     })
 
     it('stamps website orders with channel ECOMMERCE / source WEBSITE and no CRM link', async () => {
         const { prisma, service } = setup()
         await service.createRetail(retailOrder({ channel: 'ECOMMERCE' }), 'client-1')
         const data = prisma.sdSalesOrder.create.mock.calls[0][0].data
-        expect(data).toMatchObject({ channel: 'ECOMMERCE', source: 'WEBSITE' })
+        expect(data).toMatchObject({
+            channel: 'ECOMMERCE',
+            source: 'WEBSITE',
+            companyId: 'company-1',
+            branchId: null,
+        })
         expect(data.crmOpportunityId).toBeUndefined()
     })
 

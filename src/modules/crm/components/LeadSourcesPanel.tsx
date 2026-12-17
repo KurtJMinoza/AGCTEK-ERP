@@ -23,8 +23,10 @@ export default function LeadSourcesPanel({
             <div className="mb-3">
                 <h5>Lead sources</h5>
                 <p className="text-xs text-gray-500">
-                    Leads created in the {periodLabel.toLowerCase()} · conversion by current
-                    status · won amount from linked Closed Won deals in the same window
+                    Leads created in the {periodLabel.toLowerCase()}
+                    {data?.scope === 'all' ? ' for the team' : data ? ' assigned to you' : ''}
+                    {' · '}conversion by current status · won amount from linked Closed Won deals
+                    in the same window
                 </p>
             </div>
 

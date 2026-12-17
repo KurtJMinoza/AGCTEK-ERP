@@ -4,7 +4,7 @@ import Link from 'next/link'
 import AdaptiveCard from '@/components/shared/AdaptiveCard'
 import StatusBadge from '@/components/shared/StatusBadge'
 import type { CrmCadence, CrmCadenceActivity } from '../types'
-import { CRM_PATHS, crmHref, opportunityHref, ticketHref } from '../utils/deepLinks'
+import { CRM_PATHS, opportunityHref, ticketHref } from '../utils/deepLinks'
 import { crmTone, formatDate, formatEnumLabel, formatMoney } from '../utils/format'
 
 function parentHref(activity: CrmCadenceActivity) {
@@ -81,10 +81,10 @@ export default function CadencePanel({
     return (
         <AdaptiveCard className="mb-4">
             <div className="mb-3">
-                <h5>My cadence</h5>
+                <h5>{data?.scope === 'all' ? 'Team cadence' : 'My cadence'}</h5>
                 <p className="text-xs text-gray-500">
-                    Overdue and due today (Asia/Manila), plus your open opportunities and
-                    tickets.
+                    Overdue and due today (Asia/Manila), plus open opportunities and tickets
+                    {data?.scope === 'all' ? ' for the team.' : ' assigned to you.'}
                 </p>
             </div>
             {error ? (
@@ -109,14 +109,18 @@ export default function CadencePanel({
                     />
                     <div>
                         <div className="mb-2 flex items-center justify-between gap-2">
-                            <h6 className="text-sm font-semibold">My open opportunities</h6>
+                            <h6 className="text-sm font-semibold">
+                                {data.scope === 'all' ? 'Open opportunities' : 'My open opportunities'}
+                            </h6>
                             <StatusBadge tone="info">
                                 {data.openOpportunities.count}
                             </StatusBadge>
                         </div>
                         {data.openOpportunities.items.length === 0 ? (
                             <p className="text-sm text-gray-500">
-                                No open opportunities assigned to you.
+                                {data.scope === 'all'
+                                    ? 'No open opportunities.'
+                                    : 'No open opportunities assigned to you.'}
                             </p>
                         ) : (
                             <ul className="space-y-1">
@@ -155,12 +159,16 @@ export default function CadencePanel({
                     </div>
                     <div>
                         <div className="mb-2 flex items-center justify-between gap-2">
-                            <h6 className="text-sm font-semibold">My open tickets</h6>
+                            <h6 className="text-sm font-semibold">
+                                {data.scope === 'all' ? 'Open tickets' : 'My open tickets'}
+                            </h6>
                             <StatusBadge tone="info">{data.openTickets.count}</StatusBadge>
                         </div>
                         {data.openTickets.items.length === 0 ? (
                             <p className="text-sm text-gray-500">
-                                No open tickets assigned to you.
+                                {data.scope === 'all'
+                                    ? 'No open tickets.'
+                                    : 'No open tickets assigned to you.'}
                             </p>
                         ) : (
                             <ul className="space-y-1">

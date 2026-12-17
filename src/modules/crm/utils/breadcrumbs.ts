@@ -4,7 +4,7 @@ import { buildErpBreadcrumbs } from '@/utils/erp-navigation'
 const OPPORTUNITIES_PATH = '/crm/opportunities'
 const CUSTOMERS_PATH = '/crm/customers'
 
-/** Home › Customer Relationship Management › Overview › CRM Dashboard (from the module registry). */
+/** Home › Customer Relationship Management › Overview › CRM Home (from the module registry). */
 export function crmDashboardBreadcrumbs(): BreadcrumbItem[] {
     return buildErpBreadcrumbs('/crm')
 }

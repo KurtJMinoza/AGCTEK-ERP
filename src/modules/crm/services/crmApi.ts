@@ -478,11 +478,17 @@ export async function apiMockEarnLoyalty(customerId: string, body: MockEarnInput
     return data
 }
 
-export async function apiGetCustomer360(customerId: string) {
+export async function apiGetCustomer360(customerId: string, companyId?: string) {
     const result = await get<
         Omit<Customer360, 'opportunities'> & { opportunities: ApiOpportunity[] }
-    >(`/crm/customers/${encodeURIComponent(customerId)}/360`)
-    return { ...result, opportunities: result.opportunities.map(toOpportunity) }
+    >(`/crm/customers/${encodeURIComponent(customerId)}/360`, companyId ? { companyId } : undefined)
+    return {
+        ...result,
+        orderCompanies: result.orderCompanies ?? [],
+        unassignedOrderCount: result.unassignedOrderCount ?? 0,
+        orderMatchCount: result.orderMatchCount ?? result.summary.salesOrders ?? result.orders.length,
+        opportunities: result.opportunities.map(toOpportunity),
+    }
 }
 
 /** POST /crm/customers/:id/ratings — append rating history and update CRM profile snapshot. */

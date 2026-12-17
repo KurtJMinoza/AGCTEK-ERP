@@ -6,8 +6,6 @@ import Alert from '@/components/ui/Alert'
 import Button from '@/components/ui/Button'
 import Progress from '@/components/ui/Progress'
 import AdaptiveCard from '@/components/shared/AdaptiveCard'
-import PageContainer from '@/components/shared/PageContainer'
-import PageHeader from '@/components/shared/PageHeader'
 import StatCard from '@/components/shared/StatCard'
 import StatusBadge from '@/components/shared/StatusBadge'
 import CadencePanel from '../components/CadencePanel'
@@ -20,7 +18,6 @@ import { useCrmDashboard } from '../hooks/useCrmDashboard'
 import { useCrmLeadSources } from '../hooks/useCrmLeadSources'
 import { useCrmPipelineMetrics } from '../hooks/useCrmPipelineMetrics'
 import { useCrmStalled } from '../hooks/useCrmStalled'
-import { crmDashboardBreadcrumbs } from '../utils/breadcrumbs'
 import { CRM_PATHS, crmHref } from '../utils/deepLinks'
 import { crmTone, formatEnumLabel } from '../utils/format'
 import { DASHBOARD_PERIODS, type CrmDashboard, type DashboardPeriod } from '../types'
@@ -181,54 +178,46 @@ function ConversionWidget({ data, periodLabel }: { data: CrmDashboard; periodLab
     )
 }
 
-export default function CrmDashboardPage() {
+/** Overview tab: cadence, pipeline snapshot, and organization totals. */
+export default function CrmOverview({ scope }: { scope: 'mine' | 'all' }) {
     const [days, setDays] = useState<DashboardPeriod>(90)
     const { data, loading, error, reload } = useCrmDashboard(days)
-    const cadence = useCrmCadence()
-    const pipelineMetrics = useCrmPipelineMetrics(days, 'all')
-    const stalled = useCrmStalled('all')
-    const leadSources = useCrmLeadSources(days, 'all')
+    const cadence = useCrmCadence(scope)
+    const pipelineMetrics = useCrmPipelineMetrics(days, scope)
+    const stalled = useCrmStalled(scope)
+    const leadSources = useCrmLeadSources(days, scope)
     const periodLabel = periodOptions.find((o) => o.value === String(days))?.label ?? ''
     const initialLoad = loading && !data
 
     return (
-        <PageContainer>
-            <PageHeader
-                title="CRM"
-                description="Your next actions first, then org pipeline and customer service. Every number opens the matching list."
-                breadcrumbs={crmDashboardBreadcrumbs()}
-                actions={
-                    <div className="flex items-center gap-2">
-                        <Link href={CRM_PATHS.calendar} className="text-sm text-primary">
-                            Activity calendar
-                        </Link>
-                        <CrmSelect
-                            className="w-44"
-                            options={periodOptions}
-                            value={String(days)}
-                            onChange={(value) => setDays(Number(value) as DashboardPeriod)}
-                        />
-                        <Button
-                            onClick={() => {
-                                void reload()
-                                void cadence.reload()
-                                void pipelineMetrics.reload()
-                                void stalled.reload()
-                                void leadSources.reload()
-                            }}
-                            loading={
-                                loading ||
-                                cadence.loading ||
-                                pipelineMetrics.loading ||
-                                stalled.loading ||
-                                leadSources.loading
-                            }
-                        >
-                            Refresh
-                        </Button>
-                    </div>
-                }
-            />
+        <div>
+
+            <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
+                <CrmSelect
+                    className="w-44"
+                    options={periodOptions}
+                    value={String(days)}
+                    onChange={(value) => setDays(Number(value) as DashboardPeriod)}
+                />
+                <Button
+                    onClick={() => {
+                        void reload()
+                        void cadence.reload()
+                        void pipelineMetrics.reload()
+                        void stalled.reload()
+                        void leadSources.reload()
+                    }}
+                    loading={
+                        loading ||
+                        cadence.loading ||
+                        pipelineMetrics.loading ||
+                        stalled.loading ||
+                        leadSources.loading
+                    }
+                >
+                    Refresh
+                </Button>
+            </div>
 
             {error ? (
                 <Alert showIcon type="danger" className="mb-4" title="API error">
@@ -261,6 +250,13 @@ export default function CrmDashboardPage() {
                 error={leadSources.error}
                 periodLabel={periodLabel}
             />
+
+            <div className="mb-3">
+                <h5>Organization</h5>
+                <p className="text-xs text-gray-500">
+                    Company-wide counts. Mine and Team do not change these numbers.
+                </p>
+            </div>
 
             <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <StatCard
@@ -319,6 +315,6 @@ export default function CrmDashboardPage() {
                     <Empty>{loading ? 'Loading…' : 'Dashboard unavailable.'}</Empty>
                 </AdaptiveCard>
             )}
-        </PageContainer>
+        </div>
     )
 }

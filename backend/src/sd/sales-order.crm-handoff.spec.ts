@@ -74,6 +74,8 @@ function setup() {
         quotations as unknown as QuotationService,
         {} as never,
         {} as never,
+        {} as never,
+        {} as never,
     )
     return { prisma, service, quotations }
 }

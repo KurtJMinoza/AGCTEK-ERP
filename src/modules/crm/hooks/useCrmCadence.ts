@@ -5,8 +5,8 @@ import { getApiErrorMessage } from '@/modules/scm/utils/apiError'
 import { apiGetCrmCadence } from '../services/crmApi'
 import type { CrmCadence } from '../types'
 
-/** Personal work queue (`GET /crm/dashboard/cadence`). */
-export function useCrmCadence() {
+/** Work queue (`GET /crm/dashboard/cadence`). `mine` is the signed-in user; `all` is the team. */
+export function useCrmCadence(scope: 'mine' | 'all' = 'mine') {
     const [data, setData] = useState<CrmCadence | null>(null)
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
@@ -15,13 +15,13 @@ export function useCrmCadence() {
         setLoading(true)
         setError(null)
         try {
-            setData(await apiGetCrmCadence())
+            setData(await apiGetCrmCadence({ scope }))
         } catch (err) {
             setError(getApiErrorMessage(err, 'Failed to load my cadence'))
         } finally {
             setLoading(false)
         }
-    }, [])
+    }, [scope])
 
     useEffect(() => {
         void reload()

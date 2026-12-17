@@ -30,7 +30,13 @@ export default function PipelineMetricsPanel({
                 <div>
                     <h5>Pipeline</h5>
                     <p className="text-xs text-gray-500">
-                        Open opportunities by stage · win rate for {periodLabel.toLowerCase()}
+                        Open opportunities by stage
+                        {data?.scope === 'all'
+                            ? ' for the team'
+                            : data
+                              ? ' assigned to you'
+                              : ''}
+                        {' · '}win rate for {periodLabel.toLowerCase()}
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

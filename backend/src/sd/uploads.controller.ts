@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common'
 import type { FastifyReply } from 'fastify'
 import { createReadStream, existsSync, statSync } from 'fs'
+import { companyLogoFilePath } from '../mm/company-logo-storage'
 import {
     uploadContentType,
     uploadFilePath,
@@ -37,12 +38,25 @@ export class UploadsController {
         return this.send(res, 'deliveries', file)
     }
 
+    /** Company logos saved from Organization. Next rewrites `/uploads/*` here. */
+    @Get('companies/:file')
+    company(@Param('file') file: string, @Res() res: FastifyReply) {
+        return this.sendFile(res, companyLogoFilePath(file), file)
+    }
+
     private send(
         res: FastifyReply,
         kind: UploadKind,
         file: string,
     ) {
-        const absolutePath = uploadFilePath(kind, file)
+        return this.sendFile(res, uploadFilePath(kind, file), file)
+    }
+
+    private sendFile(
+        res: FastifyReply,
+        absolutePath: string | null,
+        file: string,
+    ) {
         if (!absolutePath || !existsSync(absolutePath)) {
             throw new NotFoundException('File not found')
         }

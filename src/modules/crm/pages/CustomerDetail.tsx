@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ColumnDef } from '@tanstack/react-table'
 import Alert from '@/components/ui/Alert'
 import Button from '@/components/ui/Button'
@@ -18,7 +18,10 @@ import LoyaltyPanel from '../components/LoyaltyPanel'
 import BirthdayEditDialog from '../components/customer360/BirthdayEditDialog'
 import CardGrid from '../components/customer360/CardGrid'
 import CustomerRatingPanel from '../components/customer360/CustomerRatingPanel'
-import SalesOrderCard from '../components/customer360/SalesOrderCard'
+import SalesOrderCard, {
+    CompanyLogo,
+    companyLogoSrc,
+} from '../components/customer360/SalesOrderCard'
 import ShipmentCard, { SCM_SHIPMENTS_PATH } from '../components/customer360/ShipmentCard'
 import { updateCustomer } from '@/modules/sd/services/customerMasterService'
 import { getApiErrorMessage } from '@/modules/scm/utils/apiError'
@@ -112,6 +115,10 @@ const SD_CUSTOMER_MASTER_PATH = '/modules/sd/customer-master'
 export default function CustomerDetailPage() {
     const params = useParams<{ id: string }>()
     const customerId = params?.id ?? ''
+    const [purchaseCompanyId, setPurchaseCompanyId] = useState('all')
+    useEffect(() => {
+        setPurchaseCompanyId('all')
+    }, [customerId])
     const {
         data,
         loading,
@@ -122,7 +129,7 @@ export default function CustomerDetailPage() {
         createTicket,
         updateTicket,
         rateCustomer,
-    } = useCustomer360(customerId)
+    } = useCustomer360(customerId, purchaseCompanyId === 'all' ? undefined : purchaseCompanyId)
     const { can } = usePermissions()
     const canCreate = can('crm.tickets', 'create')
     const canUpdate = can('crm.tickets', 'update')
@@ -464,6 +471,62 @@ export default function CustomerDetailPage() {
 
                 <TabContent value="orders">
                     <Section title="Recent sales orders" state={sections.orders}>
+                        {data.orderCompanies.length > 0 || data.unassignedOrderCount > 0 ? (
+                            <div className="mb-3 flex flex-wrap gap-2">
+                                <Button
+                                    size="xs"
+                                    variant={purchaseCompanyId === 'all' ? 'solid' : 'default'}
+                                    onClick={() => setPurchaseCompanyId('all')}
+                                >
+                                    All
+                                </Button>
+                                {data.orderCompanies.map((company) => {
+                                    const label = company.code || company.name
+                                    const logo = companyLogoSrc(company)
+                                    const selected = purchaseCompanyId === company.id
+                                    if (!logo) {
+                                        return (
+                                            <Button
+                                                key={company.id}
+                                                size="xs"
+                                                variant={selected ? 'solid' : 'default'}
+                                                onClick={() => setPurchaseCompanyId(company.id)}
+                                            >
+                                                {label}
+                                            </Button>
+                                        )
+                                    }
+                                    return (
+                                        <Button
+                                            key={company.id}
+                                            shape="circle"
+                                            size="xs"
+                                            active={selected}
+                                            className={
+                                                selected
+                                                    ? 'overflow-hidden border-primary p-0 ring-2 ring-primary'
+                                                    : 'overflow-hidden p-0'
+                                            }
+                                            aria-label={label}
+                                            title={label}
+                                            icon={
+                                                <CompanyLogo logoUrl={logo} label={label} />
+                                            }
+                                            onClick={() => setPurchaseCompanyId(company.id)}
+                                        />
+                                    )
+                                })}
+                                {data.unassignedOrderCount > 0 ? (
+                                    <Button
+                                        size="xs"
+                                        variant={purchaseCompanyId === 'unassigned' ? 'solid' : 'default'}
+                                        onClick={() => setPurchaseCompanyId('unassigned')}
+                                    >
+                                        Unassigned
+                                    </Button>
+                                ) : null}
+                            </div>
+                        ) : null}
                         {data.unlinkedShopAccounts.map((account) => (
                             <Alert key={account.id} showIcon type="warning" className="mb-3">
                                 Shop account {account.email} is not linked to this Customer Master, so its storefront
@@ -477,8 +540,16 @@ export default function CustomerDetailPage() {
                         <CardGrid
                             loading={loading}
                             shown={Math.min(data.orders.length, CARD_LIMIT)}
-                            total={summary.salesOrders ?? data.orders.length}
-                            emptyText="No sales orders for this customer yet."
+                            total={
+                                purchaseCompanyId === 'all'
+                                    ? (summary.salesOrders ?? data.orders.length)
+                                    : data.orderMatchCount
+                            }
+                            emptyText={
+                                purchaseCompanyId === 'all'
+                                    ? 'No sales orders for this customer yet.'
+                                    : 'No sales orders for this company.'
+                            }
                             fullList={
                                 <Link href={SD_SALES_ORDERS_PATH} className="text-primary hover:underline">
                                     Open in SD
