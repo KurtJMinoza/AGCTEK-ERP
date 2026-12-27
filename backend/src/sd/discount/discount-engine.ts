@@ -131,3 +131,64 @@ export function resolveDiscountAmount(input: {
         requiresBelowCostApproval,
     }
 }
+
+/** "Reseller 8%" / "Reseller 8.5%" — the percent stored on the tier, not a second stack. */
+export function resellerDiscountName(discountPct: Decimal): string {
+    const fixed = discountPct.toDecimalPlaces(2).toFixed(2)
+    const text = fixed.endsWith('.00')
+        ? fixed.slice(0, -3)
+        : fixed.endsWith('0')
+          ? fixed.slice(0, -1)
+          : fixed
+    return `Reseller ${text}%`
+}
+
+/**
+ * After the promo winner is chosen, keep the reseller percent only when it
+ * produces a strictly lower unit price. An equal peso amount stays with the
+ * promo so campaign lines keep their template. The two never stack.
+ */
+export function applyBestOfReseller(input: {
+    resolved: ResolvedDiscount
+    reseller: { code: string; discountPct: Decimal } | null
+    unitCost?: Decimal | null
+    belowCostPolicy?: 'WARN' | 'REQUIRE_APPROVAL'
+    belowCostApproved?: boolean
+}): ResolvedDiscount {
+    const reseller = input.reseller
+    if (!reseller) return input.resolved
+    const pct = new Decimal(reseller.discountPct)
+    if (pct.lte(0) || pct.gt(100)) return input.resolved
+
+    const listUnitPrice = input.resolved.listUnitPrice
+    const resellerPerUnit = computeDiscountPerUnit(
+        listUnitPrice,
+        'PERCENT',
+        pct,
+    )
+    if (!resellerPerUnit.gt(input.resolved.discountPerUnit)) {
+        return input.resolved
+    }
+
+    let unitPrice = listUnitPrice.minus(resellerPerUnit).toDecimalPlaces(4)
+    if (unitPrice.lt(0)) unitPrice = new Decimal(0)
+
+    const cost = input.unitCost != null ? new Decimal(input.unitCost) : null
+    const belowCost = Boolean(cost && cost.gt(0) && unitPrice.lt(cost))
+    const policy = input.belowCostPolicy ?? 'WARN'
+    return {
+        listUnitPrice,
+        unitPrice,
+        discountPerUnit: resellerPerUnit,
+        discountTemplateId: null,
+        discountCode: reseller.code,
+        discountName: resellerDiscountName(pct),
+        discountType: 'PERCENT',
+        discountValue: pct,
+        belowCost,
+        requiresBelowCostApproval:
+            belowCost &&
+            policy === 'REQUIRE_APPROVAL' &&
+            !input.belowCostApproved,
+    }
+}

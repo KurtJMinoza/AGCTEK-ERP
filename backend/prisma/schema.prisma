@@ -386,6 +386,14 @@ model Company {
   posCollections                   SdPosCollection[]
   posPaymentCorrections            SdPosPaymentCorrection[]
   employeeLoanItems                SdEmployeeLoanItem[]
+  crmResellerProgramSettings       CrmResellerProgramSettings?
+  crmResellerTiers                 CrmResellerTier[]
+  crmResellerCodeCounter           CrmResellerCodeCounter?
+  crmResellerRegistrations         CrmResellerRegistration[]
+  crmResellerProfiles              CrmResellerProfile[]
+  crmCustomerReferrals             CrmCustomerReferral[]
+  crmResellerRebates               CrmResellerRebate[]
+  crmResellerUpgrades              CrmResellerUpgrade[]
 
   @@map("companies")
 }
@@ -6258,6 +6266,10 @@ model SdCustomer {
   sdQuotations                       SdQuotation[]
   sdSalesReturns                     SdSalesReturn[]
   crmEmailMessages                   CrmEmailMessage[]
+  crmResellerRegistrations           CrmResellerRegistration[]
+  crmResellerProfiles                CrmResellerProfile[]
+  crmCustomerReferrals               CrmCustomerReferral[]
+  resellerRebatesAsBuyer             CrmResellerRebate[]          @relation("RebateBuyer")
   extPlatformTransactions            SdExtPlatformTransaction[]   @relation("ExtPlatformTxCustomer")
   externalPlatformShopCounterparties SdExternalPlatformShop[]     @relation("ExtPlatformShopMarketplaceCustomer")
   salesSourceCounterparties          SdSalesSource[]              @relation("SalesSourceCounterparty")
@@ -6319,6 +6331,8 @@ model SdProduct {
   options                             SdProductOption[]                             @relation("ProductOptions")
   variants                            SdProductVariant[]                            @relation("ProductVariants")
   reviews                             ProductReview[]
+  resellerPackageTiers                CrmResellerTier[]                             @relation("ResellerTierPackageProduct")
+  resellerUpgradeTiers                CrmResellerTier[]                             @relation("ResellerTierUpgradeProduct")
   pricingConditions                   SdPricingCondition[]
   shopPrices                          SdExternalPlatformShopPrice[]
   externalPlatformTemplateAssignments SdExternalPlatformPricingTemplateAssignment[]
@@ -6828,6 +6842,12 @@ model SdSalesOrder {
   paymentCorrections SdPosPaymentCorrection[]
   /// Employee loan items for SALARY_LOAN tenders.
   employeeLoanItems  SdEmployeeLoanItem[]
+  /// Recruiter rebate earned because this order was paid. At most one.
+  resellerRebate     CrmResellerRebate?
+  /// Reseller package sold on registration approval (source RESELLER_PACKAGE).
+  resellerPackageRegistration CrmResellerRegistration? @relation("ResellerPackageOrder")
+  /// Reseller tier upgrade sold on upgrade approval (source RESELLER_PACKAGE).
+  resellerUpgrade    CrmResellerUpgrade?      @relation("ResellerUpgradeOrder")
   /// FICO AR open-item document when unpaid POS balance was attached to the revenue journal.
   ficoArDocument     FicoArDocument?
 
@@ -11005,6 +11025,9 @@ model CrmLead {
   status           String           @default("NEW")
   assignedTo       String?
   score            Int?
+  /// Active reseller who recruited this lead. Set when source is REFERRAL.
+  referredByProfileId String?
+  referredByProfile   CrmResellerProfile? @relation(fields: [referredByProfileId], references: [id], onDelete: SetNull)
   createdBy        String?
   updatedBy        String?
   createdAt        DateTime         @default(now())
@@ -11012,8 +11035,10 @@ model CrmLead {
   opportunities    CrmOpportunity[]
   activities       CrmActivity[]
   messages         CrmMessage[]
+  resellerRegistrations CrmResellerRegistration[]
 
   @@index([status])
+  @@index([referredByProfileId])
   @@index([customerId])
   @@index([assignedTo])
   @@index([email])
@@ -11212,6 +11237,14 @@ model CrmMessage {
   /// Ticket lifecycle audit (SYSTEM rows); ticket discussion stays in CrmTicketComment.
   ticketId      String?
   ticket        CrmTicket?      @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  resellerRegistrationId String?
+  resellerRegistration   CrmResellerRegistration? @relation(fields: [resellerRegistrationId], references: [id], onDelete: Cascade)
+  resellerSettingsId String?
+  resellerSettings   CrmResellerProgramSettings? @relation(fields: [resellerSettingsId], references: [id], onDelete: Cascade)
+  resellerTierId String?
+  resellerTier   CrmResellerTier? @relation(fields: [resellerTierId], references: [id], onDelete: Cascade)
+  customerReferralId String?
+  customerReferral   CrmCustomerReferral? @relation(fields: [customerReferralId], references: [id], onDelete: Cascade)
   /// NOTE | SYSTEM
   kind          String
   /// Free text (NOTE) or a human-readable summary (SYSTEM).
@@ -11226,6 +11259,10 @@ model CrmMessage {
   @@index([opportunityId, createdAt])
   @@index([leadId, createdAt])
   @@index([ticketId, createdAt])
+  @@index([resellerRegistrationId, createdAt])
+  @@index([resellerSettingsId, createdAt])
+  @@index([resellerTierId, createdAt])
+  @@index([customerReferralId, createdAt])
   @@map("crm_messages")
 }
 
@@ -11238,6 +11275,8 @@ model CrmAttachment {
   ticket        CrmTicket?      @relation(fields: [ticketId], references: [id], onDelete: Cascade)
   opportunityId String?
   opportunity   CrmOpportunity? @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  resellerRegistrationId String?
+  resellerRegistration   CrmResellerRegistration? @relation(fields: [resellerRegistrationId], references: [id], onDelete: Cascade)
   fileName      String
   version       Int             @default(1)
   storageKey    String
@@ -11250,7 +11289,300 @@ model CrmAttachment {
 
   @@index([ticketId, createdAt])
   @@index([opportunityId, createdAt])
+  @@index([resellerRegistrationId, createdAt])
   @@map("crm_attachments")
+}
+
+/// Per-company switch for the reseller program. Registrations are refused while disabled.
+model CrmResellerProgramSettings {
+  id        String   @id @default(cuid())
+  companyId String   @unique
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  enabled              Boolean  @default(false)
+  /// NET_PRODUCT excludes shipping and tax. INVOICE_TOTAL uses the order total.
+  rebateBase           String   @default("NET_PRODUCT")
+  /// Whether the recruiter earns a rebate on a recruit's package and upgrade orders.
+  packageEarnsRebate   Boolean  @default(false)
+  /// Days after payment before a rebate becomes payable. 0 means immediately.
+  rebateHoldDays       Int      @default(7)
+  /// Empty means unlimited.
+  rebateMaxMonths      Int?
+  rebateMaxOrders      Int?
+  /// VOLUME_RENEWAL renews a term when the reseller bought at least renewalMinPurchase.
+  /// FIXED_TERM expires at term end. LIFETIME never expires.
+  membershipMode       String   @default("VOLUME_RENEWAL")
+  membershipTermMonths Int      @default(12)
+  /// Net product purchases in the term, excluding package and upgrade orders.
+  renewalMinPurchase   Decimal  @default(0) @db.Decimal(18, 2)
+  /// Days after term end before an unrenewed reseller expires.
+  renewalGraceDays     Int      @default(30)
+  createdBy String?
+  updatedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  messages  CrmMessage[]
+
+  @@map("crm_reseller_program_settings")
+}
+
+/// Versioned package tier. Edits insert a new effectiveFrom row; referenced rows stay immutable.
+model CrmResellerTier {
+  id            String                    @id @default(cuid())
+  companyId     String
+  company       Company                   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  code          String
+  name          String
+  packageAmount Decimal                   @db.Decimal(18, 2)
+  discountPct   Decimal                   @db.Decimal(5, 2)
+  rebatePct     Decimal                   @db.Decimal(5, 2)
+  isActive      Boolean                   @default(true)
+  effectiveFrom DateTime                  @db.Date
+  /// SD product sold as the package on approval. SIMPLE products only.
+  packageProductId String?
+  packageProduct   SdProduct?             @relation("ResellerTierPackageProduct", fields: [packageProductId], references: [id], onDelete: Restrict)
+  /// SD product sold when upgrading to this tier. Empty uses the package product.
+  upgradeProductId String?
+  upgradeProduct   SdProduct?             @relation("ResellerTierUpgradeProduct", fields: [upgradeProductId], references: [id], onDelete: Restrict)
+  createdBy     String?
+  updatedBy     String?
+  createdAt     DateTime                  @default(now())
+  updatedAt     DateTime                  @updatedAt
+  registrations CrmResellerRegistration[]
+  profiles      CrmResellerProfile[]
+  messages      CrmMessage[]
+  upgradesFrom  CrmResellerUpgrade[]      @relation("ResellerUpgradeFromTier")
+  upgradesTo    CrmResellerUpgrade[]      @relation("ResellerUpgradeToTier")
+
+  @@unique([companyId, code, effectiveFrom])
+  @@index([companyId, isActive])
+  @@map("crm_reseller_tiers")
+}
+
+/// Per-company sequence for RSL-000001. Incremented inside the approval transaction.
+model CrmResellerCodeCounter {
+  companyId String  @id
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  lastValue Int     @default(0)
+
+  @@map("crm_reseller_code_counters")
+}
+
+/// Paper reseller application. Money snapshots are copied from the tier and never taken from the client.
+model CrmResellerRegistration {
+  id                  String              @id @default(cuid())
+  companyId           String
+  company             Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  leadId              String?
+  lead                CrmLead?            @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  customerId          String?
+  customer            SdCustomer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  fullName            String
+  nickname            String
+  businessName        String
+  mobile              String
+  email               String?
+  fbAccount           String
+  messagingHandle     String
+  cityProvince        String
+  address             String
+  tierId              String
+  tier                CrmResellerTier     @relation(fields: [tierId], references: [id], onDelete: Restrict)
+  packageAmount       Decimal             @db.Decimal(18, 2)
+  discountPct         Decimal             @db.Decimal(5, 2)
+  rebatePct           Decimal             @db.Decimal(5, 2)
+  recruiterProfileId  String?
+  recruiterProfile    CrmResellerProfile? @relation("RegistrationRecruiter", fields: [recruiterProfileId], references: [id], onDelete: SetNull)
+  /// REFERRED_BY_RESELLER | SOCIAL_MEDIA | TIKTOK_AD | OTHER
+  referralSource      String
+  referralSourceOther String?
+  /// CASH | GCASH | BANK_TRANSFER | OTHER
+  paymentMethod       String
+  paymentReference    String?
+  paymentAmount       Decimal             @db.Decimal(18, 2)
+  verifiedBy          String?
+  verifiedAt          DateTime?
+  preferredCourier    String
+  deliveryAddress     String
+  shippingFee         Decimal             @db.Decimal(18, 2)
+  confirmedDetails    Boolean
+  acceptedTerms       Boolean
+  signedAt            DateTime
+  /// PENDING | APPROVED | REJECTED
+  status              String              @default("PENDING")
+  approvedBy          String?
+  approvedAt          DateTime?
+  rejectedReason      String?
+  /// SD order for the package, created after approval. Idempotent on reseller-package:<id>.
+  packageSalesOrderId String?             @unique
+  packageSalesOrder   SdSalesOrder?       @relation("ResellerPackageOrder", fields: [packageSalesOrderId], references: [id], onDelete: Restrict)
+  createdBy           String?
+  updatedBy           String?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  profile             CrmResellerProfile?
+  messages            CrmMessage[]
+  attachments         CrmAttachment[]
+
+  @@index([companyId, status])
+  @@index([companyId, email])
+  @@index([companyId, mobile])
+  @@index([companyId, fbAccount])
+  @@index([leadId])
+  @@index([customerId])
+  @@map("crm_reseller_registrations")
+}
+
+/// Active reseller identity. One profile per SD customer per company.
+model CrmResellerProfile {
+  id                     String                    @id @default(cuid())
+  companyId              String
+  company                Company                   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  customerId             String
+  customer               SdCustomer                @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  resellerCode           String
+  tierId                 String
+  tier                   CrmResellerTier           @relation(fields: [tierId], references: [id], onDelete: Restrict)
+  registrationId         String                    @unique
+  registration           CrmResellerRegistration   @relation(fields: [registrationId], references: [id], onDelete: Restrict)
+  /// ACTIVE | SUSPENDED | EXPIRED | TERMINATED. TERMINATED is final.
+  status                 String                    @default("ACTIVE")
+  activatedAt            DateTime
+  statusReason           String?
+  statusChangedBy        String?
+  statusChangedAt        DateTime?
+  /// Current membership term. termEndsAt is empty for LIFETIME membership.
+  termStartedAt          DateTime?
+  termEndsAt             DateTime?
+  createdBy              String?
+  createdAt              DateTime                  @default(now())
+  updatedAt              DateTime                  @updatedAt
+  recruitedRegistrations CrmResellerRegistration[] @relation("RegistrationRecruiter")
+  referrals              CrmCustomerReferral[]
+  referredLeads          CrmLead[]
+  rebates                CrmResellerRebate[]
+  upgrades               CrmResellerUpgrade[]
+
+  @@unique([companyId, customerId])
+  @@unique([companyId, resellerCode])
+  @@index([companyId, status])
+  @@index([status, termEndsAt])
+  @@map("crm_reseller_profiles")
+}
+
+/// Paid tier upgrade. One person verifies the payment, another approves.
+/// Money is snapshotted when requested. At most one PENDING per profile (partial unique index).
+model CrmResellerUpgrade {
+  id               String             @id @default(cuid())
+  companyId        String
+  company          Company            @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  profileId        String
+  profile          CrmResellerProfile @relation(fields: [profileId], references: [id], onDelete: Restrict)
+  fromTierId       String
+  fromTier         CrmResellerTier    @relation("ResellerUpgradeFromTier", fields: [fromTierId], references: [id], onDelete: Restrict)
+  toTierId         String
+  toTier           CrmResellerTier    @relation("ResellerUpgradeToTier", fields: [toTierId], references: [id], onDelete: Restrict)
+  /// Package price already paid for the current tier.
+  paidPackageAmount Decimal           @db.Decimal(18, 2)
+  /// Target tier package price when requested.
+  toPackageAmount  Decimal            @db.Decimal(18, 2)
+  /// toPackageAmount - paidPackageAmount.
+  amount           Decimal            @db.Decimal(18, 2)
+  shippingFee      Decimal            @default(0) @db.Decimal(18, 2)
+  /// CASH | GCASH | BANK_TRANSFER | OTHER
+  paymentMethod    String
+  paymentReference String?
+  /// PENDING | APPROVED | REJECTED | CANCELLED
+  status           String             @default("PENDING")
+  verifiedBy       String?
+  verifiedAt       DateTime?
+  approvedBy       String?
+  approvedAt       DateTime?
+  rejectedReason   String?
+  /// SD order for the upgrade, created after approval. Idempotent on reseller-upgrade:<id>.
+  salesOrderId     String?            @unique
+  salesOrder       SdSalesOrder?      @relation("ResellerUpgradeOrder", fields: [salesOrderId], references: [id], onDelete: Restrict)
+  createdBy        String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([profileId, createdAt])
+  @@index([companyId, status])
+  @@map("crm_reseller_upgrades")
+}
+
+/// One recruiter per customer per company. companyId is the recruiter profile's company.
+model CrmCustomerReferral {
+  id                 String             @id @default(cuid())
+  companyId          String
+  company            Company            @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  customerId         String
+  customer           SdCustomer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  recruiterProfileId String
+  recruiterProfile   CrmResellerProfile @relation(fields: [recruiterProfileId], references: [id], onDelete: Restrict)
+  /// LEAD_CONVERSION | CUSTOMER_360 | RESELLER_REGISTRATION | ADMIN_OVERRIDE
+  source             String
+  capturedBy         String
+  capturedAt         DateTime
+  createdAt          DateTime           @default(now())
+  messages           CrmMessage[]
+  rebates            CrmResellerRebate[]
+
+  @@unique([companyId, customerId])
+  @@index([recruiterProfileId])
+  @@map("crm_customer_referrals")
+}
+
+/// One accrual per paid order. The rate and base are snapshotted. Reversals never rewrite them.
+model CrmResellerRebate {
+  id                 String                      @id @default(cuid())
+  companyId          String
+  company            Company                     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  salesOrderId       String                      @unique
+  salesOrder         SdSalesOrder                @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  salesInvoiceId     String?
+  referralId         String
+  referral           CrmCustomerReferral         @relation(fields: [referralId], references: [id], onDelete: Restrict)
+  recruiterProfileId String
+  recruiterProfile   CrmResellerProfile          @relation(fields: [recruiterProfileId], references: [id], onDelete: Restrict)
+  buyerCustomerId    String
+  buyer              SdCustomer                  @relation("RebateBuyer", fields: [buyerCustomerId], references: [id], onDelete: Restrict)
+  rebatePct          Decimal                     @db.Decimal(5, 2)
+  /// NET_PRODUCT | INVOICE_TOTAL
+  baseKind           String
+  baseAmount         Decimal                     @db.Decimal(18, 2)
+  amount             Decimal                     @db.Decimal(18, 2)
+  reversedAmount     Decimal                     @default(0) @db.Decimal(18, 2)
+  /// PENDING | APPROVED | PAID | REVERSED
+  status             String                      @default("PENDING")
+  orderNumber        String?
+  currency           String                      @default("PHP")
+  purchasedAt        DateTime
+  earnedAt           DateTime
+  payableAt          DateTime
+  approvedAt         DateTime?
+  createdAt          DateTime                    @default(now())
+  updatedAt          DateTime                    @updatedAt
+  reversals          CrmResellerRebateReversal[]
+
+  @@index([companyId, status])
+  @@index([recruiterProfileId, earnedAt])
+  @@index([status, payableAt])
+  @@index([referralId])
+  @@map("crm_reseller_rebates")
+}
+
+model CrmResellerRebateReversal {
+  id             String            @id @default(cuid())
+  rebateId       String
+  rebate         CrmResellerRebate @relation(fields: [rebateId], references: [id], onDelete: Cascade)
+  amount         Decimal           @db.Decimal(18, 2)
+  /// POS_VOID | POS_REFUND | RETURN_REFUND | RETURN_CREDIT | RESELLER_TERMINATED
+  reason         String
+  idempotencyKey String            @unique
+  createdAt      DateTime          @default(now())
+
+  @@index([rebateId])
+  @@map("crm_reseller_rebate_reversals")
 }
 
 model CrmTicketComment {

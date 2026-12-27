@@ -61,6 +61,7 @@ function setup() {
             discountType: null,
             discountValue: null,
         }),
+        assertResellerHeaderDiscount: jest.fn().mockResolvedValue(undefined),
     }
     const service = new SalesOrderService(
         prisma as unknown as PrismaService,
@@ -74,7 +75,7 @@ function setup() {
         {} as never,
         discountResolution as never,
     )
-    return { prisma, service, commercialAvailability }
+    return { prisma, service, commercialAvailability, discountResolution }
 }
 
 const retailOrder = (
@@ -188,6 +189,34 @@ describe('SalesOrderService retail order source', () => {
                         divisionId: 'DIV_RETAIL',
                     }),
                 ],
+            }),
+        )
+    })
+
+    it('prices the order for the customer in the selling company', async () => {
+        const { service, discountResolution } = setup()
+        await service.createRetail(
+            retailOrder({
+                channel: 'ECOMMERCE',
+                companyId: 'company-1',
+                customerId: 'cust-reseller',
+            }),
+            'cust-reseller',
+        )
+        expect(discountResolution.resolveForProduct).toHaveBeenCalledWith(
+            expect.objectContaining({
+                companyId: 'company-1',
+                customerId: 'cust-reseller',
+                productId: 'prod-1',
+            }),
+        )
+        expect(
+            discountResolution.assertResellerHeaderDiscount,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                companyId: 'company-1',
+                customerId: 'cust-reseller',
+                discountAmount: 0,
             }),
         )
     })

@@ -678,6 +678,27 @@ export const RESOURCE_CATALOG: ResourceDef[] = [
         ],
         ['customers', 'Customers', 'Customer 360 view.'],
         ['leads', 'Leads', 'Capture, qualify, and convert prospects.'],
+        ['resellers', 'Resellers', 'Reseller applications, approval, and referral capture.'],
+        [
+            'reseller-payment-verification',
+            'Reseller Payment Verification',
+            'Confirm that a reseller applicant has paid the package fee.',
+        ],
+        [
+            'reseller-approvals',
+            'Reseller Approvals',
+            'Approve or reject a reseller application after payment is verified.',
+        ],
+        [
+            'reseller-status',
+            'Reseller Status',
+            'Suspend, reactivate, or terminate an approved reseller.',
+        ],
+        [
+            'reseller-settings',
+            'Reseller Settings',
+            'Turn the reseller program on or off, maintain package tiers, and set rebate rules.',
+        ],
         ['opportunities', 'Opportunities', 'Deals through pipeline stages.'],
         [
             'activities',
@@ -723,6 +744,15 @@ export const RESOURCE_CATALOG: ResourceDef[] = [
 export const RESOURCES_BY_CODE: ReadonlyMap<string, ResourceDef> = new Map(
     RESOURCE_CATALOG.map((r) => [r.code, r]),
 )
+
+/**
+ * Resources split out of an existing one start with that resource's grants (roles and templates),
+ * so the split changes nobody's access. Applied once, when the new resource is first created.
+ */
+export const RESOURCE_SPLIT_FROM: Readonly<Record<string, string>> = {
+    'crm.reseller-payment-verification': 'crm.reseller-approvals',
+    'crm.reseller-status': 'crm.reseller-approvals',
+}
 
 /**
  * Read access to MM master data (organization, materials, units, suppliers, warehouses, bins):
@@ -778,6 +808,14 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
         // Compose / drafts / sent; template edits stay available so quote cover letters work.
         emails: NO_DELETE,
         wpd: READ,
+    },
+}
+
+/** Resources a system role does not get from its module default. Stored as an explicit no-access grant. */
+export const DEFAULT_ROLE_RESOURCE_EXCEPTIONS: Record<string, Readonly<Record<string, CrudFlags>>> = {
+    [USER_ROLES.EMPLOYEE]: {
+        'crm.reseller-settings': { canRead: false, canCreate: false, canUpdate: false, canDelete: false },
+        'crm.reseller-status': { canRead: false, canCreate: false, canUpdate: false, canDelete: false },
     },
 }
 

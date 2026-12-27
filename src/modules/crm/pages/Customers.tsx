@@ -1,20 +1,28 @@
 'use client'
 
 import Link from 'next/link'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import type { ColumnDef } from '@tanstack/react-table'
+import { HiOutlineCog } from 'react-icons/hi'
 import Alert from '@/components/ui/Alert'
+import Button from '@/components/ui/Button'
 import Input from '@/components/ui/Input'
+import Tabs from '@/components/ui/Tabs'
 import AdaptiveCard from '@/components/shared/AdaptiveCard'
 import DataTable from '@/components/shared/DataTable'
 import PageContainer from '@/components/shared/PageContainer'
 import PageHeader from '@/components/shared/PageHeader'
 import StatusBadge from '@/components/shared/StatusBadge'
+import usePermissions from '@/utils/hooks/usePermissions'
 import type { Customer } from '@/modules/sd/services/customerMasterService'
 import CrmSelect from '../components/CrmSelect'
 import { useCrmCustomers } from '../hooks/useCrmCustomers'
+import ResellersPage, { type ResellerCreateAction } from './Resellers'
 import { crmPageBreadcrumbs } from '../utils/breadcrumbs'
 import { crmTone, formatEnumLabel } from '../utils/format'
+
+const { TabList, TabNav, TabContent } = Tabs
 
 const statusFilterOptions = [
     { value: '', label: 'All statuses' },
@@ -23,6 +31,82 @@ const statusFilterOptions = [
 ]
 
 export default function CustomersPage() {
+    const router = useRouter()
+    const searchParams = useSearchParams()
+    const { can, loading: permissionsLoading } = usePermissions()
+    const canResellers = can('crm.resellers', 'read')
+    const canResellerSettings = can('crm.reseller-settings', 'read')
+    const requestedResellers = searchParams.get('tab') === 'resellers'
+    const showResellerTab = canResellers || (permissionsLoading && requestedResellers)
+    const tab = requestedResellers && showResellerTab ? 'resellers' : 'customers'
+    const [createRegistration, setCreateRegistration] = useState<ResellerCreateAction | null>(null)
+    const onCreateAction = useCallback((action: ResellerCreateAction | null) => {
+        setCreateRegistration(action)
+    }, [])
+
+    const selectTab = (value: string) => {
+        const next = new URLSearchParams(searchParams.toString())
+        if (value === 'resellers') next.set('tab', 'resellers')
+        else next.delete('tab')
+        const query = next.toString()
+        router.replace(query ? `/crm/customers?${query}` : '/crm/customers', { scroll: false })
+    }
+
+    return (
+        <PageContainer>
+            <PageHeader
+                title="Customers"
+                description={
+                    tab === 'resellers'
+                        ? 'Applications to join the reseller program. Discount and rebate are recorded here and applied later.'
+                        : 'Customer master is maintained in Sales & Distribution. Open a customer for the CRM 360° view.'
+                }
+                breadcrumbs={crmPageBreadcrumbs('/crm/customers')}
+                actions={
+                    tab === 'resellers' && (canResellerSettings || createRegistration?.visible) ? (
+                        <div className="flex flex-wrap gap-2">
+                            {canResellerSettings ? (
+                                <Link href="/crm/settings/resellers">
+                                    <Button variant="plain" icon={<HiOutlineCog />}>
+                                        Settings
+                                    </Button>
+                                </Link>
+                            ) : null}
+                            {createRegistration?.visible ? (
+                                <Button
+                                    variant="solid"
+                                    disabled={createRegistration.disabled}
+                                    onClick={createRegistration.open}
+                                >
+                                    New registration
+                                </Button>
+                            ) : null}
+                        </div>
+                    ) : null
+                }
+            />
+
+            {showResellerTab ? (
+                <Tabs value={tab} onChange={selectTab}>
+                    <TabList className="mb-4">
+                        <TabNav value="customers">Customers</TabNav>
+                        <TabNav value="resellers">Resellers</TabNav>
+                    </TabList>
+                    <TabContent value="customers">
+                        <CustomerList />
+                    </TabContent>
+                    <TabContent value="resellers">
+                        <ResellersPage onCreateAction={onCreateAction} />
+                    </TabContent>
+                </Tabs>
+            ) : (
+                <CustomerList />
+            )}
+        </PageContainer>
+    )
+}
+
+function CustomerList() {
     const { customers, loading, error, params, setParams } = useCrmCustomers()
     const [page, setPage] = useState(1)
     const [pageSize, setPageSize] = useState(10)
@@ -75,13 +159,7 @@ export default function CustomersPage() {
     )
 
     return (
-        <PageContainer>
-            <PageHeader
-                title="Customers"
-                description="Customer master is maintained in Sales & Distribution. Open a customer for the CRM 360° view."
-                breadcrumbs={crmPageBreadcrumbs('/crm/customers')}
-            />
-
+        <>
             {error ? (
                 <Alert showIcon type="danger" className="mb-4" title="API error">
                     {error}
@@ -133,6 +211,6 @@ export default function CustomersPage() {
                     getRowId={(row) => row.id}
                 />
             </AdaptiveCard>
-        </PageContainer>
+        </>
     )
 }

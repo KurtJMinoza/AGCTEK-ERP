@@ -41,6 +41,24 @@ import { CrmEmailService } from './emails/crm-email.service'
 import { CrmMaildevClient } from './emails/crm-maildev.client'
 import { CrmEmailInboundService } from './emails/crm-email-inbound.service'
 import { CrmEmailInboundPoller } from './emails/crm-email-inbound.poller'
+import { FicoCompanyAccessService } from '../fico/fico-company-access.service'
+import { CrmResellersController } from './resellers/resellers.controller'
+import { CrmResellersService } from './resellers/resellers.service'
+import {
+    CrmResellerSettingsController,
+    CrmResellerTiersController,
+} from './resellers/reseller-program.controller'
+import { CrmResellerProgramService } from './resellers/reseller-program.service'
+import { CrmResellerReferralsController } from './resellers/reseller-referrals.controller'
+import { CrmResellerReferralsService } from './resellers/reseller-referrals.service'
+import { CrmResellerRebateService } from './resellers/reseller-rebate.service'
+import { CrmResellerRebateListener } from './resellers/reseller-rebate.listener'
+import { CrmResellerRebatePoller } from './resellers/reseller-rebate.poller'
+import { CrmResellerPackageOrdersService } from './resellers/reseller-package-orders.service'
+import { CrmResellerMembershipService } from './resellers/reseller-membership.service'
+import { CrmResellerMembershipPoller } from './resellers/reseller-membership.poller'
+import { CrmResellerUpgradesService } from './resellers/reseller-upgrades.service'
+import { CrmResellerAttachmentsController } from './attachments/attachments.controller'
 
 /**
  * CRM extends SdCustomer (SD-owned customer master). Every endpoint is guarded with
@@ -69,7 +87,12 @@ import { CrmEmailInboundPoller } from './emails/crm-email-inbound.poller'
         CrmLeadActivitiesController,
         CrmTicketAttachmentsController,
         CrmOpportunityAttachmentsController,
+        CrmResellerAttachmentsController,
         CrmEmailController,
+        CrmResellersController,
+        CrmResellerSettingsController,
+        CrmResellerTiersController,
+        CrmResellerReferralsController,
     ],
     providers: [
         CrmLeadsService,
@@ -92,6 +115,17 @@ import { CrmEmailInboundPoller } from './emails/crm-email-inbound.poller'
         CrmMaildevClient,
         CrmEmailInboundService,
         CrmEmailInboundPoller,
+        FicoCompanyAccessService,
+        CrmResellersService,
+        CrmResellerProgramService,
+        CrmResellerReferralsService,
+        CrmResellerRebateService,
+        CrmResellerRebateListener,
+        CrmResellerRebatePoller,
+        CrmResellerPackageOrdersService,
+        CrmResellerMembershipService,
+        CrmResellerMembershipPoller,
+        CrmResellerUpgradesService,
     ],
 })
 export class CrmModule {}

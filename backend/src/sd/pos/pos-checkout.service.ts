@@ -262,12 +262,19 @@ export class PosCheckoutService {
      * the cart before the tender screen so the cashier collects the amount the
      * checkout will ask for.
      */
-    async quote(dto: PosQuoteDto) {
+    async quote(dto: PosQuoteDto, actor?: { role: string } | null) {
+        await this.discounts.assertResellerHeaderDiscount({
+            companyId: dto.companyId,
+            customerId: dto.customerId,
+            discountAmount: dto.discountAmount,
+            actor: actor ?? null,
+        })
         const lines = await this.resolveLines(
             dto.divisionId,
             dto.lines,
             dto.companyId,
             dto.branchId,
+            dto.customerId,
         )
         const subtotal = round2(
             lines.reduce((sum, line) => sum + line.lineTotal, 0),
@@ -470,7 +477,10 @@ export class PosCheckoutService {
         })
     }
 
-    async complete(dto: PosCheckoutDto): Promise<PosReceipt> {
+    async complete(
+        dto: PosCheckoutDto,
+        actor?: { role: string } | null,
+    ): Promise<PosReceipt> {
         const companyId = dto.companyId?.trim() || null
         if (!companyId) {
             throw new BadRequestException(
@@ -525,11 +535,18 @@ export class PosCheckoutService {
             )
         }
 
+        await this.discounts.assertResellerHeaderDiscount({
+            companyId: sellingCompanyId,
+            customerId: dto.customerId,
+            discountAmount: dto.discountAmount,
+            actor: actor ?? null,
+        })
         const lines = await this.resolveLines(
             dto.divisionId,
             dto.lines,
             sellingCompanyId,
             sellingBranchId,
+            dto.customerId,
         )
         const subtotal = round2(
             lines.reduce((sum, line) => sum + line.lineTotal, 0),
@@ -793,7 +810,7 @@ export class PosCheckoutService {
             // Charge sale: nothing is collected now; the total is the receivable.
             chargeSale: isCharge,
             createdBy: dto.createdBy,
-        })
+        }, null, actor ?? null)
 
         await this.saveLineTaxSnapshot(order.id, lines)
 
@@ -1365,6 +1382,7 @@ export class PosCheckoutService {
         }>,
         companyId: string,
         branchId?: string | null,
+        customerId?: string | null,
     ): Promise<ResolvedLine[]> {
         const resolved: ResolvedLine[] = []
 
@@ -1402,6 +1420,7 @@ export class PosCheckoutService {
                 companyId,
                 branchId,
                 productId: product.id,
+                customerId,
                 listUnitPrice: product.price,
             })
             const unitPrice = round2(Number(discount.unitPrice))

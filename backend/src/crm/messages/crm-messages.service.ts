@@ -28,7 +28,22 @@ export type SystemChange = {
     summary?: string
 }
 
-export type SystemParent = { opportunityId: string } | { leadId: string } | { ticketId: string }
+export type SystemParent =
+    | { opportunityId: string }
+    | { leadId: string }
+    | { ticketId: string }
+    | { resellerRegistrationId: string }
+    | { resellerSettingsId: string }
+    | { resellerTierId: string }
+    | { customerReferralId: string }
+
+export type HistoryParent =
+    | { leadId: string }
+    | { ticketId: string }
+    | { resellerRegistrationId: string }
+    | { resellerSettingsId: string }
+    | { resellerTierId: string }
+    | { customerReferralId: string }
 
 export const FEED_ITEM_TYPES = ['NOTE', 'SYSTEM', 'ACTIVITY', 'QUOTATION', 'SALES_ORDER'] as const
 export type FeedItemType = (typeof FEED_ITEM_TYPES)[number]
@@ -416,7 +431,7 @@ export class CrmMessagesService {
      * Lifecycle audit of a lead or ticket (SYSTEM rows, oldest first) with actor display names.
      * Opportunities use the merged feed.
      */
-    async history(parent: { leadId: string } | { ticketId: string }) {
+    async history(parent: HistoryParent) {
         const rows = await this.prisma.crmMessage.findMany({
             where: { ...parent, kind: 'SYSTEM' },
             orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],

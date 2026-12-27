@@ -489,6 +489,45 @@ describe('PermissionsService.seed with features', () => {
         expect(prisma.roleTemplatePermission.deleteMany).toHaveBeenCalledWith(cleared)
     })
 
+    it('gives a split-out resource its source grants once, leaving the source grants in place', async () => {
+        const prisma = seedPrisma(
+            RESOURCE_CATALOG.map((r) => r.code).filter((code) => code !== 'crm.reseller-payment-verification'),
+        )
+        prisma.rolePermission.findMany.mockResolvedValue([
+            { roleId: 'r-sales', resourceId: 'id:crm.reseller-approvals', ...flags(true, false, true, false) },
+        ])
+        await new PermissionsService(prisma as unknown as PrismaService, settingsStub()).seed()
+
+        expect(prisma.rolePermission.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { resourceId: { in: ['id:crm.reseller-approvals'] } } }),
+        )
+        expect(prisma.rolePermission.createMany.mock.calls[0][0]).toEqual({
+            data: [{ roleId: 'r-sales', resourceId: 'id:crm.reseller-payment-verification', ...flags(true, false, true, false) }],
+            skipDuplicates: true,
+        })
+        expect(prisma.rolePermission.deleteMany).not.toHaveBeenCalledWith({
+            where: { resourceId: { in: expect.arrayContaining(['id:crm.reseller-approvals']) } },
+        })
+    })
+
+    it('seeds employees without reseller settings or status access, while keeping their CRM default', async () => {
+        const prisma = seedPrisma(RESOURCE_CATALOG.map((r) => r.code))
+        prisma.role.findMany.mockResolvedValue([{ id: 'r-emp', code: 'employee' }])
+        const leaves = ['crm.reseller-settings', 'crm.reseller-status', 'crm.resellers']
+        prisma.permissionResource.findMany.mockImplementation((args?: { where?: unknown }) =>
+            Promise.resolve(args?.where ? leaves.map((code) => ({ id: `id:${code}`, code })) : []),
+        )
+        await new PermissionsService(prisma as unknown as PrismaService, settingsStub()).seed()
+
+        const seeded = (prisma.rolePermission.createMany.mock.calls.at(-1)![0] as { data: Record<string, unknown>[] }).data
+        const none = flags(false, false, false, false)
+        expect(seeded).toContainEqual({ roleId: 'r-emp', resourceId: 'id:crm.reseller-settings', ...none })
+        expect(seeded).toContainEqual({ roleId: 'r-emp', resourceId: 'id:crm.reseller-status', ...none })
+        expect(seeded).toContainEqual(
+            expect.objectContaining({ roleId: 'r-emp', resourceId: 'id:crm.resellers', canRead: true }),
+        )
+    })
+
     it('does not copy again for features that already exist', async () => {
         const prisma = seedPrisma(RESOURCE_CATALOG.map((r) => r.code))
         await new PermissionsService(prisma as unknown as PrismaService, settingsStub()).seed()

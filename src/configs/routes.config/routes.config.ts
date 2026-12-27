@@ -270,6 +270,40 @@ export const protectedRoutes: Routes = {
             pageContainerType: 'contained',
         },
     },
+    '/crm/resellers': {
+        key: 'crmResellers',
+        authority: [],
+        meta: {
+            pageBackgroundType: 'plain',
+            pageContainerType: 'contained',
+        },
+    },
+    '/crm/resellers/[id]': {
+        key: 'crmResellerDetail',
+        authority: [],
+        dynamicRoute: true,
+        meta: {
+            pageBackgroundType: 'plain',
+            pageContainerType: 'contained',
+        },
+    },
+    '/crm/customers/resellers/[id]': {
+        key: 'crmCustomerResellerDetail',
+        authority: [],
+        dynamicRoute: true,
+        meta: {
+            pageBackgroundType: 'plain',
+            pageContainerType: 'contained',
+        },
+    },
+    '/crm/settings/resellers': {
+        key: 'crmResellerSettings',
+        authority: [],
+        meta: {
+            pageBackgroundType: 'plain',
+            pageContainerType: 'contained',
+        },
+    },
     '/crm/customers': {
         key: 'crmCustomers',
         authority: [],

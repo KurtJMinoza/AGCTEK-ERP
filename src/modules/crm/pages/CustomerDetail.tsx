@@ -18,6 +18,7 @@ import LoyaltyPanel from '../components/LoyaltyPanel'
 import BirthdayEditDialog from '../components/customer360/BirthdayEditDialog'
 import CardGrid from '../components/customer360/CardGrid'
 import CustomerRatingPanel from '../components/customer360/CustomerRatingPanel'
+import ReferredByCard from '../components/ReferredByCard'
 import SalesOrderCard, {
     CompanyLogo,
     companyLogoSrc,
@@ -382,6 +383,8 @@ export default function CustomerDetailPage() {
                 canRate={canRateCustomer}
                 onRate={rateCustomer}
             />
+
+            <ReferredByCard customerId={customer.id} companies={data.orderCompanies} />
 
             <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
                 <StatCard

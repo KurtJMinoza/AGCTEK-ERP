@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common'
+import { BadRequestException, ForbiddenException } from '@nestjs/common'
 import { PosCheckoutService, toReceiptBusiness } from './pos-checkout.service'
 
 describe('toReceiptBusiness', () => {
@@ -289,6 +289,7 @@ describe('PosCheckoutService', () => {
                 belowCost: false,
                 requiresBelowCostApproval: false,
             }),
+            assertResellerHeaderDiscount: jest.fn().mockResolvedValue(undefined),
         }
         goodsIssue = {
             create: jest.fn().mockResolvedValue({ id: 'gi-1' }),
@@ -356,6 +357,8 @@ describe('PosCheckoutService', () => {
                 totalAmount: 7300,
                 taxAmount: 0,
             }),
+            null,
+            null,
         )
         expect(prisma.sdSalesOrderPayment.upsert).toHaveBeenCalledTimes(1)
         expect(goodsIssue.create).toHaveBeenCalledWith(
@@ -402,6 +405,8 @@ describe('PosCheckoutService', () => {
                 companyId: COMPANY_ID,
                 branchId: 'shift-branch',
             }),
+            null,
+            null,
         )
     })
 
@@ -464,6 +469,74 @@ describe('PosCheckoutService', () => {
                 }),
             ],
         })
+    })
+
+    it('prices the quote for the attached customer and blocks a reseller cart discount', async () => {
+        await service.quote({
+            companyId: COMPANY_ID,
+            branchId: 'branch-1',
+            divisionId: 'DIV_RETAIL',
+            customerId: 'cust-reseller',
+            lines: [
+                {
+                    sku: 'SKU-1',
+                    description: 'Item',
+                    quantity: 1,
+                    unitPrice: 7300,
+                },
+            ],
+        } as never)
+
+        expect(discounts.resolveForProduct).toHaveBeenCalledWith(
+            expect.objectContaining({ customerId: 'cust-reseller' }),
+        )
+
+        discounts.assertResellerHeaderDiscount.mockRejectedValueOnce(
+            new ForbiddenException('reseller header'),
+        )
+        await expect(
+            service.quote({
+                companyId: COMPANY_ID,
+                branchId: 'branch-1',
+                divisionId: 'DIV_RETAIL',
+                customerId: 'cust-reseller',
+                discountAmount: 50,
+                lines: [
+                    {
+                        sku: 'SKU-1',
+                        description: 'Item',
+                        quantity: 1,
+                        unitPrice: 7300,
+                    },
+                ],
+            } as never),
+        ).rejects.toBeInstanceOf(ForbiddenException)
+    })
+
+    it('prices checkout for the attached customer and keeps the cashier on the order', async () => {
+        await service.complete(
+            dto({ customerId: 'cust-1' }) as never,
+            { role: 'cashier' },
+        )
+
+        expect(discounts.resolveForProduct).toHaveBeenCalledWith(
+            expect.objectContaining({
+                companyId: COMPANY_ID,
+                customerId: 'cust-1',
+            }),
+        )
+        expect(discounts.assertResellerHeaderDiscount).toHaveBeenCalledWith(
+            expect.objectContaining({
+                companyId: COMPANY_ID,
+                customerId: 'cust-1',
+                actor: { role: 'cashier' },
+            }),
+        )
+        expect(salesOrders.createRetail).toHaveBeenCalledWith(
+            expect.objectContaining({ customerId: 'cust-1' }),
+            null,
+            { role: 'cashier' },
+        )
     })
 
     it('freezes the VAT of VAT-inclusive lines on the order and shows it on the receipt', async () => {
@@ -704,6 +777,8 @@ describe('PosCheckoutService', () => {
         )
         expect(salesOrders.createRetail).toHaveBeenCalledWith(
             expect.objectContaining({ taxAmount: 876, totalAmount: 8176 }),
+            null,
+            null,
         )
         expect(receipt).toMatchObject({
             vatableSales: 7300,
@@ -833,6 +908,7 @@ describe('PosCheckoutService', () => {
             payments: [],
         })
         const receipt = await service.complete(dto() as never)
+        expect(discounts.resolveForProduct).not.toHaveBeenCalled()
         expect(salesOrders.createRetail).not.toHaveBeenCalled()
         expect(goodsIssue.post).not.toHaveBeenCalled()
         expect(prisma.sdSalesOrderPayment.upsert).not.toHaveBeenCalled()
@@ -936,6 +1012,8 @@ describe('PosCheckoutService', () => {
                     deferCompletion: true,
                     totalAmount: 7300,
                 }),
+                null,
+                null,
             )
             // No money changed hands: no tender rows.
             expect(prisma.sdSalesOrderPayment.upsert).not.toHaveBeenCalled()

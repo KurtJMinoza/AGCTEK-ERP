@@ -61,6 +61,17 @@ export class CustomerService {
                     { companyName: { contains: search, mode: 'insensitive' } },
                     { contactName: { contains: search, mode: 'insensitive' } },
                     { email: { contains: search, mode: 'insensitive' } },
+                    { phone: { contains: search, mode: 'insensitive' } },
+                    {
+                        crmResellerProfiles: {
+                            some: {
+                                resellerCode: {
+                                    contains: search,
+                                    mode: 'insensitive',
+                                },
+                            },
+                        },
+                    },
                 ],
             })
         }

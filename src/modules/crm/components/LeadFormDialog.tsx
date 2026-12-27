@@ -8,7 +8,7 @@ import FormDialog from '@/components/shared/FormDialog'
 import AuditTrail from './AuditTrail'
 import CrmSelect from './CrmSelect'
 import CustomerSelect from './CustomerSelect'
-import { apiGetAuditTrail } from '../services/crmApi'
+import { apiGetAuditTrail, apiListResellerCompanies, apiLookupReseller } from '../services/crmApi'
 import { getApiErrorMessage } from '@/modules/scm/utils/apiError'
 import { enumOptions } from '../utils/format'
 import {
@@ -18,6 +18,7 @@ import {
     type Lead,
     type LeadSource,
     type LeadStatus,
+    type ResellerCompany,
     type UpdateLeadInput,
 } from '../types'
 
@@ -29,6 +30,9 @@ type LeadForm = {
     status: LeadStatus
     customerId: string | null
     score: string
+    companyId: string
+    recruiterCode: string
+    referredByProfileId: string | null
 }
 
 const toForm = (lead: Lead | null): LeadForm => ({
@@ -39,6 +43,9 @@ const toForm = (lead: Lead | null): LeadForm => ({
     status: lead?.status ?? 'NEW',
     customerId: lead?.customerId ?? null,
     score: lead?.score == null ? '' : String(lead.score),
+    companyId: '',
+    recruiterCode: lead?.referredByProfile?.resellerCode ?? '',
+    referredByProfileId: lead?.referredByProfileId ?? lead?.referredByProfile?.id ?? null,
 })
 
 type LeadFormDialogProps = {
@@ -59,20 +66,49 @@ export default function LeadFormDialog({
     const [form, setForm] = useState<LeadForm>(() => toForm(lead))
     const [saving, setSaving] = useState(false)
     const [formError, setFormError] = useState<string | null>(null)
+    const [recruiterName, setRecruiterName] = useState<string | null>(null)
+    const [companies, setCompanies] = useState<ResellerCompany[]>([])
     const readOnly = lead?.status === 'CONVERTED'
 
     useEffect(() => {
         if (isOpen) {
             setForm(toForm(lead))
             setFormError(null)
+            const profile = lead?.referredByProfile
+            setRecruiterName(profile ? profile.customer.contactName || profile.customer.companyName : null)
         }
     }, [isOpen, lead])
+
+    useEffect(() => {
+        if (!isOpen) return
+        let active = true
+        apiListResellerCompanies()
+            .then((rows) => {
+                if (!active) return
+                setCompanies(rows)
+                if (rows[0]) {
+                    setForm((current) => (current.companyId ? current : { ...current, companyId: rows[0].id }))
+                }
+            })
+            .catch(() => {
+                if (active) setCompanies([])
+            })
+        return () => {
+            active = false
+        }
+    }, [isOpen])
 
     const onSubmit = async () => {
         setSaving(true)
         setFormError(null)
         const score = form.score.trim() === '' ? null : Number(form.score)
         try {
+            let referredByProfileId = form.source === 'REFERRAL' ? form.referredByProfileId : null
+            if (form.source === 'REFERRAL' && form.recruiterCode.trim()) {
+                const match = await apiLookupReseller(form.companyId, form.recruiterCode.trim().toUpperCase())
+                referredByProfileId = match.id
+                setRecruiterName(match.name)
+            }
             if (lead) {
                 await onUpdate(lead.id, {
                     name: form.name.trim(),
@@ -82,6 +118,7 @@ export default function LeadFormDialog({
                     status: form.status,
                     customerId: form.customerId,
                     score,
+                    referredByProfileId,
                 })
             } else {
                 await onCreate({
@@ -91,6 +128,7 @@ export default function LeadFormDialog({
                     source: form.source,
                     customerId: form.customerId ?? undefined,
                     score: score ?? undefined,
+                    ...(referredByProfileId ? { referredByProfileId } : {}),
                 })
             }
             onClose()
@@ -152,10 +190,61 @@ export default function LeadFormDialog({
                         value={form.source}
                         isDisabled={readOnly}
                         onChange={(value) =>
-                            setForm((f) => ({ ...f, source: (value ?? 'OTHER') as LeadSource }))
+                            setForm((f) => ({
+                                ...f,
+                                source: (value ?? 'OTHER') as LeadSource,
+                                ...(value !== 'REFERRAL'
+                                    ? { recruiterCode: '', referredByProfileId: null }
+                                    : {}),
+                            }))
                         }
                     />
                 </FormItem>
+                {form.source === 'REFERRAL' ? (
+                    <FormItem label="Referred by (Reseller ID)" className="md:col-span-2">
+                        {companies.length > 1 ? (
+                            <div className="mb-2">
+                                <CrmSelect
+                                    options={companies.map((company) => ({
+                                        value: company.id,
+                                        label: company.code ? `${company.code} · ${company.name}` : company.name,
+                                    }))}
+                                    value={form.companyId}
+                                    isDisabled={readOnly}
+                                    onChange={(value) =>
+                                        setForm((f) => ({ ...f, companyId: value ?? '', referredByProfileId: null }))
+                                    }
+                                />
+                            </div>
+                        ) : null}
+                        <Input
+                            value={form.recruiterCode}
+                            disabled={readOnly}
+                            placeholder="RSL-000001"
+                            onChange={(e) =>
+                                setForm((f) => ({
+                                    ...f,
+                                    recruiterCode: e.target.value,
+                                    referredByProfileId: null,
+                                }))
+                            }
+                            onBlur={async () => {
+                                const code = form.recruiterCode.trim()
+                                if (!code || !form.companyId) return
+                                try {
+                                    const match = await apiLookupReseller(form.companyId, code.toUpperCase())
+                                    setRecruiterName(match.name)
+                                    setForm((f) => ({ ...f, referredByProfileId: match.id, recruiterCode: match.resellerCode }))
+                                    setFormError(null)
+                                } catch (err) {
+                                    setRecruiterName(null)
+                                    setFormError(getApiErrorMessage(err, 'Active reseller not found'))
+                                }
+                            }}
+                        />
+                        {recruiterName ? <p className="mt-1 text-xs text-gray-500">{recruiterName}</p> : null}
+                    </FormItem>
+                ) : null}
                 <FormItem label="Score (0–100)">
                     <Input
                         type="number"

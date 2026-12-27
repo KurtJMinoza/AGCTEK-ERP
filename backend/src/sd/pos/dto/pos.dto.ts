@@ -322,6 +322,12 @@ export class PosQuoteDto {
     @IsNotEmpty()
     companyId!: string
 
+    /** Attached Customer Master id. Blank and WALK-IN price as a walk-in. */
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
+    customerId?: string
+
     @IsOptional()
     @IsString()
     branchId?: string

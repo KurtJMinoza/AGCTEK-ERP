@@ -289,7 +289,7 @@ const POSCheckoutPanel = ({
                                     options={customerOptions}
                                     isSearchable
                                     isLoading={customersLoading}
-                                    placeholder="Type a name or customer no."
+                                    placeholder="Name, phone, or reseller ID"
                                     noOptionsMessage={() =>
                                         customersLoading
                                             ? 'Loading…'

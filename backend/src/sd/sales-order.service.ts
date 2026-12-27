@@ -28,6 +28,12 @@ import {
     UpdateOrderPaymentStatusDto,
     UpdateRetailSalesOrderStatusDto,
 } from './dto/sales-order.dto'
+import {
+    RESELLER_PACKAGE_ORDER_SOURCE,
+    type ResellerPackageOrderInput,
+    type ResellerPackageOrderResult,
+    type ResellerPackagePaymentMethod,
+} from './reseller-package-order.types'
 import { RetailClientService } from '../retail/retail-client.service'
 import { groupLinesByDivision } from './marketplace-checkout.util'
 import { ProductService } from './product.service'
@@ -70,7 +76,7 @@ type RetailOrderInput = Omit<
 
 /** One demo-mode checkout payment outcome (no real gateways connected). */
 type DemoPaymentPlan = {
-    method: CheckoutPaymentMethod
+    method: CheckoutPaymentMethod | ResellerPackagePaymentMethod
     provider: string | null
     status: DemoPaymentStatus
     /** COD is a real collection method; the remaining choices are demo-only. */
@@ -605,6 +611,7 @@ export class SalesOrderService {
     async createRetail(
         dto: CreateRetailSalesOrderDto,
         sessionClientId: string | null = null,
+        actor?: { role: string } | null,
     ) {
         const existing = await this.prisma.sdSalesOrder.findUnique({
             where: { idempotencyKey: dto.idempotencyKey },
@@ -624,8 +631,15 @@ export class SalesOrderService {
             dto.channel,
             dto.promoCode,
             dto.branchId,
+            {
+                customerId: dto.customerId,
+                companyId: dto.companyId,
+                headerDiscountAmount: dto.discountAmount,
+                actor,
+            },
         )
         this.applyResolvedPricesToLines(dto.lines)
+        this.adoptResolvedMerchandiseTotals(dto)
         const totals = this.verifyRetailTotals(dto)
         const account = await this.requireSignedInClient(
             dto.channel,
@@ -755,6 +769,7 @@ export class SalesOrderService {
     async createMarketplaceCheckout(
         dto: CreateMarketplaceCheckoutDto,
         sessionClientId: string | null = null,
+        actor?: { role: string } | null,
     ) {
         const master: RetailOrderInput = {
             channel: 'ECOMMERCE',
@@ -807,24 +822,25 @@ export class SalesOrderService {
             )
         }
 
-        for (const [divisionId, items] of groupLinesByDivision(
-            dto.cartItems.map((line, idx) => ({
-                ...line,
-                lineNumber: idx + 1,
-            })),
-        )) {
-            // Must resolve before verify — otherwise `_resolvedUnitPrice` is
-            // undefined → Number(...) is NaN and the condition branch misfires.
+        for (const [divisionId, items] of groupLinesByDivision(dto.cartItems)) {
+            // Resolve the cart lines themselves so the saved order keeps the
+            // winning discount. A copy would drop it and charge the list price.
             await this.resolveAndSetUnitPrices(
                 divisionId,
                 items,
                 master.channel,
                 dto.promoCode,
                 master.branchId,
+                {
+                    customerId: dto.customerId,
+                    headerDiscountAmount: dto.discountAmount,
+                    actor,
+                },
             )
             this.applyResolvedPricesToLines(items)
             await this.verifyCatalogPrices(divisionId, items)
         }
+        this.adoptResolvedMerchandiseTotals(master)
         const totals = this.verifyRetailTotals(master)
         const account = await this.requireSignedInClient(
             master.channel,
@@ -988,6 +1004,125 @@ export class SalesOrderService {
                     paidAt,
                 }
         }
+    }
+
+    /**
+     * Reseller package or tier upgrade. CRM has already verified the payment,
+     * so the order is created Paid and released to MM like a paid e-commerce
+     * order: material resolution, payment record, reservation and picking.
+     * Revenue posts when the invoice issues on delivery. Idempotent on
+     * `idempotencyKey`; a replay heals a missing payment record or release.
+     */
+    async createResellerPackageOrder(input: ResellerPackageOrderInput): Promise<ResellerPackageOrderResult> {
+        const payment: DemoPaymentPlan = {
+            method: input.payment.method,
+            provider: null,
+            status: 'Paid',
+            isDemo: false,
+            reference: input.payment.reference?.trim() || input.idempotencyKey,
+            paidAt: input.payment.paidAt,
+        }
+        const existing = await this.prisma.sdSalesOrder.findUnique({
+            where: { idempotencyKey: input.idempotencyKey },
+        })
+        if (existing) return this.releasePaidPackageOrder(existing, payment, input.createdBy)
+
+        const product = await this.prisma.sdProduct.findUnique({
+            where: { id: input.productId },
+            select: {
+                sku: true,
+                divisionId: true,
+                status: true,
+                productConfig: true,
+                defaultVariantId: true,
+            },
+        })
+        if (!product || product.status !== 'ACTIVE') {
+            throw new BadRequestException('The package product is not an active catalog product')
+        }
+        if (product.productConfig !== 'SIMPLE') {
+            throw new BadRequestException('The package product must not have options to choose from')
+        }
+        const customer = await loadBillableCustomer(this.prisma, input.customerId)
+        const unitPrice = new Decimal(input.unitPrice).toDecimalPlaces(2)
+        const shipping = new Decimal(input.shippingAmount).toDecimalPlaces(2)
+        const order: RetailOrderInput = {
+            channel: 'ECOMMERCE',
+            idempotencyKey: input.idempotencyKey,
+            divisionId: product.divisionId,
+            customerId: customer.id,
+            customerName: customer.companyName,
+            customerEmail: customer.email ?? undefined,
+            lines: [
+                {
+                    sku: product.sku,
+                    variantId: product.defaultVariantId ?? undefined,
+                    description: input.description,
+                    quantity: 1,
+                    unitPrice: unitPrice.toNumber(),
+                    lineTotal: unitPrice.toNumber(),
+                },
+            ],
+            subtotal: unitPrice.toNumber(),
+            discountAmount: 0,
+            shippingAmount: shipping.toNumber(),
+            totalAmount: unitPrice.plus(shipping).toNumber(),
+            shippingAddress: input.shipTo,
+            createdBy: input.createdBy,
+        }
+        const totals = this.verifyRetailTotals(order, 'STAFF_VERIFIED')
+        const snapshots = await this.retailLineSnapshots(order.lines, product.divisionId)
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const created = await this.prisma.sdSalesOrder.create({
+                    data: {
+                        ...this.retailOrderData(
+                            order,
+                            totals,
+                            undefined,
+                            await this.nextOrderNumber('SO', attempt),
+                            randomUUID(),
+                            payment,
+                            snapshots,
+                            input.companyId,
+                        ),
+                        source: RESELLER_PACKAGE_ORDER_SOURCE,
+                    },
+                })
+                return this.releasePaidPackageOrder(created, payment, input.createdBy)
+            } catch (error) {
+                const target = this.uniqueViolationTarget(error)
+                if (target?.includes('idempotencyKey')) {
+                    const recorded = await this.prisma.sdSalesOrder.findUniqueOrThrow({
+                        where: { idempotencyKey: input.idempotencyKey },
+                    })
+                    return this.releasePaidPackageOrder(recorded, payment, input.createdBy)
+                }
+                if (target?.includes('orderNumber')) continue
+                throw error
+            }
+        }
+        throw new ConflictException('Could not allocate a sales order number; retry')
+    }
+
+    /** A shortage leaves the paid order confirmed; SD can create the missing fulfillment later. */
+    private async releasePaidPackageOrder(
+        order: { id: string; orderNumber: string; companyId: string | null; customerId: string; totalAmount: Decimal | null },
+        payment: DemoPaymentPlan,
+        createdBy: string,
+    ): Promise<ResellerPackageOrderResult> {
+        const enriched = await this.mmPipeline.enrichOrderForMmIntegration(order.id)
+        await this.recordPaymentForOrder(enriched ?? order, payment, createdBy)
+        let fulfillmentError: string | null = null
+        if (enriched && this.isFulfillmentEligible(enriched)) {
+            try {
+                await this.createReservationAndPickingForSalesOrder(order.id)
+            } catch (error) {
+                fulfillmentError = error instanceof Error ? error.message : String(error)
+            }
+        }
+        return { salesOrderId: order.id, orderNumber: order.orderNumber, fulfillmentError }
     }
 
     /**
@@ -2007,15 +2142,49 @@ export class SalesOrderService {
      * Resolve unit prices for each order line using Discount Management
      * (with legacy pricing-condition fallback), then stamp `_resolved*` fields.
      */
+    /**
+     * Shop checkout previews catalog prices. The server price (promo or
+     * reseller, whichever is lower) replaces those totals. POS does not:
+     * the terminal already quoted, and the tender must match that quote.
+     */
+    private adoptResolvedMerchandiseTotals(order: {
+        channel: string
+        lines: ReadonlyArray<{ lineTotal: number }>
+        discountAmount: number
+        shippingAmount: number
+        subtotal: number
+        totalAmount: number
+    }) {
+        if (order.channel === 'POS') return
+        const subtotal = order.lines
+            .reduce(
+                (sum, line) => sum.plus(new Decimal(line.lineTotal ?? 0)),
+                new Decimal(0),
+            )
+            .toDecimalPlaces(2)
+        const total = subtotal
+            .minus(order.discountAmount ?? 0)
+            .plus(order.shippingAmount ?? 0)
+            .toDecimalPlaces(2)
+        order.subtotal = subtotal.toNumber()
+        order.totalAmount = total.toNumber()
+    }
+
     private async resolveAndSetUnitPrices(
         divisionId: string,
         lines: ReadonlyArray<CreateRetailSalesOrderLineDto>,
         channel: string,
         promoCode?: string | null,
         branchId?: string | null,
+        pricing?: {
+            customerId?: string | null
+            companyId?: string | null
+            headerDiscountAmount?: number | null
+            actor?: { role: string } | null
+        },
     ) {
-        let companyId: string | null = null
-        if (branchId) {
+        let companyId = pricing?.companyId?.trim() || null
+        if (!companyId && branchId) {
             const branch = await this.prisma.branch.findUnique({
                 where: { id: branchId },
                 select: { companyId: true },
@@ -2028,6 +2197,15 @@ export class SalesOrderService {
             } catch {
                 companyId = null
             }
+        }
+
+        if (companyId) {
+            await this.discountResolution?.assertResellerHeaderDiscount?.({
+                companyId,
+                customerId: pricing?.customerId,
+                discountAmount: pricing?.headerDiscountAmount,
+                actor: pricing?.actor ?? null,
+            })
         }
 
         for (const line of lines) {
@@ -2047,6 +2225,7 @@ export class SalesOrderService {
                     companyId,
                     branchId,
                     productId: product.id,
+                    customerId: pricing?.customerId,
                     listUnitPrice: Number(product.price),
                 })
                 ;(line as any)._resolvedUnitPrice = Number(resolved.unitPrice)
@@ -2157,6 +2336,8 @@ export class SalesOrderService {
             | 'chargeSale'
             | 'deferCompletion'
         >,
+        /** STAFF_VERIFIED: the fee was set and checked by staff (reseller packages), not the storefront. */
+        freight: 'STOREFRONT' | 'STAFF_VERIFIED' = 'STOREFRONT',
     ) {
         const money = (value: number | Decimal) =>
             new Decimal(value).toDecimalPlaces(2)
@@ -2279,15 +2460,21 @@ export class SalesOrderService {
 
         // E-commerce freight is server-authoritative: one flat rate per selling
         // division. The storefront cannot pick its own delivery fee.
-        const divisionCount = new Set(
-            dto.lines.map((l) => l.divisionId).filter(Boolean),
-        ).size
-        const expectedShipping = money(
-            new Decimal(ECOMMERCE_FREIGHT_PHP).times(
-                Math.max(1, divisionCount),
-            ),
-        )
-        mismatch('Shipping', expectedShipping, dto.shippingAmount)
+        if (freight === 'STAFF_VERIFIED') {
+            if (shippingAmount.lt(0)) {
+                throw new BadRequestException('Shipping cannot be negative')
+            }
+        } else {
+            const divisionCount = new Set(
+                dto.lines.map((l) => l.divisionId).filter(Boolean),
+            ).size
+            const expectedShipping = money(
+                new Decimal(ECOMMERCE_FREIGHT_PHP).times(
+                    Math.max(1, divisionCount),
+                ),
+            )
+            mismatch('Shipping', expectedShipping, dto.shippingAmount)
+        }
 
         if (dto.paymentReceived !== undefined) {
             throw new BadRequestException(

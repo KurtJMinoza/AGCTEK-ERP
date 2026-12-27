@@ -32,6 +32,7 @@ import {
     CreateCustomerReturnRequestDto,
 } from './dto/sales-order.dto'
 import type { FastifyRequest } from 'fastify'
+import { CurrentUser, type AuthRequestUser } from '../auth/auth.decorator'
 import {
     DELIVERY_IMAGE_MAX_BYTES,
     saveDeliveryProofImage,
@@ -63,10 +64,12 @@ export class SalesOrderController {
     createRetail(
         @Body() dto: CreateRetailSalesOrderDto,
         @Headers('authorization') authorization?: string,
+        @CurrentUser() user?: AuthRequestUser,
     ) {
         return this.salesOrders.createRetail(
             dto,
             this.retailSessions.clientIdFromAuthorization(authorization),
+            user ?? null,
         )
     }
 
@@ -75,10 +78,12 @@ export class SalesOrderController {
     createMarketplaceCheckout(
         @Body() dto: CreateMarketplaceCheckoutDto,
         @Headers('authorization') authorization?: string,
+        @CurrentUser() user?: AuthRequestUser,
     ) {
         return this.salesOrders.createMarketplaceCheckout(
             dto,
             this.retailSessions.clientIdFromAuthorization(authorization),
+            user ?? null,
         )
     }
 

@@ -48,6 +48,19 @@ import type {
     UpdateLeadInput,
     UpdateOpportunityInput,
     UpdateTicketInput,
+    CustomerReferral,
+    ResellerCompany,
+    ResellerListParams,
+    ResellerLookup,
+    ResellerRegistration,
+    ResellerRegistrationInput,
+    ResellerRebate,
+    ResellerStatus,
+    ResellerSettings,
+    ResellerTier,
+    ResellerPackageOrderOutcome,
+    ResellerUpgrade,
+    ResellerUpgradeInput,
 } from '../types'
 
 /** CRM reads are permission-guarded too; ErpAxiosBase only attaches X-User-Id on mutations. */
@@ -260,13 +273,35 @@ const ACTIVITY_PARENT_ROOT: Record<ActivityParent['kind'], string> = {
 }
 
 /** Lifecycle audit of a lead or ticket (who / what / when), oldest first. */
-export async function apiGetAuditTrail(parent: { kind: 'lead' | 'ticket'; id: string }) {
-    const root = parent.kind === 'lead' ? '/crm/leads' : '/crm/tickets'
+export async function apiGetAuditTrail(parent: {
+    kind: 'lead' | 'ticket' | 'registration' | 'reseller-settings' | 'reseller-tier'
+    id: string
+    companyId?: string
+}) {
+    if (parent.kind === 'reseller-settings') {
+        return get<AuditEntry[]>('/crm/reseller-settings/history', { companyId: parent.companyId })
+    }
+    if (parent.kind === 'reseller-tier') {
+        return get<AuditEntry[]>(`/crm/reseller-tiers/${encodeURIComponent(parent.id)}/history`)
+    }
+    const root =
+        parent.kind === 'lead'
+            ? '/crm/leads'
+            : parent.kind === 'ticket'
+              ? '/crm/tickets'
+              : '/crm/resellers'
     return get<AuditEntry[]>(`${root}/${encodeURIComponent(parent.id)}/history`)
 }
 
-const attachmentsPath = (parent: AttachmentParent) =>
-    `${parent.kind === 'ticket' ? '/crm/tickets' : '/crm/opportunities'}/${encodeURIComponent(parent.id)}/attachments`
+const attachmentsPath = (parent: AttachmentParent) => {
+    const root =
+        parent.kind === 'ticket'
+            ? '/crm/tickets'
+            : parent.kind === 'registration'
+              ? '/crm/resellers'
+              : '/crm/opportunities'
+    return `${root}/${encodeURIComponent(parent.id)}/attachments`
+}
 
 export async function apiListAttachments(parent: AttachmentParent) {
     return get<CrmAttachment[]>(attachmentsPath(parent))
@@ -495,6 +530,227 @@ export async function apiGetCustomer360(customerId: string, companyId?: string) 
 export async function apiRateCustomer(customerId: string, body: RateCustomerInput) {
     const { data } = await ErpAxiosBase.post<CustomerRatingEvent>(
         `/crm/customers/${encodeURIComponent(customerId)}/ratings`,
+        body,
+    )
+    return data
+}
+
+export async function apiListResellerCompanies() {
+    return get<ResellerCompany[]>('/crm/resellers/companies')
+}
+
+export async function apiListResellerSettingsCompanies() {
+    return get<ResellerCompany[]>('/crm/reseller-settings/companies')
+}
+
+export async function apiGetResellers(params: ResellerListParams) {
+    return get<Paginated<ResellerRegistration>>('/crm/resellers', compact(params))
+}
+
+export async function apiGetReseller(id: string) {
+    return get<ResellerRegistration>(`/crm/resellers/${encodeURIComponent(id)}`)
+}
+
+export async function apiLookupReseller(companyId: string, code: string) {
+    return get<ResellerLookup>('/crm/resellers/lookup', { companyId, code })
+}
+
+export async function apiCreateReseller(body: ResellerRegistrationInput) {
+    const { data } = await ErpAxiosBase.post<ResellerRegistration>('/crm/resellers', body)
+    return data
+}
+
+export async function apiUpdateReseller(id: string, body: ResellerRegistrationInput) {
+    const { data } = await ErpAxiosBase.patch<ResellerRegistration>(
+        `/crm/resellers/${encodeURIComponent(id)}`,
+        body,
+    )
+    return data
+}
+
+export async function apiVerifyResellerPayment(id: string) {
+    const { data } = await ErpAxiosBase.post<ResellerRegistration>(
+        `/crm/resellers/${encodeURIComponent(id)}/verify-payment`,
+        {},
+    )
+    return data
+}
+
+export async function apiApproveReseller(id: string) {
+    const { data } = await ErpAxiosBase.post<{
+        registration: ResellerRegistration
+        profile: { id: string; resellerCode: string; customerId: string; status: string } | null
+        welcomeEmail: { sent: boolean; skippedReason?: string; error?: string }
+        packageOrder?: ResellerPackageOrderOutcome
+        alreadyApproved: boolean
+    }>(`/crm/resellers/${encodeURIComponent(id)}/approve`, {})
+    return data
+}
+
+export async function apiRejectReseller(id: string, reason: string) {
+    const { data } = await ErpAxiosBase.post<ResellerRegistration>(
+        `/crm/resellers/${encodeURIComponent(id)}/reject`,
+        { reason },
+    )
+    return data
+}
+
+/** EXPIRED is set only by the membership check. */
+export type StaffResellerStatus = Exclude<ResellerStatus, 'EXPIRED'>
+
+const RESELLER_STATUS_ACTIONS = {
+    SUSPENDED: 'suspend',
+    ACTIVE: 'reactivate',
+    TERMINATED: 'terminate',
+} as const satisfies Record<StaffResellerStatus, string>
+
+export async function apiChangeResellerStatus(id: string, to: StaffResellerStatus, reason: string) {
+    const { data } = await ErpAxiosBase.post<ResellerRegistration>(
+        `/crm/resellers/${encodeURIComponent(id)}/${RESELLER_STATUS_ACTIONS[to]}`,
+        { reason },
+    )
+    return data
+}
+
+export async function apiCreateResellerPackageOrder(id: string) {
+    const { data } = await ErpAxiosBase.post<{
+        registration: ResellerRegistration
+        packageOrder: ResellerPackageOrderOutcome
+    }>(`/crm/resellers/${encodeURIComponent(id)}/package-order`, {})
+    return data
+}
+
+const upgradePath = (id: string, upgradeId?: string) =>
+    `/crm/resellers/${encodeURIComponent(id)}/upgrades` +
+    (upgradeId ? `/${encodeURIComponent(upgradeId)}` : '')
+
+export async function apiListResellerUpgrades(id: string) {
+    return get<ResellerUpgrade[]>(upgradePath(id))
+}
+
+export async function apiRequestResellerUpgrade(id: string, body: ResellerUpgradeInput) {
+    const { data } = await ErpAxiosBase.post<ResellerUpgrade>(upgradePath(id), body)
+    return data
+}
+
+export async function apiVerifyResellerUpgradePayment(id: string, upgradeId: string) {
+    const { data } = await ErpAxiosBase.post<ResellerUpgrade>(
+        `${upgradePath(id, upgradeId)}/verify-payment`,
+        {},
+    )
+    return data
+}
+
+export async function apiApproveResellerUpgrade(id: string, upgradeId: string) {
+    const { data } = await ErpAxiosBase.post<{
+        upgrade: ResellerUpgrade
+        order: ResellerPackageOrderOutcome
+        alreadyApproved: boolean
+    }>(`${upgradePath(id, upgradeId)}/approve`, {})
+    return data
+}
+
+export async function apiCloseResellerUpgrade(
+    id: string,
+    upgradeId: string,
+    action: 'reject' | 'cancel',
+    reason: string,
+) {
+    const { data } = await ErpAxiosBase.post<ResellerUpgrade>(
+        `${upgradePath(id, upgradeId)}/${action}`,
+        { reason },
+    )
+    return data
+}
+
+export async function apiCreateResellerUpgradeOrder(id: string, upgradeId: string) {
+    const { data } = await ErpAxiosBase.post<{
+        upgrade: ResellerUpgrade
+        order: ResellerPackageOrderOutcome
+    }>(`${upgradePath(id, upgradeId)}/order`, {})
+    return data
+}
+
+export async function apiGetResellerSettings(companyId: string) {
+    return get<ResellerSettings>('/crm/reseller-settings', { companyId })
+}
+
+export async function apiUpdateResellerSettings(
+    companyId: string,
+    body: Omit<ResellerSettings, 'id' | 'companyId'>,
+) {
+    const { data } = await ErpAxiosBase.put<ResellerSettings>('/crm/reseller-settings', {
+        companyId,
+        ...body,
+    })
+    return data
+}
+
+export async function apiListResellerRebates(registrationId: string) {
+    return get<ResellerRebate[]>('/crm/resellers/' + encodeURIComponent(registrationId) + '/rebates')
+}
+
+export async function apiListResellerTiers(companyId: string) {
+    return get<ResellerTier[]>('/crm/reseller-tiers', { companyId })
+}
+
+/** Tiers visible to anyone who can register a reseller (does not require settings access). */
+export async function apiListRegistrationTiers(companyId: string) {
+    return get<ResellerTier[]>('/crm/resellers/tiers', { companyId })
+}
+
+export async function apiGetResellerProgram(companyId: string) {
+    return get<ResellerSettings>('/crm/resellers/program', { companyId })
+}
+
+export async function apiCreateResellerTier(body: {
+    companyId: string
+    code: string
+    name: string
+    packageAmount: string
+    discountPct: string
+    rebatePct: string
+    packageProductId?: string | null
+    upgradeProductId?: string | null
+}) {
+    const { data } = await ErpAxiosBase.post<ResellerTier>('/crm/reseller-tiers', body)
+    return data
+}
+
+export async function apiUpdateResellerTier(
+    id: string,
+    body: Partial<
+        Pick<
+            ResellerTier,
+            | 'name'
+            | 'packageAmount'
+            | 'discountPct'
+            | 'rebatePct'
+            | 'isActive'
+            | 'packageProductId'
+            | 'upgradeProductId'
+        >
+    >,
+) {
+    const { data } = await ErpAxiosBase.patch<ResellerTier>(
+        `/crm/reseller-tiers/${encodeURIComponent(id)}`,
+        body,
+    )
+    return data
+}
+
+export async function apiGetCustomerReferral(customerId: string, companyId: string) {
+    return get<CustomerReferral>(`/crm/customers/${encodeURIComponent(customerId)}/referral`, {
+        companyId,
+    })
+}
+
+export async function apiPutCustomerReferral(
+    customerId: string,
+    body: { companyId: string; resellerCode: string; override?: boolean },
+) {
+    const { data } = await ErpAxiosBase.put<Exclude<CustomerReferral, null>>(
+        `/crm/customers/${encodeURIComponent(customerId)}/referral`,
         body,
     )
     return data

@@ -21,6 +21,7 @@ import {
 } from '../crm-references'
 import { CrmOpportunitiesService } from '../opportunities/opportunities.service'
 import { CrmMessagesService, fieldChanges } from '../messages/crm-messages.service'
+import { captureCustomerReferral } from '../resellers/reseller-referrals.service'
 import {
     ConvertLeadDto,
     CreateLeadDto,
@@ -52,10 +53,25 @@ export const CONVERTIBLE_LEAD_STATUSES: ReadonlySet<string> = new Set<LeadStatus
 ])
 
 /** Lifecycle fields kept in the lead audit trail (SYSTEM rows). */
-const LEAD_AUDITED_FIELDS = ['status', 'assignedTo', 'customerId', 'source', 'score'] as const
+const LEAD_AUDITED_FIELDS = [
+    'status',
+    'assignedTo',
+    'customerId',
+    'source',
+    'score',
+    'referredByProfileId',
+] as const
 
 const leadInclude = {
     customer: { select: CRM_CUSTOMER_SUMMARY_SELECT },
+    referredByProfile: {
+        select: {
+            id: true,
+            resellerCode: true,
+            status: true,
+            customer: { select: { companyName: true, contactName: true } },
+        },
+    },
 } satisfies Prisma.CrmLeadInclude
 
 @Injectable()
@@ -120,6 +136,8 @@ export class CrmLeadsService {
         if (dto.customerId) await assertCustomerExists(this.prisma, dto.customerId)
         if (dto.assignedTo) await assertUserExists(this.prisma, dto.assignedTo)
         if (dto.originTripStopId) await this.assertOcularStopOpen(dto.originTripStopId)
+        const source = dto.originTripStopId ? 'OCULAR' : (dto.source ?? 'OTHER')
+        await this.assertReferralProfile(dto.referredByProfileId, source)
 
         const lead = await this.prisma.$transaction(async (tx) => {
             const lead = await tx.crmLead.create({
@@ -127,11 +145,12 @@ export class CrmLeadsService {
                     name: dto.name,
                     email: dto.email ?? null,
                     phone: dto.phone ?? null,
-                    source: dto.originTripStopId ? 'OCULAR' : (dto.source ?? 'OTHER'),
+                    source,
                     originTripStopId: dto.originTripStopId ?? null,
                     customerId: dto.customerId ?? null,
                     assignedTo: dto.assignedTo ?? null,
                     score: dto.score ?? null,
+                    referredByProfileId: dto.referredByProfileId ?? null,
                     createdBy: userId,
                     updatedBy: userId,
                 },
@@ -162,6 +181,21 @@ export class CrmLeadsService {
             }
         }
         return lead
+    }
+
+    /** A recruiter is stored only on a REFERRAL lead, and only when that reseller is active. */
+    private async assertReferralProfile(profileId: string | null | undefined, source: string) {
+        if (!profileId) return
+        if (source !== 'REFERRAL') {
+            throw new BadRequestException('A reseller referral can only be set when the lead source is REFERRAL')
+        }
+        const profile = await this.prisma.crmResellerProfile.findUnique({
+            where: { id: profileId },
+            select: { status: true },
+        })
+        if (!profile || profile.status !== 'ACTIVE') {
+            throw new BadRequestException('Referral requires an active reseller')
+        }
     }
 
     /** Read-only check of the SCM stop (owned by SCM): it must exist, be an ocular stop, and have no lead yet. */
@@ -202,6 +236,19 @@ export class CrmLeadsService {
             if (dto.assignedTo) await assertUserExists(this.prisma, dto.assignedTo)
             data.assignedTo = dto.assignedTo
         }
+        const nextSource = (dto.source ?? current.source) as string
+        if (nextSource !== 'REFERRAL') {
+            if (current.referredByProfileId || dto.referredByProfileId) data.referredByProfileId = null
+        } else if (dto.referredByProfileId !== undefined) {
+            data.referredByProfileId = dto.referredByProfileId
+        }
+        const nextReferral =
+            data.referredByProfileId !== undefined ? data.referredByProfileId : current.referredByProfileId
+        await this.assertReferralProfile(
+            typeof nextReferral === 'string' ? nextReferral : null,
+            nextSource,
+        )
+
         if (dto.status !== undefined && dto.status !== current.status) {
             if (dto.status === 'CONVERTED') {
                 throw new BadRequestException(
@@ -320,6 +367,14 @@ export class CrmLeadsService {
                 created.id,
                 tx,
             )
+            if (lead.referredByProfileId) {
+                await captureCustomerReferral(tx, {
+                    customerId: customerId!,
+                    recruiterProfileId: lead.referredByProfileId,
+                    source: 'LEAD_CONVERSION',
+                    capturedBy: user.id,
+                })
+            }
             await this.messages.recordSystemOn(
                 tx,
                 { leadId: id },

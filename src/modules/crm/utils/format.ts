@@ -35,6 +35,12 @@ const toneMap: Record<string, StatusTone> = {
     DUE_TODAY: 'warning',
     UPCOMING: 'info',
     DONE: 'success',
+    PENDING: 'warning',
+    APPROVED: 'success',
+    PAID: 'success',
+    REVERSED: 'danger',
+    SUSPENDED: 'warning',
+    TERMINATED: 'danger',
 }
 
 /** Numeric value of an SD decimal string (display only; SD computes all amounts). */

@@ -11,11 +11,13 @@ import { SYSTEM_ROLE_CATALOG, USER_ROLES } from '../auth/auth.constants'
 import {
     ACTION_FIELD,
     DEFAULT_ROLE_PERMISSIONS,
+    DEFAULT_ROLE_RESOURCE_EXCEPTIONS,
     FULL_ACCESS,
     MODULE_CATALOG,
     NO_ACCESS,
     RESOURCE_CATALOG,
     RESOURCES_BY_CODE,
+    RESOURCE_SPLIT_FROM,
     SUPER_ADMIN_ONLY_MODULES,
     mergeFlags,
     moduleOfResource,
@@ -113,11 +115,14 @@ export class PermissionsService {
         }
 
         const features = RESOURCE_CATALOG.filter((r) => r.parent)
-        await this.inheritParentGrants(
-            features
+        await this.copyGrants([
+            ...features
                 .filter((r) => !existing.has(r.code))
-                .map((r) => ({ id: idByCode.get(r.code)!, parentId: idByCode.get(r.parent!)! })),
-        )
+                .map((r) => ({ id: idByCode.get(r.code)!, sourceId: idByCode.get(r.parent!)! })),
+            ...Object.entries(RESOURCE_SPLIT_FROM)
+                .filter(([code, from]) => !existing.has(code) && existing.has(from))
+                .map(([code, from]) => ({ id: idByCode.get(code)!, sourceId: idByCode.get(from)! })),
+        ])
         const parentIds = [...new Set(features.map((r) => idByCode.get(r.parent!)!))]
         await this.prisma.rolePermission.deleteMany({ where: { resourceId: { in: parentIds } } })
         await this.prisma.roleTemplatePermission.deleteMany({ where: { resourceId: { in: parentIds } } })
@@ -128,7 +133,9 @@ export class PermissionsService {
         ])
         const rows = roles.flatMap((role) =>
             resources.flatMap((res) => {
-                const flags = DEFAULT_ROLE_PERMISSIONS[role.code]?.[moduleOfResource(res.code) as ModuleCode]
+                const flags =
+                    DEFAULT_ROLE_RESOURCE_EXCEPTIONS[role.code]?.[res.code] ??
+                    DEFAULT_ROLE_PERMISSIONS[role.code]?.[moduleOfResource(res.code) as ModuleCode]
                 return flags ? [{ roleId: role.id, resourceId: res.id, ...flags }] : []
             }),
         )
@@ -138,24 +145,24 @@ export class PermissionsService {
     }
 
     /**
-     * New features start with their submodule's grants (roles and templates), so splitting a submodule
-     * into features changes nobody's access. Runs once per feature, when the feature is first created.
+     * New features start with their submodule's grants, and split-out resources with their source's
+     * (roles and templates), so neither change alters anybody's access. Runs once, on first creation.
      */
-    private async inheritParentGrants(features: { id: string; parentId: string }[]) {
-        if (!features.length) return
-        const parentIds = [...new Set(features.map((f) => f.parentId))]
+    private async copyGrants(targets: { id: string; sourceId: string }[]) {
+        if (!targets.length) return
+        const sourceIds = [...new Set(targets.map((t) => t.sourceId))]
         const flagSelect = { canRead: true, canCreate: true, canUpdate: true, canDelete: true } as const
         const [roleRows, templateRows] = await Promise.all([
             this.prisma.rolePermission.findMany({
-                where: { resourceId: { in: parentIds } },
+                where: { resourceId: { in: sourceIds } },
                 select: { roleId: true, resourceId: true, ...flagSelect },
             }),
             this.prisma.roleTemplatePermission.findMany({
-                where: { resourceId: { in: parentIds } },
+                where: { resourceId: { in: sourceIds } },
                 select: { templateId: true, resourceId: true, ...flagSelect },
             }),
         ])
-        const childrenOf = (parentId: string) => features.filter((f) => f.parentId === parentId)
+        const childrenOf = (sourceId: string) => targets.filter((t) => t.sourceId === sourceId)
 
         const roleData = roleRows.flatMap(({ resourceId, roleId, ...flags }) =>
             childrenOf(resourceId).map((f) => ({ roleId, resourceId: f.id, ...pickFlags(flags) })),
@@ -168,7 +175,7 @@ export class PermissionsService {
             await this.prisma.roleTemplatePermission.createMany({ data: templateData, skipDuplicates: true })
         }
         if (roleData.length || templateData.length) {
-            this.logger.log(`Copied submodule grants to ${features.length} new features`)
+            this.logger.log(`Copied existing grants to ${targets.length} new resources`)
         }
     }
 

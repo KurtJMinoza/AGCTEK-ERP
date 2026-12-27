@@ -497,7 +497,7 @@ export const ERP_MODULES: ErpModule[] = [
                         code: 'customers',
                         title: 'Customers',
                         description:
-                            'SD customers with their CRM 360° view — opportunities, tickets and loyalty.',
+                            'SD customers, reseller applications, and the CRM 360° view — opportunities, tickets and loyalty.',
                         path: '/crm/customers',
                         icon: 'users',
                     },

@@ -145,6 +145,14 @@ export default function ConvertLeadDialog({
             confirmText="Convert"
             confirmLoading={saving}
         >
+            {lead?.referredByProfile ? (
+                <p className="mb-4 text-sm">
+                    Referred by {lead.referredByProfile.resellerCode}
+                    {' · '}
+                    {lead.referredByProfile.customer.contactName || lead.referredByProfile.customer.companyName}.
+                    Converting keeps that recruiter on the customer.
+                </p>
+            ) : null}
             {formError ? (
                 <Alert showIcon type="danger" className="mb-4">
                     {formError}

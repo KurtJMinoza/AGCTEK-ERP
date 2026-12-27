@@ -469,4 +469,45 @@ describe('CrmLeadsService ocular capture', () => {
         )
         expect(created.id).toBe('lead-new')
     })
+
+    it('creates the customer referral when the lead was referred by a reseller', async () => {
+        const prisma = mockPrisma({
+            lead: lead({
+                status: 'QUALIFIED',
+                customerId: 'cust-1',
+                referredByProfileId: 'profile-1',
+            }),
+        }) as ReturnType<typeof mockPrisma> & {
+            crmResellerProfile: { findUnique: jest.Mock }
+            crmCustomerReferral: { findUnique: jest.Mock; create: jest.Mock }
+            crmMessage: { create: jest.Mock }
+        }
+        prisma.crmResellerProfile = {
+            findUnique: jest.fn().mockResolvedValue({
+                id: 'profile-1',
+                companyId: 'co-1',
+                customerId: 'recruiter-customer',
+                resellerCode: 'RSL-000001',
+                status: 'ACTIVE',
+            }),
+        }
+        prisma.crmCustomerReferral = {
+            findUnique: jest.fn().mockResolvedValue(null),
+            create: jest.fn().mockResolvedValue({ id: 'referral-1' }),
+        }
+        prisma.crmMessage = { create: jest.fn().mockResolvedValue({ id: 'msg-1' }) }
+
+        await service(prisma, mockDeps()).convert('lead-1', {}, admin)
+
+        expect(prisma.crmCustomerReferral.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    customerId: 'cust-1',
+                    recruiterProfileId: 'profile-1',
+                    source: 'LEAD_CONVERSION',
+                    capturedBy: 'user-1',
+                }),
+            }),
+        )
+    })
 })

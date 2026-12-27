@@ -139,6 +139,12 @@ export class CreateLeadDto {
     @IsNotEmpty()
     @MaxLength(64)
     originTripStopId?: string
+
+    /** Active reseller profile. Only valid when source is REFERRAL. */
+    @IsOptional()
+    @IsString()
+    @IsNotEmpty()
+    referredByProfileId?: string
 }
 
 /** `customerId` / `assignedTo` accept `null` to unlink. */
@@ -185,6 +191,11 @@ export class UpdateLeadDto {
     @Min(0)
     @Max(100)
     score?: number | null
+
+    /** Active reseller profile, or null to clear. Only valid when source is REFERRAL. */
+    @IsOptional()
+    @IsString()
+    referredByProfileId?: string | null
 }
 
 /** Created through SD's CustomerService; contact/email/phone default from the lead. */

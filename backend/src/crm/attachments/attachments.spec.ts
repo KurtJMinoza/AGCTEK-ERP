@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, NotFoundException, PayloadTooLargeException } from '@nestjs/common'
+import {
+    BadRequestException,
+    ConflictException,
+    ForbiddenException,
+    NotFoundException,
+    PayloadTooLargeException,
+} from '@nestjs/common'
 import { PERMISSION_KEY } from '../../permissions/permission.guard'
 import {
     CrmOpportunityAttachmentsController,
@@ -40,6 +46,9 @@ function setup(opts: { ticketStatus?: string | null } = {}) {
             ),
         },
         crmOpportunity: { findUnique: jest.fn().mockResolvedValue({ id: 'opp-1' }) },
+        crmResellerRegistration: {
+            findUnique: jest.fn().mockResolvedValue({ status: 'PENDING_PAYMENT', companyId: 'co-awic' }),
+        },
         crmAttachment: {
             aggregate: jest.fn(async ({ where }: { where: Row }) => ({
                 _max: {
@@ -91,8 +100,9 @@ function setup(opts: { ticketStatus?: string | null } = {}) {
         recordSystemOn: jest.fn().mockResolvedValue({ count: 1 }),
         recordSystem: jest.fn().mockResolvedValue({ count: 1 }),
     }
-    const service = new CrmAttachmentsService(prisma as never, messages as never)
-    return { prisma, rows, messages, service }
+    const access = { assertAccess: jest.fn().mockResolvedValue(undefined) }
+    const service = new CrmAttachmentsService(prisma as never, messages as never, access as never)
+    return { prisma, rows, messages, access, service }
 }
 
 const ticket = { kind: 'ticket' as const, id: 't-1' }
@@ -180,6 +190,22 @@ describe('CrmAttachmentsService', () => {
 
         await expect(service.download({ kind: 'ticket', id: 't-2' }, uploaded.id)).rejects.toBeInstanceOf(NotFoundException)
         await expect(setup({ ticketStatus: null }).service.list(ticket)).rejects.toThrow('Ticket not found')
+    })
+
+    it("refuses a reseller registration's files to someone outside its company", async () => {
+        const { access, prisma, service } = setup()
+        access.assertAccess.mockRejectedValue(new ForbiddenException('You do not have access to this company.'))
+        const user = { id: 'u-aci', role: 'crm_agent' } as never
+        const registration = { kind: 'registration' as const, id: 'reg-1', user }
+
+        await expect(service.list(registration)).rejects.toBeInstanceOf(ForbiddenException)
+        await expect(service.download(registration, 'att-1')).rejects.toBeInstanceOf(ForbiddenException)
+        await expect(service.upload(registration, file(), 'u-aci')).rejects.toBeInstanceOf(ForbiddenException)
+        await expect(service.remove(registration, 'att-1', 'u-aci')).rejects.toBeInstanceOf(ForbiddenException)
+
+        expect(access.assertAccess).toHaveBeenCalledWith(user, 'co-awic')
+        expect(prisma.crmAttachment.findFirst).not.toHaveBeenCalled()
+        expect(disk.size).toBe(0)
     })
 })
 

@@ -13,18 +13,26 @@ import {
     sanitizeDocumentFileName,
     UnsupportedDocumentTypeError,
 } from '../../common/document-storage'
+import type { AuthRequestUser } from '../../auth/auth.decorator'
+import { FicoCompanyAccessService } from '../../fico/fico-company-access.service'
 import { CRM_USER_SUMMARY_SELECT } from '../crm-references'
 import { CrmMessagesService } from '../messages/crm-messages.service'
 import type { UploadCrmAttachmentDto } from './dto/attachment.dto'
 
-export type AttachmentParent = { kind: 'ticket' | 'opportunity'; id: string }
+/** A reseller registration belongs to one company, so its files need the viewer for the company check. */
+export type AttachmentParent =
+    | { kind: 'ticket' | 'opportunity'; id: string }
+    | { kind: 'registration'; id: string; user: AuthRequestUser }
 
 const TERMINAL_TICKET_STATUSES: ReadonlySet<string> = new Set(['CLOSED', 'CANCELLED'])
 
 const storage = createDocumentStorage('crm', 'attachments')
 
-const parentColumn = (parent: AttachmentParent) =>
-    parent.kind === 'ticket' ? { ticketId: parent.id } : { opportunityId: parent.id }
+const parentColumn = (parent: AttachmentParent) => {
+    if (parent.kind === 'ticket') return { ticketId: parent.id }
+    if (parent.kind === 'opportunity') return { opportunityId: parent.id }
+    return { resellerRegistrationId: parent.id }
+}
 
 /**
  * Supporting documents on tickets and opportunities (document control): every upload is a new row,
@@ -36,6 +44,7 @@ export class CrmAttachmentsService {
     constructor(
         private readonly prisma: PrismaService,
         private readonly messages: CrmMessagesService,
+        private readonly access: FicoCompanyAccessService,
     ) {}
 
     /** Current (not removed) attachments, newest first, with the uploader's display name. */
@@ -129,9 +138,13 @@ export class CrmAttachmentsService {
         userId: string,
     ) {
         const change = { field: 'attachment', from: null, to: `${row.fileName} v${row.version}`, summary }
-        return parent.kind === 'ticket'
-            ? this.messages.recordSystemOn(tx, { ticketId: parent.id }, [change], userId)
-            : this.messages.recordSystem(tx, parent.id, [change], userId)
+        if (parent.kind === 'ticket') {
+            return this.messages.recordSystemOn(tx, { ticketId: parent.id }, [change], userId)
+        }
+        if (parent.kind === 'registration') {
+            return this.messages.recordSystemOn(tx, { resellerRegistrationId: parent.id }, [change], userId)
+        }
+        return this.messages.recordSystem(tx, parent.id, [change], userId)
     }
 
     private async findAttachment(parent: AttachmentParent, attachmentId: string) {
@@ -154,6 +167,18 @@ export class CrmAttachmentsService {
             return {
                 open: !TERMINAL_TICKET_STATUSES.has(ticket.status),
                 label: `${ticket.status} ticket`,
+            }
+        }
+        if (parent.kind === 'registration') {
+            const registration = await this.prisma.crmResellerRegistration.findUnique({
+                where: { id: parent.id },
+                select: { status: true, companyId: true },
+            })
+            if (!registration) throw new NotFoundException('Registration not found')
+            await this.access.assertAccess(parent.user, registration.companyId)
+            return {
+                open: registration.status !== 'REJECTED',
+                label: `${registration.status} registration`,
             }
         }
         const opportunity = await this.prisma.crmOpportunity.findUnique({

@@ -1,7 +1,14 @@
-import { BadRequestException, Injectable } from '@nestjs/common'
+import {
+    BadRequestException,
+    ForbiddenException,
+    Injectable,
+    Optional,
+} from '@nestjs/common'
 import { Decimal } from '@prisma/client/runtime/library'
+import { PermissionsService } from '../../permissions/permissions.service'
 import { PrismaService } from '../../prisma/prisma.service'
 import {
+    applyBestOfReseller,
     type DiscountCandidate,
     type DiscountType,
     normalizeCategoryCode,
@@ -9,14 +16,28 @@ import {
     type ResolvedDiscount,
 } from './discount-engine'
 
+/** A walk-in cart has no reseller profile. Pricing stays on the promo alone. */
+export function billableCustomerId(
+    customerId?: string | null,
+): string | null {
+    const id = customerId?.trim()
+    if (!id || id.toUpperCase() === 'WALK-IN') return null
+    return id
+}
+
 @Injectable()
 export class DiscountResolutionService {
-    constructor(private readonly prisma: PrismaService) {}
+    constructor(
+        private readonly prisma: PrismaService,
+        @Optional() private readonly permissions?: PermissionsService,
+    ) {}
 
     async resolveForProduct(input: {
         companyId: string
         branchId?: string | null
         productId: string
+        /** SD customer. Omitted, blank, and WALK-IN skip the reseller tier. */
+        customerId?: string | null
         listUnitPrice?: number | Decimal | null
         unitCost?: number | Decimal | null
         belowCostApproved?: boolean
@@ -108,10 +129,20 @@ export class DiscountResolutionService {
             at,
         })
 
-        const resolved = resolveDiscountAmount({
-            listUnitPrice,
+        const reseller = await this.loadResellerDiscount(
+            input.companyId,
+            input.customerId,
+        )
+        const resolved = applyBestOfReseller({
+            resolved: resolveDiscountAmount({
+                listUnitPrice,
+                unitCost: unitCost ? new Decimal(unitCost) : null,
+                candidates,
+                belowCostPolicy,
+                belowCostApproved: input.belowCostApproved,
+            }),
+            reseller,
             unitCost: unitCost ? new Decimal(unitCost) : null,
-            candidates,
             belowCostPolicy,
             belowCostApproved: input.belowCostApproved,
         })
@@ -125,6 +156,62 @@ export class DiscountResolutionService {
         return {
             ...resolved,
             categoryCode: categoryCode || null,
+        }
+    }
+
+    /**
+     * A transaction-level discount stacks on top of the line. For an active
+     * reseller that second discount is allowed only with Discount Templates
+     * update permission. Program on/off does not remove the tier.
+     */
+    async assertResellerHeaderDiscount(input: {
+        companyId: string
+        customerId?: string | null
+        discountAmount?: number | null
+        actor?: { role: string } | null
+    }): Promise<void> {
+        const amount = Number(input.discountAmount ?? 0)
+        if (!(amount > 0) || !input.companyId?.trim()) return
+        const reseller = await this.loadResellerDiscount(
+            input.companyId,
+            input.customerId,
+        )
+        if (!reseller) return
+        if (input.actor?.role && this.permissions) {
+            const allowed = await this.permissions.checkPermission(
+                { role: input.actor.role },
+                'sd.discounts-manage',
+                'update',
+            )
+            if (allowed) return
+        }
+        throw new ForbiddenException(
+            'This customer is a reseller. Remove the transaction discount, or ask someone with Discount Templates permission to apply it. The line price already uses the better of the reseller discount and any promotion.',
+        )
+    }
+
+    /**
+     * Active reseller profile for this selling company. A referral alone does
+     * not qualify, and a suspended profile does not. The rate is the tier row
+     * the profile already points at.
+     */
+    private async loadResellerDiscount(
+        companyId: string,
+        customerId?: string | null,
+    ): Promise<{ code: string; discountPct: Decimal } | null> {
+        const id = billableCustomerId(customerId)
+        if (!id || !companyId) return null
+        const profile = await this.prisma.crmResellerProfile.findFirst({
+            where: { companyId, customerId: id, status: 'ACTIVE' },
+            select: {
+                resellerCode: true,
+                tier: { select: { discountPct: true } },
+            },
+        })
+        if (!profile) return null
+        return {
+            code: profile.resellerCode,
+            discountPct: new Decimal(profile.tier.discountPct),
         }
     }
 

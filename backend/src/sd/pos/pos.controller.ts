@@ -286,15 +286,21 @@ export class PosController {
     /** Amount due of a running cart (server prices, discount and tax). */
     @Post('quote')
     @RequirePermission(['sd.pos', 'sd.sales-orders'], 'read')
-    quoteCart(@Body() dto: PosQuoteDto) {
-        return this.checkout.quote(dto)
+    quoteCart(
+        @Body() dto: PosQuoteDto,
+        @CurrentUser() user?: AuthRequestUser,
+    ) {
+        return this.checkout.quote(dto, user ?? null)
     }
 
     /** Complete a sale: capture the tenders, post the goods issue, receipt. */
     @Post('checkout')
     @RequirePermission(['sd.pos', 'sd.sales-orders'], 'create')
-    completeCheckout(@Body() dto: PosCheckoutDto) {
-        return this.checkout.complete(dto)
+    completeCheckout(
+        @Body() dto: PosCheckoutDto,
+        @CurrentUser() user?: AuthRequestUser,
+    ) {
+        return this.checkout.complete(dto, user ?? null)
     }
 
     /** Open the cashier shift of a register. */

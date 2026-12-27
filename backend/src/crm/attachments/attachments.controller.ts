@@ -58,6 +58,51 @@ export class CrmTicketAttachmentsController {
     }
 }
 
+@Controller('crm/resellers/:registrationId/attachments')
+export class CrmResellerAttachmentsController {
+    constructor(private readonly attachments: CrmAttachmentsService) {}
+
+    @Get()
+    @RequirePermission('crm.resellers', 'read')
+    list(
+        @Param('registrationId') registrationId: string,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.attachments.list({ kind: 'registration', id: registrationId, user })
+    }
+
+    @Post()
+    @RequirePermission('crm.resellers', 'create')
+    upload(
+        @Param('registrationId') registrationId: string,
+        @Body() dto: UploadCrmAttachmentDto,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.attachments.upload({ kind: 'registration', id: registrationId, user }, dto, user.id)
+    }
+
+    @Get(':attachmentId/download')
+    @RequirePermission('crm.resellers', 'read')
+    download(
+        @Param('registrationId') registrationId: string,
+        @Param('attachmentId') attachmentId: string,
+        @CurrentUser() user: AuthRequestUser,
+        @Res() res: FastifyReply,
+    ) {
+        return sendFile(this.attachments, { kind: 'registration', id: registrationId, user }, attachmentId, res)
+    }
+
+    @Delete(':attachmentId')
+    @RequirePermission('crm.resellers', 'update')
+    remove(
+        @Param('registrationId') registrationId: string,
+        @Param('attachmentId') attachmentId: string,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.attachments.remove({ kind: 'registration', id: registrationId, user }, attachmentId, user.id)
+    }
+}
+
 @Controller('crm/opportunities/:opportunityId/attachments')
 export class CrmOpportunityAttachmentsController {
     constructor(private readonly attachments: CrmAttachmentsService) {}

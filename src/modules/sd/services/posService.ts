@@ -464,6 +464,8 @@ export async function quotePosCart(payload: {
     companyId: string
     branchId?: string | null
     divisionId: string
+    /** Customer Master id. Without it the cart prices as a walk-in. */
+    customerId?: string | null
     discountAmount?: number
     lines: Array<{
         sku: string
@@ -479,6 +481,7 @@ export async function quotePosCart(payload: {
             companyId: payload.companyId,
             branchId: payload.branchId ?? undefined,
             divisionId: payload.divisionId,
+            customerId: payload.customerId || undefined,
             discountAmount: payload.discountAmount,
             lines: payload.lines,
         })

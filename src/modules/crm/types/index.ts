@@ -58,6 +58,13 @@ export type Lead = {
     status: LeadStatus
     assignedTo: string | null
     score: number | null
+    referredByProfileId?: string | null
+    referredByProfile?: {
+        id: string
+        resellerCode: string
+        status: string
+        customer: { companyName: string; contactName: string }
+    } | null
     createdAt: string
     updatedAt: string
     /** Present on list payloads. */
@@ -90,6 +97,8 @@ export type CreateLeadInput = {
     score?: number
     /** Capture from an SCM ocular stop: forces source OCULAR and links the stop. */
     originTripStopId?: string
+    /** Active reseller profile. Only sent when source is REFERRAL. */
+    referredByProfileId?: string
 }
 
 export type UpdateLeadInput = {
@@ -100,6 +109,7 @@ export type UpdateLeadInput = {
     status?: LeadStatus
     customerId?: string | null
     score?: number | null
+    referredByProfileId?: string | null
 }
 
 /** Leads in these statuses can be converted; LOST / UNQUALIFIED must be re-engaged first. */
@@ -196,7 +206,260 @@ export type AuditEntry = {
     actor: CrmUserRef | null
 }
 
-export type AttachmentParent = { kind: 'ticket' | 'opportunity'; id: string }
+export type AttachmentParent = { kind: 'ticket' | 'opportunity' | 'registration'; id: string }
+
+export const RESELLER_REGISTRATION_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'] as const
+export type ResellerRegistrationStatus = (typeof RESELLER_REGISTRATION_STATUSES)[number]
+
+export const RESELLER_REFERRAL_SOURCES = [
+    'REFERRED_BY_RESELLER',
+    'SOCIAL_MEDIA',
+    'TIKTOK_AD',
+    'OTHER',
+] as const
+export type ResellerReferralSource = (typeof RESELLER_REFERRAL_SOURCES)[number]
+
+export const RESELLER_PAYMENT_METHODS = ['CASH', 'GCASH', 'BANK_TRANSFER', 'OTHER'] as const
+export type ResellerPaymentMethod = (typeof RESELLER_PAYMENT_METHODS)[number]
+
+export type ResellerCompany = { id: string; code: string; name: string }
+
+export type ResellerTier = {
+    id: string
+    companyId: string
+    code: string
+    name: string
+    packageAmount: string
+    discountPct: string
+    rebatePct: string
+    isActive: boolean
+    effectiveFrom: string
+    packageProductId: string | null
+    upgradeProductId: string | null
+    packageProduct?: ResellerTierProduct | null
+    upgradeProduct?: ResellerTierProduct | null
+}
+
+export type ResellerTierProduct = { id: string; sku: string; name: string; status: string }
+
+export const RESELLER_MEMBERSHIP_MODES = ['VOLUME_RENEWAL', 'FIXED_TERM', 'LIFETIME'] as const
+export type ResellerMembershipMode = (typeof RESELLER_MEMBERSHIP_MODES)[number]
+
+export type ResellerSettings = {
+    id: string
+    companyId: string
+    enabled: boolean
+    rebateBase: 'NET_PRODUCT' | 'INVOICE_TOTAL'
+    packageEarnsRebate: boolean
+    rebateHoldDays: number
+    rebateMaxMonths: number | null
+    rebateMaxOrders: number | null
+    membershipMode: ResellerMembershipMode
+    membershipTermMonths: number
+    renewalMinPurchase: string
+    renewalGraceDays: number
+}
+
+export type ResellerMembership = {
+    mode: ResellerMembershipMode
+    termStartedAt: string
+    termEndsAt: string | null
+    graceEndsAt: string | null
+    minimumPurchase: string
+    purchased: string
+    remaining: string
+}
+
+export type ResellerSalesOrderRef = {
+    id: string
+    orderNumber: string
+    status: string
+    paymentStatus: string | null
+}
+
+export type ResellerPackageOrderOutcome = {
+    salesOrderId: string | null
+    orderNumber: string | null
+    created: boolean
+    problem: string | null
+    fulfillmentWarning: string | null
+}
+
+export type ResellerUpgradeStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
+
+export type ResellerUpgrade = {
+    id: string
+    profileId: string
+    fromTier: { id: string; code: string; name: string }
+    toTier: { id: string; code: string; name: string }
+    paidPackageAmount: string
+    toPackageAmount: string
+    amount: string
+    shippingFee: string
+    paymentMethod: ResellerPaymentMethod
+    paymentReference: string | null
+    status: ResellerUpgradeStatus
+    paymentVerified: boolean
+    verifiedBy: string | null
+    verifiedAt: string | null
+    approvedBy: string | null
+    approvedAt: string | null
+    rejectedReason: string | null
+    salesOrder: ResellerSalesOrderRef | null
+    createdBy: string | null
+    createdAt: string
+}
+
+export type ResellerUpgradeInput = {
+    toTierId: string
+    paymentMethod: ResellerPaymentMethod
+    paymentReference?: string | null
+    shippingFee: string
+}
+
+export type ResellerRebate = {
+    id: string
+    salesOrderId: string
+    orderNumber: string | null
+    buyerCustomerId: string
+    rebatePct: string
+    baseKind: string
+    baseAmount: string
+    amount: string
+    reversedAmount: string
+    openAmount: string
+    status: string
+    currency: string
+    purchasedAt: string
+    earnedAt: string
+    payableAt: string
+    approvedAt: string | null
+    /** Shipped order not delivered yet; the hold has not started. */
+    awaitingDelivery: boolean
+}
+
+export type ResellerStatus = 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'TERMINATED'
+
+export type ResellerLookup = { id: string; resellerCode: string; name: string }
+
+export type ResellerRegistration = {
+    id: string
+    companyId: string
+    leadId: string | null
+    customerId: string | null
+    customer: {
+        id: string
+        customerNumber: string
+        companyName: string
+        contactName: string
+    } | null
+    fullName: string
+    nickname: string
+    businessName: string
+    mobile: string
+    email: string | null
+    fbAccount: string
+    messagingHandle: string
+    cityProvince: string
+    address: string
+    tierId: string
+    tier: { id: string; code: string; name: string }
+    packageAmount: string
+    discountPct: string
+    rebatePct: string
+    recruiterProfileId: string | null
+    recruiterProfile: {
+        id: string
+        resellerCode: string
+        customer: { companyName: string; contactName: string }
+    } | null
+    referralSource: ResellerReferralSource
+    referralSourceOther: string | null
+    paymentMethod: ResellerPaymentMethod
+    paymentReference: string | null
+    paymentAmount: string
+    verifiedBy: string | null
+    verifiedAt: string | null
+    paymentVerified: boolean
+    preferredCourier: string
+    deliveryAddress: string
+    shippingFee: string
+    confirmedDetails: boolean
+    acceptedTerms: boolean
+    signedAt: string
+    status: ResellerRegistrationStatus
+    approvedBy: string | null
+    approvedAt: string | null
+    rejectedReason: string | null
+    createdAt: string
+    updatedAt: string
+    profile: {
+        id: string
+        resellerCode: string
+        status: ResellerStatus
+        customerId: string
+        activatedAt: string
+        statusReason: string | null
+        statusChangedBy: string | null
+        statusChangedAt: string | null
+        termStartedAt: string | null
+        termEndsAt: string | null
+        tier: { id: string; code: string; name: string; packageAmount: string }
+    } | null
+    packageSalesOrderId: string | null
+    packageSalesOrder: ResellerSalesOrderRef | null
+    warnings?: string[]
+    membership?: ResellerMembership | null
+}
+
+export type ResellerRegistrationInput = {
+    companyId?: string
+    customerId?: string | null
+    fullName: string
+    nickname: string
+    businessName: string
+    mobile: string
+    email?: string | null
+    fbAccount: string
+    messagingHandle: string
+    cityProvince: string
+    address: string
+    tierId: string
+    recruiterCode?: string | null
+    referralSource: ResellerReferralSource
+    referralSourceOther?: string | null
+    paymentMethod: ResellerPaymentMethod
+    paymentReference?: string | null
+    preferredCourier: string
+    deliveryAddress: string
+    shippingFee: string
+    confirmedDetails: true
+    acceptedTerms: true
+    leadId?: string
+}
+
+export type ResellerListParams = PageParams & {
+    companyId: string
+    status?: ResellerRegistrationStatus
+    search?: string
+    paymentUnverified?: boolean
+}
+
+export type CustomerReferral = {
+    id: string
+    companyId: string
+    customerId: string
+    recruiterProfileId: string
+    source: string
+    capturedBy: string
+    capturedAt: string
+    recruiterProfile?: {
+        id: string
+        resellerCode: string
+        status: string
+        customer: { companyName: string; contactName: string; customerNumber: string }
+    }
+} | null
 
 export type CrmAttachment = {
     id: string

@@ -993,6 +993,7 @@ const POSDashboard = () => {
                 companyId,
                 branchId,
                 divisionId: RETAIL_DIVISION_ID,
+                customerId: customer?.id,
                 discountAmount: discountAmount || undefined,
                 lines: priced.lines.map((line) => ({
                     sku: line.sku,
@@ -1020,7 +1021,7 @@ const POSDashboard = () => {
         } finally {
             setQuoting(false)
         }
-    }, [branchId, companyId, items, discountAmount])
+    }, [branchId, companyId, items, discountAmount, customer?.id])
 
     // Keep the quote in step with the cart.
     useEffect(() => {
@@ -1688,7 +1689,8 @@ const POSDashboard = () => {
                                         {formatPrice(unitPrice)} each
                                     </div>
                                     <div className="whitespace-nowrap text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                                        {quotedLine?.discountCode ??
+                                        {quotedLine?.discountName ??
+                                            quotedLine?.discountCode ??
                                             'Automatic discount'}{' '}
                                         −{formatPrice(automaticDiscount)} each
                                     </div>
