@@ -20,6 +20,38 @@ const LINE_REPORT_LIMIT = 2000
 export const LINE_AMOUNT = Prisma.raw(
     'COALESCE(l."lineTotal", l."unitPrice" * l."quantity")',
 )
+/** POS line amounts are stored net of automatic item discounts. Keep the catalog SRP snapshot for display. */
+const LINE_LIST_UNIT_PRICE = Prisma.raw(`COALESCE(
+    l."listUnitPrice",
+    l."unitPrice" + COALESCE(l."discountAmount", 0),
+    l."unitPrice",
+    0
+)`)
+const LINE_LIST_AMOUNT = Prisma.raw(
+    `(COALESCE(
+        l."listUnitPrice",
+        l."unitPrice" + COALESCE(l."discountAmount", 0),
+        l."unitPrice",
+        0
+    ) * l."quantity")`,
+)
+const LINE_NET_AMOUNT = Prisma.raw(
+    'COALESCE(l."lineTotal", l."unitPrice" * l."quantity", 0)',
+)
+/** Allocate the header transaction discount across the already item-discounted line values. */
+export const LINE_NET_SALES_AMOUNT = Prisma.raw(`(
+    COALESCE(l."lineTotal", l."unitPrice" * l."quantity", 0)
+    - COALESCE(
+        COALESCE(o."discountAmount", 0)
+        * COALESCE(l."lineTotal", l."unitPrice" * l."quantity", 0)
+        / NULLIF(
+            SUM(COALESCE(l."lineTotal", l."unitPrice" * l."quantity", 0))
+                OVER (PARTITION BY o."id"),
+            0
+        ),
+        0
+    )
+)`)
 /** MM material standard cost for a sales line, with variant / assignment fallback. */
 export const LINE_UNIT_COST = Prisma.raw(`COALESCE(
     NULLIF(m."standardCost", 0),
@@ -392,12 +424,15 @@ type RecentOrderRow = {
 /** External platform sale date as a UTC instant (Manila midnight), comparable with `createdAt`. */
 export const EXT_SALE_AT = Prisma.raw(`(t."transactionDate"::timestamp - interval '8 hours')`)
 
+/** Count external-platform revenue once the sale leaves draft/void (includes COMPLETED). */
+export const EXT_ANALYTICS_ELIGIBLE = Prisma.sql`t."status" NOT IN ('DRAFT', 'VOIDED')`
+
 /**
  * Revenue-recognised sales of a window, one row per document (`src`):
  * - SO: sales orders shipped / delivered / completed, or paid. Orders without
  *   a stored header total fall back to their line totals.
- * - EXT: manually recorded external platform sales (Shopee, Lazada, …) once
- *   CONFIRMED or APPROVED, dated by their sale date; channel = platform name.
+ * - EXT: external platform sales (Shopee, Lazada, …) after confirm through
+ *   complete, dated by transaction date (Manila); channel = platform name.
  * Sales without a Customer Master record group by the name typed at the sale.
  * `balance_due` is the order's current `outstandingBalance` (it drops when a
  * collection is posted); external platform sales are settled, so it is 0.
@@ -469,7 +504,7 @@ export function scopedOrders(
             JOIN "sd_sales_sources" ss ON ss."id" = t."salesSourceId"
             LEFT JOIN "sd_customers" c ON c."id" = t."customerId"
             WHERE ${includeExternal ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
-              AND t."status" IN ('CONFIRMED', 'APPROVED')
+              AND ${EXT_ANALYTICS_ELIGIBLE}
               AND ${EXT_SALE_AT} >= ${from}
               AND ${before(EXT_SALE_AT)}
         ),
@@ -482,9 +517,10 @@ export function scopedOrders(
                 ${PRODUCT_KEY} AS product_key,
                 ${PRODUCT_NAME} AS product_name,
                 l."quantity" AS quantity,
-                ${LINE_AMOUNT} AS amount
+                ${LINE_NET_SALES_AMOUNT} AS amount
             FROM scoped s
             JOIN "sd_sales_order_lines" l ON l."salesOrderId" = s."id"
+            JOIN "sd_sales_orders" o ON o."id" = s."id"
             WHERE s.src = 'SO'
             UNION ALL
             SELECT
@@ -722,37 +758,24 @@ export class SalesAnalyticsService {
                     COALESCE(su."code", bu."code", '') AS uom,
                     ${LINE_UNIT_COST} AS unit_cost,
                     (${LINE_UNIT_COST} * l."quantity") AS total_cost,
-                    COALESCE(l."unitPrice", 0) AS srp,
-                    (COALESCE(l."unitPrice", 0) * l."quantity") AS sales,
+                    ${LINE_LIST_UNIT_PRICE} AS srp,
+                    ${LINE_LIST_AMOUNT} AS sales,
                     (
-                        COALESCE(o."discountAmount", 0)
-                        * (COALESCE(l."unitPrice", 0) * l."quantity")
-                        / NULLIF(
-                            SUM(COALESCE(l."unitPrice", 0) * l."quantity")
-                                OVER (PARTITION BY s."id"),
-                            0
-                        )
-                    ) AS discount,
-                    (
-                        (COALESCE(l."unitPrice", 0) * l."quantity")
-                        - (
-                            COALESCE(o."discountAmount", 0)
-                            * (COALESCE(l."unitPrice", 0) * l."quantity")
+                        GREATEST(${LINE_LIST_AMOUNT} - ${LINE_NET_AMOUNT}, 0)
+                        + COALESCE(o."discountAmount", 0)
+                            * ${LINE_NET_AMOUNT}
                             / NULLIF(
-                                SUM(COALESCE(l."unitPrice", 0) * l."quantity")
-                                    OVER (PARTITION BY s."id"),
+                                SUM(${LINE_NET_AMOUNT}) OVER (PARTITION BY s."id"),
                                 0
                             )
-                        )
-                    ) AS subtotal,
+                    ) AS discount,
+                    ${LINE_NET_AMOUNT} AS subtotal,
                     (
-                        (COALESCE(l."unitPrice", 0) * l."quantity")
-                        - (
+                        ${LINE_NET_AMOUNT} - (
                             COALESCE(o."discountAmount", 0)
-                            * (COALESCE(l."unitPrice", 0) * l."quantity")
+                            * ${LINE_NET_AMOUNT}
                             / NULLIF(
-                                SUM(COALESCE(l."unitPrice", 0) * l."quantity")
-                                    OVER (PARTITION BY s."id"),
+                                SUM(${LINE_NET_AMOUNT}) OVER (PARTITION BY s."id"),
                                 0
                             )
                         )
@@ -910,7 +933,18 @@ export class SalesAnalyticsService {
                     el."grossAmount" AS total_sales,
                     CASE WHEN c."customerAccountType" = 'CREDIT' THEN 'CREDIT' ELSE 'CASH' END AS sales_type,
                     CASE
-                        WHEN t."status" IN ('CONFIRMED', 'APPROVED') THEN 'Paid'
+                        WHEN t."settlementStatus" IN ('SETTLED', 'PARTIALLY_SETTLED', 'PARTIAL')
+                            OR t."status" IN (
+                                'CONFIRMED',
+                                'APPROVED',
+                                'PICKING',
+                                'PICKED',
+                                'PACKING',
+                                'PACKED',
+                                'SHIPPED',
+                                'DELIVERED',
+                                'COMPLETED'
+                            ) THEN 'Paid'
                         ELSE 'Unpaid'
                     END AS paid_status,
                     0::numeric AS balance_due,

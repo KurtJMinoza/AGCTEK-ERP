@@ -160,11 +160,14 @@ export type ExternalPlatformFeeRule = {
     product?: { id: string; sku: string; name: string; category?: string }
     taxTreatment: string
     taxRate: number | string
+    taxCode?: { id: string; code: string; name?: string } | null
     glAccountId?: string | null
     glAccountCode?: string | null
+    glAccount?: { id: string; accountCode: string; accountName: string } | null
     companyId?: string | null
     offsetDeterminationKey?: string
     offsetAccountId?: string | null
+    offsetAccount?: { id: string; accountCode: string; accountName: string } | null
     taxCodeId?: string | null
     taxCalculationMethod?: string
     recognitionPolicy?: string

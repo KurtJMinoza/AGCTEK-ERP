@@ -58,6 +58,7 @@ import {
 import { ConsignmentsService } from '../scm/couriers/consignments.service'
 import { SD_MM_ERROR, SdMmIntegrationException } from './sd-integration.errors'
 import { formatTrackingNumber } from '../mm/common/tracking-number.format'
+import { ensureMaterialBatch } from '../mm/batches/line-tracking.util'
 import { parseCalendarDateString } from '../mm/common/calendar-date.util'
 import { resolveSellableProductExpiry } from './sd-product-expiry.util'
 import { FicoSdAccountingBridgeService } from '../fico/fico-sd-accounting-bridge.service'
@@ -94,6 +95,7 @@ type LinkResult = LinkSuccess | LinkFailure
 type StockRow = {
     productId: string
     variantId: string | null
+    materialId: string | null
     availableQuantity: number
     state: string
     primaryBatchNumber: string | null
@@ -101,6 +103,12 @@ type StockRow = {
     primaryProductExpiry: string | null
     /** Variant barcode, else the material's primary MM barcode. */
     barcode: string | null
+}
+
+type ExtStockScope = {
+    companyId?: string
+    branchId?: string | null
+    warehouseId?: string | null
 }
 /** MM goods-issue source type for approved company-owned external platform sales. */
 const EXT_GI_SOURCE = 'EXT_PLATFORM_SALE'
@@ -615,6 +623,10 @@ export class ExtPlatformTransactionService {
             dto.salesSourceId,
             dto.shopId,
             user,
+            {
+                branchId: dto.branchId,
+                warehouseId: dto.warehouseId,
+            },
         )
         const { subtotal, discountTotal, taxTotal, grandTotal } =
             headerTotals(lines)
@@ -734,6 +746,10 @@ export class ExtPlatformTransactionService {
                 dto.salesSourceId ?? existing.salesSourceId,
                 dto.shopId ?? existing.shopId ?? undefined,
                 user,
+                {
+                    branchId: dto.branchId ?? existing.branchId,
+                    warehouseId: dto.warehouseId ?? existing.warehouseId,
+                },
             )
             linesData = lines
             totals = headerTotals(lines)
@@ -1506,14 +1522,14 @@ export class ExtPlatformTransactionService {
                     'A SCM courier carrier is required for third-party courier fulfillment.',
                 )
             }
-            if (
-                fulfillmentMethod === 'THIRD_PARTY_COURIER' &&
-                !trackingNumber
-            ) {
-                throw new BadRequestException(
-                    'A tracking number is required for third-party courier fulfillment.',
-                )
-            }
+            // Tracking number and waybill are optional at release. Either one
+            // is enough to book the consignment now; both may be entered later
+            // in Transportation & Shipping.
+            const bookingTracking =
+                trackingNumber ||
+                dto.shippingLabelRef?.trim() ||
+                existing.shippingLabelRef?.trim() ||
+                ''
             if (fulfillmentMethod === 'PLATFORM_MANAGED' && this.consignments) {
                 const marketplaceBooking =
                     await this.consignments.findByShipmentId(shipmentId)
@@ -1531,7 +1547,7 @@ export class ExtPlatformTransactionService {
             // Marketplace/platform-managed shipping may be assigned before a
             // booking or waybill exists. Preserve the assignment and wait for
             // the platform handover instead of fabricating a consignment.
-            if (!carrierId || !trackingNumber) return this.findById(id)
+            if (!carrierId || !bookingTracking) return this.findById(id)
             if (!this.consignments) {
                 throw new BadRequestException(
                     'SCM courier booking is unavailable. Retry after SCM is ready.',
@@ -1542,7 +1558,7 @@ export class ExtPlatformTransactionService {
                     {
                         shipmentId,
                         carrierId,
-                        trackingNumber,
+                        trackingNumber: bookingTracking,
                         notes: dto.notes,
                     },
                     actor ?? undefined,
@@ -3040,6 +3056,15 @@ export class ExtPlatformTransactionService {
                     `ext-platform-void:${existing.id}`,
                 )
             }
+            if (
+                existing.shipmentId &&
+                this.consignments?.releaseShipmentTracking
+            ) {
+                await this.consignments.releaseShipmentTracking(
+                    existing.shipmentId,
+                    `Tracking released because ${existing.transactionNumber} was voided. ${reason}`,
+                )
+            }
         } catch (err) {
             await this.prisma.sdExtPlatformTransaction.update({
                 where: { id },
@@ -3264,13 +3289,30 @@ export class ExtPlatformTransactionService {
 
             // If picking already locked warehouse + bin, use them directly.
             if (line.warehouseId && line.storageBinId) {
+                let issueBatchId = line.batchId
+                if (!issueBatchId) {
+                    const atBin =
+                        await this.prisma.mmInventoryBalance.findFirst({
+                            where: {
+                                companyId: tx.companyId,
+                                warehouseId: line.warehouseId,
+                                materialId: line.materialId,
+                                storageBinId: line.storageBinId,
+                                stockStatus: 'UNRESTRICTED',
+                                quantity: { gt: 0 },
+                            },
+                            orderBy: { quantity: 'desc' },
+                            select: { batchId: true },
+                        })
+                    issueBatchId = atBin?.batchId ?? null
+                }
                 const list = byWarehouse.get(line.warehouseId) ?? []
                 list.push({
                     materialId: line.materialId,
                     quantity: shipQty,
                     uomId: material?.baseUomId ?? '',
                     storageBinId: line.storageBinId,
-                    ...(line.batchId ? { batchId: line.batchId } : {}),
+                    ...(issueBatchId ? { batchId: issueBatchId } : {}),
                 })
                 byWarehouse.set(line.warehouseId, list)
                 continue
@@ -3459,7 +3501,8 @@ export class ExtPlatformTransactionService {
                     materialId: line.materialId,
                     quantity: Number(line.quantity),
                     uomId: line.uomId ?? undefined,
-                    batchId: line.batchId ?? undefined,
+                    // Batch/lot on EPT lines are operator hints until pick/GI;
+                    // warehouse-level reservation keeps unbatched on-hand available.
                     demandReferenceLineId: line.id,
                 })),
             })
@@ -3642,13 +3685,21 @@ export class ExtPlatformTransactionService {
         const taskId = tx.lines.find((l) => l.pickingTaskId)?.pickingTaskId
         if (!taskId) return null
         const pkg = await this.packing.createFromPickingTask(taskId)
+        const packageItems = await this.prisma.wmPackageItem.findMany({
+            where: { packageId: pkg.id },
+            select: { materialId: true, batchId: true, serialId: true },
+        })
         if (pkg.status === 'OPEN' || pkg.status === 'PACKING') {
             for (const line of tx.lines) {
                 const packed = Number(line.packedQuantity ?? 0)
                 if (packed <= 0) continue
+                const pkgLine = packageItems.find(
+                    (item) => item.materialId === line.materialId,
+                )
                 await this.packing.scanItem(pkg.id, {
                     materialId: line.materialId,
-                    ...(line.batchId ? { batchId: line.batchId } : {}),
+                    ...(pkgLine?.batchId ? { batchId: pkgLine.batchId } : {}),
+                    ...(pkgLine?.serialId ? { serialId: pkgLine.serialId } : {}),
                     quantity: packed,
                     scanType: 'manual',
                     idempotencyKey: `ext-pack:${tx.id}:${line.id}`,
@@ -3777,6 +3828,15 @@ export class ExtPlatformTransactionService {
                     'Warehouse Management packing is unavailable for this order.',
                 )
             }
+            const fallbackShipTo =
+                dto.shipToAddress?.trim() ||
+                [
+                    dto.shipToName?.trim() || tx.customerName?.trim() || null,
+                    tx.transactionNumber ?? null,
+                ]
+                    .filter(Boolean)
+                    .join(' · ') ||
+                'Marketplace delivery'
             const ready = (await this.packing.markReadyForDispatch(packageId, {
                 fulfillmentMethod: method,
                 // Only overwrite what the operator actually supplied, so a
@@ -3784,9 +3844,7 @@ export class ExtPlatformTransactionService {
                 ...((dto.shipToName ?? tx.customerName)
                     ? { shipToName: dto.shipToName ?? tx.customerName }
                     : {}),
-                ...(dto.shipToAddress
-                    ? { shipToAddress: dto.shipToAddress }
-                    : {}),
+                shipToAddress: fallbackShipTo,
                 ...((dto.courierName ?? tx.courierName)
                     ? { courierName: dto.courierName ?? tx.courierName }
                     : {}),
@@ -4174,7 +4232,8 @@ export class ExtPlatformTransactionService {
         lotNumber: string | null
         productLabel: string
     }): Promise<{ storageBinId: string; batchId: string | null }> {
-        let batchId = args.batchId
+        const explicitBatchId = args.batchId
+        let batchId = explicitBatchId
         if (
             !batchId &&
             (args.batchNumber || args.lotNumber) &&
@@ -4253,22 +4312,37 @@ export class ExtPlatformTransactionService {
         }
 
         if (this.prisma.mmInventoryBalance?.findMany) {
-            const balances = await this.prisma.mmInventoryBalance.findMany({
-                where: {
-                    companyId: args.companyId,
-                    warehouseId: args.warehouseId,
-                    materialId: args.materialId,
-                    stockStatus: 'UNRESTRICTED',
-                    storageBinId: { not: null },
-                    ...(batchId ? { batchId } : {}),
-                    quantity: { gt: 0 },
-                },
-                orderBy: { quantity: 'desc' },
-                select: { storageBinId: true, batchId: true, quantity: true },
-            })
-            const match = balances.find(
-                (b) => Number(b.quantity) >= args.requestedQty,
-            )
+            const findAutoBin = async (filterBatchId: string | null) => {
+                const balances = await this.prisma.mmInventoryBalance.findMany({
+                    where: {
+                        companyId: args.companyId,
+                        warehouseId: args.warehouseId,
+                        materialId: args.materialId,
+                        stockStatus: 'UNRESTRICTED',
+                        storageBinId: { not: null },
+                        ...(filterBatchId ? { batchId: filterBatchId } : {}),
+                        serialNumberId: null,
+                        quantity: { gt: 0 },
+                    },
+                    orderBy: { quantity: 'desc' },
+                    select: {
+                        storageBinId: true,
+                        batchId: true,
+                        quantity: true,
+                    },
+                })
+                return balances.find(
+                    (b) =>
+                        b.storageBinId &&
+                        Number(b.quantity) >= args.requestedQty,
+                )
+            }
+
+            let match = await findAutoBin(batchId ?? null)
+            if (!match && batchId && !explicitBatchId) {
+                // Catalog batch/lot hints must not hide unbatched on-hand.
+                match = await findAutoBin(null)
+            }
             if (!match?.storageBinId) {
                 throw new BadRequestException(
                     `No pickable storage bin with ${args.requestedQty} unit(s) found for ${args.productLabel} in warehouse ${args.warehouseId}.`,
@@ -4276,7 +4350,9 @@ export class ExtPlatformTransactionService {
             }
             return {
                 storageBinId: match.storageBinId,
-                batchId: batchId ?? match.batchId ?? null,
+                batchId: explicitBatchId
+                    ? (batchId ?? match.batchId ?? null)
+                    : (match.batchId ?? null),
             }
         }
 
@@ -4714,7 +4790,11 @@ export class ExtPlatformTransactionService {
                     : []
             })
         if (dto.isCompanyInventory ?? true) {
-            const stockErrors = await this.stockErrors(toLinked())
+            const stockErrors = await this.stockErrors(toLinked(), {
+                companyId: dto.companyId,
+                branchId: dto.branchId,
+                warehouseId: dto.warehouseId,
+            })
             links = links.map((result) => {
                 const error = stockErrors.get(result.lineNumber)
                 return error ? { lineNumber: result.lineNumber, error } : result
@@ -4912,6 +4992,7 @@ export class ExtPlatformTransactionService {
             tx.companyId,
             txDate,
             tx.salesSourceId,
+            true,
         )
         const totals = headerTotals(lines)
 
@@ -4996,6 +5077,7 @@ export class ExtPlatformTransactionService {
     /** Live availability per requested catalog item, in request order. */
     async stockFor(
         items: Array<{ productId: string; variantId?: string | null }>,
+        scope?: ExtStockScope,
     ) {
         const products = await this.prisma.sdProduct.findMany({
             where: { id: { in: [...new Set(items.map((i) => i.productId))] } },
@@ -5005,6 +5087,7 @@ export class ExtPlatformTransactionService {
         const result: StockRow[] = items.map((i) => ({
             productId: i.productId,
             variantId: i.variantId ?? null,
+            materialId: null,
             availableQuantity: 0,
             state: 'OUT_OF_STOCK',
             primaryBatchNumber: null,
@@ -5037,6 +5120,7 @@ export class ExtPlatformTransactionService {
                     this.availability,
                 )
                 rows.forEach((row, k) => {
+                    result[chunk[k]].materialId = row.materialId ?? null
                     result[chunk[k]].availableQuantity = row.availableQuantity
                     result[chunk[k]].state = row.state
                     result[chunk[k]].primaryBatchNumber =
@@ -5049,6 +5133,43 @@ export class ExtPlatformTransactionService {
                 })
             }
         }
+
+        if (scope?.companyId) {
+            try {
+                const warehouseId = await this.resolveWarehouseId(
+                    scope.companyId,
+                    scope.warehouseId,
+                    scope.branchId,
+                )
+                const materialIds = [
+                    ...new Set(
+                        result
+                            .map((row) => row.materialId)
+                            .filter((id): id is string => Boolean(id)),
+                    ),
+                ]
+                if (materialIds.length) {
+                    const ledgers =
+                        await this.availability.getWarehouseMaterialLedgerBatch(
+                            scope.companyId,
+                            warehouseId,
+                            materialIds,
+                        )
+                    for (const row of result) {
+                        if (!row.materialId) continue
+                        const ledger = ledgers.get(row.materialId)
+                        const available = ledger?.availableQty ?? 0
+                        row.availableQuantity = available
+                        if (row.state !== 'NON_INVENTORY' && row.state !== 'NOT_MAPPED') {
+                            row.state = available > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK'
+                        }
+                    }
+                }
+            } catch {
+                // Keep company-wide figures when fulfillment warehouse is unknown.
+            }
+        }
+
         return result
     }
 
@@ -5063,10 +5184,42 @@ export class ExtPlatformTransactionService {
             variantId: string | null
             quantity: number
             productName: string
+            materialId?: string | null
+            batchNumber?: string | null
+            lotNumber?: string | null
         }>,
+        scope?: ExtStockScope,
     ): Promise<Map<number, string>> {
         const errors = new Map<number, string>()
         if (!lines.length) return errors
+
+        if (scope?.companyId) {
+            const warehouseId = await this.resolveWarehouseId(
+                scope.companyId,
+                scope.warehouseId,
+                scope.branchId,
+            )
+            for (const line of lines) {
+                if (!line.materialId) continue
+                const check =
+                    await this.availability.assertWarehouseMaterialAvailable({
+                        companyId: scope.companyId,
+                        warehouseId,
+                        materialId: line.materialId,
+                        quantity: line.quantity,
+                    })
+                if (!check.ok) {
+                    errors.set(
+                        line.lineNumber,
+                        check.available <= 0
+                            ? `${line.productName} is out of stock in the fulfillment warehouse. Choose third-party inventory if applicable.`
+                            : `Only ${check.available} of ${line.productName} available in the fulfillment warehouse (${line.quantity} entered).`,
+                    )
+                }
+            }
+            return errors
+        }
+
         const stock = await this.stockFor(lines)
         const requested = new Map<string, number>()
         lines.forEach((l) => {
@@ -5243,6 +5396,7 @@ export class ExtPlatformTransactionService {
         salesSourceId?: string,
         shopId?: string,
         user?: AuthRequestUser | string,
+        stockScope?: ExtStockScope,
     ) {
         const links = await this.linkCatalogLines(dtoLines, companyId)
         const failed = links.find((l): l is LinkFailure => 'error' in l)
@@ -5259,10 +5413,14 @@ export class ExtPlatformTransactionService {
             companyId,
             transactionDate,
             user,
-            true,
         )
         if (checkStock) {
-            const [stockError] = (await this.stockErrors(priced)).values()
+            const scope = stockScope?.companyId
+                ? stockScope
+                : { companyId, branchId: stockScope?.branchId, warehouseId: stockScope?.warehouseId }
+            const [stockError] = (
+                await this.stockErrors(priced, scope)
+            ).values()
             if (stockError) throw new BadRequestException(stockError)
         }
         return this.computeLines(
@@ -5270,6 +5428,7 @@ export class ExtPlatformTransactionService {
             companyId,
             transactionDate,
             salesSourceId,
+            true,
         )
     }
 
@@ -5291,7 +5450,6 @@ export class ExtPlatformTransactionService {
         companyId: string,
         transactionDate: string,
         user?: AuthRequestUser | string,
-        requireManualOverrideReason = false,
     ) {
         const configured = this.externalPlatformPricing
             ? await this.externalPlatformPricing.resolveForLines(
@@ -5346,15 +5504,6 @@ export class ExtPlatformTransactionService {
                 )
             }
             const manualOverrideReason = line.manualOverrideReason?.trim() || ''
-            if (
-                manual &&
-                requireManualOverrideReason &&
-                !manualOverrideReason
-            ) {
-                throw new BadRequestException(
-                    `Line ${line.lineNumber} (${line.productName}): a reason is required for a manual selling-price override.`,
-                )
-            }
             return {
                 ...line,
                 unitPrice: price,
@@ -5563,6 +5712,7 @@ export class ExtPlatformTransactionService {
         companyId: string,
         transactionDate: string,
         salesSourceId?: string,
+        createMissingBatches = false,
     ) {
         const channelTax = salesSourceId
             ? await this.saleTax.resolveExtPlatformPolicy(salesSourceId)
@@ -5732,18 +5882,31 @@ export class ExtPlatformTransactionService {
 
                 const uomId = line.uomId || mat.salesUom?.id || mat.baseUomId
 
-                // External sales capture the operator's tracking choice, but
-                // must never select or create an MM batch while the sale is
-                // being drafted. A blank choice is intentional: reservation
-                // and MM allocation will select the actual physical stock at
-                // confirmation/picking time. This keeps unbatched on-hand
-                // stock available and prevents a catalog "primary" batch
-                // from narrowing ATP to an empty batch.
+                // A blank choice stays blank so reservation and picking can
+                // allocate unbatched on-hand. An entered batch/lot is matched
+                // to the material, and on save a missing one is created there.
+                // The sale line keeps batchId empty so ATP is not pinned to a
+                // batch that may not hold the physical stock.
                 const tracking = await this.resolveExternalLineTracking(
                     mat.id,
                     line.batchNumber,
                     line.lotNumber,
+                    createMissingBatches,
                 )
+                const enteredExpiry = line.expiryDate?.trim()
+                    ? parseCalendarDateString(line.expiryDate.trim())
+                    : null
+                if (
+                    createMissingBatches &&
+                    tracking.batchId &&
+                    enteredExpiry &&
+                    !tracking.expiryDate
+                ) {
+                    await this.prisma.mmBatch.update({
+                        where: { id: tracking.batchId },
+                        data: { expiryDate: enteredExpiry },
+                    })
+                }
 
                 const expiryDate = await resolveSellableProductExpiry(
                     this.prisma,
@@ -5795,7 +5958,7 @@ export class ExtPlatformTransactionService {
                     zeroRatedAmount,
                     netAmount,
                     grossAmount,
-                    batchId: tracking.batchId,
+                    batchId: null,
                     batchNumber: tracking.batchNumber,
                     lotNumber: tracking.lotNumber,
                     expiryDate,
@@ -5807,21 +5970,18 @@ export class ExtPlatformTransactionService {
     }
 
     /**
-     * Resolve an explicitly entered batch/lot without mutating MM master
-     * data. External sales are consumers of tracking data; receiving and
-     * inventory operations own batch creation and maintenance.
+     * Match an entered batch or lot to the material. Saving creates the MM
+     * batch when the material does not have it yet. Preview only looks up,
+     * so typing a new number does not block tax and price.
      */
     private async resolveExternalLineTracking(
         materialId: string,
         rawBatch?: string | null,
         rawLot?: string | null,
+        createIfMissing = false,
     ) {
         const rawBatchValue = rawBatch?.trim() || null
         const rawLotValue = rawLot?.trim() || null
-        const batchNumber = rawBatchValue
-            ? formatTrackingNumber(rawBatchValue)
-            : null
-        const lotNumber = rawLotValue ? formatTrackingNumber(rawLotValue) : null
         if (!rawBatchValue && !rawLotValue) {
             return {
                 batchId: null,
@@ -5831,58 +5991,26 @@ export class ExtPlatformTransactionService {
             }
         }
 
-        // A lot-only entry follows the existing MM convention that the lot
-        // identifies the batch when no separate batch number is supplied.
-        const lookupBatchNumber = batchNumber ?? lotNumber!
-        const batchCandidates = [
-            ...new Set(
-                [
-                    batchNumber,
-                    rawBatchValue?.toUpperCase() ?? null,
-                    lotNumber,
-                    rawLotValue?.toUpperCase() ?? null,
-                ].filter((value): value is string => Boolean(value)),
-            ),
-        ]
-        const existing = await this.prisma.mmBatch.findFirst({
-            where: {
-                materialId,
-                batchNumber: { in: batchCandidates },
-                deletedAt: null,
-            },
-            select: {
-                id: true,
-                batchNumber: true,
-                lotNumber: true,
-                expiryDate: true,
-            },
-        })
-        if (!existing) {
-            throw new BadRequestException(
-                `Batch/lot ${lookupBatchNumber} was not found for this product. Select an existing MM batch/lot or leave tracking blank for warehouse allocation.`,
-            )
-        }
-        if (
-            lotNumber &&
-            existing.lotNumber &&
-            ![lotNumber, rawLotValue?.toUpperCase()].includes(
-                existing.lotNumber,
-            )
-        ) {
-            throw new BadRequestException(
-                `Batch ${existing.batchNumber} already exists with lot ${existing.lotNumber}.`,
-            )
-        }
-        if (lotNumber && !existing.lotNumber) {
-            throw new BadRequestException(
-                `Batch ${existing.batchNumber} does not have lot ${lotNumber}.`,
-            )
-        }
+        const found = await ensureMaterialBatch(
+            this.prisma,
+            materialId,
+            rawBatchValue,
+            rawLotValue,
+            { create: createIfMissing },
+        )
+        if (found) return found
+
+        const batchNumber = rawBatchValue
+            ? formatTrackingNumber(rawBatchValue)
+            : null
+        const lotNumber = rawLotValue
+            ? formatTrackingNumber(rawLotValue)
+            : null
         return {
-            batchId: existing.id,
-            batchNumber: existing.batchNumber,
-            lotNumber: existing.lotNumber ?? null,
-            expiryDate: existing.expiryDate ?? null,
+            batchId: null,
+            batchNumber: batchNumber ?? lotNumber,
+            lotNumber,
+            expiryDate: null,
         }
     }
 

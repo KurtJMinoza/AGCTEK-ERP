@@ -18,25 +18,13 @@ const ACTION_COLUMNS: { field: keyof CrudFlags; label: string }[] = [
     { field: 'canDelete', label: 'Delete' },
 ]
 
-const WRITE_FIELDS: (keyof CrudFlags)[] = [
-    'canCreate',
-    'canUpdate',
-    'canDelete',
-]
-
-/** Mirrors the backend rule: any write implies Read; removing Read removes the writes. */
+/** Read and write are independent so API-only operational roles can stay out of a module UI. */
 function applyToggle(
     row: RoleResourceRow,
     field: keyof CrudFlags,
     value: boolean,
 ): RoleResourceRow {
     const next = { ...row, [field]: value }
-    if (value && WRITE_FIELDS.includes(field)) next.canRead = true
-    if (!value && field === 'canRead') {
-        next.canCreate = false
-        next.canUpdate = false
-        next.canDelete = false
-    }
     return next
 }
 

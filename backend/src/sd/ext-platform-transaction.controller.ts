@@ -363,7 +363,11 @@ export class ExtPlatformTransactionController {
     @Post('stock')
     @RequirePermission('sd.ext-platform-sales', 'create')
     stock(@Body() dto: ExtPlatformStockQueryDto) {
-        return this.service.stockFor(dto.items)
+        return this.service.stockFor(dto.items, {
+            companyId: dto.companyId,
+            branchId: dto.branchId,
+            warehouseId: dto.warehouseId,
+        })
     }
 
     @Post('transactions/preview')
@@ -424,13 +428,23 @@ export class ExtPlatformTransactionController {
     }
 
     @Post('transactions/:id/settlement')
-    @RequirePermission('fico.accounts-receivable', 'create')
+    @RequirePermission('sd.ext-platform-sales', 'update')
     recordSettlement(
         @Param('id') id: string,
         @Body() dto: RecordExtPlatformSettlementDto,
         @CurrentUser() user: AuthRequestUser,
     ) {
         return this.settlement.recordSettlement(id, dto, user)
+    }
+
+    @Get('transactions/:id/settlement-accounts')
+    @RequirePermission('sd.ext-platform-sales', 'read')
+    listSettlementAccounts(
+        @Param('id') id: string,
+        @Query('companyId') companyId: string,
+        @CurrentUser() user: AuthRequestUser,
+    ) {
+        return this.settlement.listSettlementAccounts(id, companyId, user)
     }
 
     @Post('transactions/:id/settlements/:settlementId/reverse')

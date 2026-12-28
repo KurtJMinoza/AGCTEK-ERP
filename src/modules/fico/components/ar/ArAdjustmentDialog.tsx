@@ -1,13 +1,17 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import Dialog from '@/components/ui/Dialog'
-import Button from '@/components/ui/Button'
+import { HiOutlineAdjustments } from 'react-icons/hi'
+import ArPostingForm, {
+    PostingAttachment,
+    PostingDateField,
+    postingSelectProps,
+    readFileAsBase64,
+} from './ArPostingForm'
+import { formatJournalMoney } from '../journal/journalUi'
 import Input from '@/components/ui/Input'
-import DatePicker from '@/components/ui/DatePicker'
 import Select from '@/components/ui/Select'
 import { FormItem } from '@/components/ui/Form'
-import Alert from '@/components/ui/Alert'
 import dayjs from 'dayjs'
 import {
     accountsReceivableService,
@@ -32,27 +36,15 @@ type Props = {
     onSuccess: () => void
 }
 
-const docTypeOptions: Array<{ value: ArAdjustmentDocumentType; label: string }> = [
+const docTypeOptions: Array<{
+    value: ArAdjustmentDocumentType
+    label: string
+}> = [
     { value: 'CREDIT_MEMO', label: 'Customer credit memo' },
     { value: 'DEBIT_MEMO', label: 'Customer debit memo' },
     { value: 'ADVANCE', label: 'Customer advance' },
     { value: 'WRITE_OFF', label: 'Receivable write-off' },
 ]
-
-const readFileAsBase64 = (file: File) =>
-    new Promise<{ contentBase64: string; mimeType: string }>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => {
-            const result = String(reader.result ?? '')
-            const comma = result.indexOf(',')
-            resolve({
-                contentBase64: comma >= 0 ? result.slice(comma + 1) : result,
-                mimeType: file.type || 'application/octet-stream',
-            })
-        }
-        reader.onerror = () => reject(new Error('Unable to read attachment'))
-        reader.readAsDataURL(file)
-    })
 
 const ArAdjustmentDialog = ({
     companyId,
@@ -80,11 +72,15 @@ const ArAdjustmentDialog = ({
     const [postingDate, setPostingDate] = useState<Date | null>(new Date())
     const [attachmentFile, setAttachmentFile] = useState<File | null>(null)
     const [loading, setLoading] = useState(false)
+    const [manualCustomer, setManualCustomer] = useState(false)
+    const [loadingReasons, setLoadingReasons] = useState(false)
+    const [reasonRetry, setReasonRetry] = useState(0)
     const [error, setError] = useState('')
 
     useEffect(() => {
         if (!open) return
         setError('')
+        setManualCustomer(false)
         setCustomerId(seedCustomerId ?? '')
         setCurrencyCode(seedCurrency ?? 'PHP')
         setDocumentType('CREDIT_MEMO')
@@ -102,21 +98,31 @@ const ArAdjustmentDialog = ({
     }, [open, seedCustomerId, seedCurrency])
 
     useEffect(() => {
-        if (!open) {
-            setReasons([])
-            return
-        }
+        if (!open) return
+        let active = true
+        setReasons([])
+        setLoadingReasons(true)
         void accountsReceivableService
             .fetchAdjustmentReasons(documentType)
             .then((rows) => {
+                if (!active) return
                 setReasons(rows)
-                if (!rows.find((row) => row.code === reasonCode)) {
-                    setReasonCode(rows[0]?.code ?? '')
-                }
+                setReasonCode((code) =>
+                    rows.some((row) => row.code === code)
+                        ? code
+                        : (rows[0]?.code ?? ''),
+                )
             })
-            .catch(() => setReasons([]))
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, documentType])
+            .catch(() => {
+                if (active) setReasonCode('')
+            })
+            .finally(() => {
+                if (active) setLoadingReasons(false)
+            })
+        return () => {
+            active = false
+        }
+    }, [open, documentType, reasonRetry])
 
     const selectedReason = useMemo(
         () => reasons.find((row) => row.code === reasonCode) ?? null,
@@ -183,7 +189,10 @@ const ArAdjustmentDialog = ({
             setError('Document and posting dates are required.')
             return
         }
-        if (selectedReason?.requiresReferencedDocument && !referencedDocumentId.trim()) {
+        if (
+            selectedReason?.requiresReferencedDocument &&
+            !referencedDocumentId.trim()
+        ) {
             setError('Original document reference is required for this reason.')
             return
         }
@@ -192,10 +201,13 @@ const ArAdjustmentDialog = ({
             return
         }
         if (
-            (documentType === 'WRITE_OFF' || selectedReason?.requiresApproval) &&
+            (documentType === 'WRITE_OFF' ||
+                selectedReason?.requiresApproval) &&
             !approvedBy.trim()
         ) {
-            setError('Write-offs and approved adjustments require an approver user id.')
+            setError(
+                'Write-offs and approved adjustments require an approver user id.',
+            )
             return
         }
         setLoading(true)
@@ -216,157 +228,300 @@ const ArAdjustmentDialog = ({
         }
     }
 
+    const customer = customerOptions.find((opt) => opt.value === customerId)
+    const useCustomerId =
+        manualCustomer || !customerOptions.length || (!!customerId && !customer)
+    const reasonOptions = reasons.map((row) => ({
+        value: row.code,
+        label: row.label,
+    }))
+    const isMemo =
+        documentType === 'CREDIT_MEMO' || documentType === 'DEBIT_MEMO'
+    const needsApproval =
+        documentType === 'WRITE_OFF' || selectedReason?.requiresApproval
+
     return (
-        <Dialog isOpen={open} onClose={onClose} width={560}>
-            <h4 className="mb-1 text-lg font-semibold">Post customer adjustment</h4>
-            <p className="mb-4 text-sm text-gray-500">
-                Credit memos, debit memos, advances, and write-offs are FICO AR documents —
-                separate from SD sales-return events and physical inventory returns.
-            </p>
-            {error ? <Alert className="mb-3" type="danger" showIcon title={error} /> : null}
-            <div className="max-h-[70vh] space-y-3 overflow-y-auto pr-1">
-                <FormItem label="Customer" asterisk>
-                    {customerOptions.length ? (
-                        <Select
-                            size="sm"
-                            value={
-                                customerOptions.find((opt) => opt.value === customerId) ??
-                                null
-                            }
-                            options={customerOptions}
-                            placeholder="Select customer with open items"
-                            onChange={(opt) => {
-                                if (!opt) return
-                                setCustomerId(opt.value)
-                                const hit = customers.find(
-                                    (row) => row.customerId === opt.value,
-                                )
-                                if (hit?.currencyCode) setCurrencyCode(hit.currencyCode)
+        <ArPostingForm
+            open={open}
+            width={780}
+            title="Post customer adjustment"
+            description="Adjust the customer’s receivable balance. Inventory stays unchanged."
+            icon={<HiOutlineAdjustments />}
+            loading={loading}
+            disabled={loadingReasons || !selectedReason}
+            error={error}
+            confirmText="Post adjustment"
+            onSubmit={submit}
+            onClose={onClose}
+            summary={
+                <div className="flex flex-wrap items-baseline gap-x-3 max-sm:justify-between">
+                    <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                        {isMemo ? 'Amount before tax' : 'Adjustment amount'}
+                    </span>
+                    <strong className="break-all text-base tabular-nums heading-text">
+                        {formatJournalMoney(
+                            currencyCode.trim().toUpperCase(),
+                            String(Number(amount) || 0),
+                        )}
+                    </strong>
+                </div>
+            }
+        >
+            <div className="grid gap-3 sm:grid-cols-2 sm:gap-x-4">
+                <div className="relative min-w-0 sm:col-span-2">
+                    <FormItem
+                        label={useCustomerId ? 'Customer ID' : 'Customer'}
+                        htmlFor="adjust-customer"
+                        asterisk
+                    >
+                        {useCustomerId ? (
+                            <Input
+                                id="adjust-customer"
+                                size="sm"
+                                value={customerId}
+                                placeholder="Enter the sales customer ID"
+                                onChange={(e) => setCustomerId(e.target.value)}
+                            />
+                        ) : (
+                            <Select
+                                {...postingSelectProps}
+                                inputId="adjust-customer"
+                                value={customer ?? null}
+                                options={customerOptions}
+                                placeholder="Search by name or customer number"
+                                onChange={(opt) => {
+                                    if (!opt) return
+                                    setCustomerId(opt.value)
+                                    const match = customers.find(
+                                        (row) => row.customerId === opt.value,
+                                    )
+                                    if (match?.currencyCode)
+                                        setCurrencyCode(match.currencyCode)
+                                }}
+                            />
+                        )}
+                    </FormItem>
+                    {customerOptions.length > 0 && (
+                        <button
+                            type="button"
+                            className="absolute right-0 top-0 text-xs font-semibold leading-5 text-primary hover:underline"
+                            onClick={() => {
+                                setManualCustomer(!useCustomerId)
+                                if (!customer) setCustomerId('')
                             }}
-                        />
-                    ) : null}
-                    <Input
-                        size="sm"
-                        className={customerOptions.length ? 'mt-2' : undefined}
-                        value={customerId}
-                        onChange={(e) => setCustomerId(e.target.value)}
-                        placeholder="Or paste SdCustomer id"
-                    />
-                </FormItem>
-                <FormItem label="Adjustment type" asterisk>
+                        >
+                            {useCustomerId
+                                ? 'Search customers'
+                                : 'Enter ID instead'}
+                        </button>
+                    )}
+                </div>
+                <FormItem
+                    label="Adjustment type"
+                    htmlFor="adjust-type"
+                    asterisk
+                >
                     <Select
-                        size="sm"
-                        value={docTypeOptions.find((opt) => opt.value === documentType)}
+                        {...postingSelectProps}
+                        inputId="adjust-type"
+                        value={docTypeOptions.find(
+                            (opt) => opt.value === documentType,
+                        )}
                         options={docTypeOptions}
+                        isSearchable={false}
                         onChange={(opt) => {
                             if (!opt) return
-                            setDocumentType(opt.value as ArAdjustmentDocumentType)
+                            setDocumentType(opt.value)
+                            setError('')
                         }}
                     />
                 </FormItem>
-                <FormItem label="Adjustment reason" asterisk>
+                <FormItem
+                    label="Adjustment reason"
+                    htmlFor="adjust-reason"
+                    asterisk
+                >
                     <Select
-                        size="sm"
+                        {...postingSelectProps}
+                        inputId="adjust-reason"
                         value={
-                            reasons
-                                .map((row) => ({ value: row.code, label: row.label }))
-                                .find((opt) => opt.value === reasonCode) ?? null
+                            reasonOptions.find(
+                                (opt) => opt.value === reasonCode,
+                            ) ?? null
                         }
-                        options={reasons.map((row) => ({
-                            value: row.code,
-                            label: row.label,
-                        }))}
+                        options={reasonOptions}
+                        isLoading={loadingReasons}
+                        placeholder={
+                            loadingReasons
+                                ? 'Loading reasons…'
+                                : 'Choose a reason'
+                        }
                         onChange={(opt) => opt && setReasonCode(opt.value)}
                     />
+                    {!loadingReasons && !reasonOptions.length && (
+                        <p
+                            role="alert"
+                            className="mt-1 text-xs text-red-600 dark:text-red-300"
+                        >
+                            No reasons available.{' '}
+                            <button
+                                type="button"
+                                className="font-semibold underline"
+                                onClick={() => setReasonRetry((n) => n + 1)}
+                            >
+                                Retry
+                            </button>
+                        </p>
+                    )}
                 </FormItem>
-                <FormItem label="Amount" asterisk>
-                    <Input size="sm" value={amount} onChange={(e) => setAmount(e.target.value)} />
-                </FormItem>
-                {documentType === 'CREDIT_MEMO' || documentType === 'DEBIT_MEMO' ? (
-                    <FormItem label="Tax amount (optional)">
+            </div>
+
+            <section className="rounded-xl border border-gray-200 bg-gray-50/70 p-3 sm:p-4 dark:border-gray-700 dark:bg-gray-900/30 [&_input]:bg-white dark:[&_input]:bg-gray-800">
+                <h5 className="mb-3 text-sm font-semibold">Amount and dates</h5>
+                <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-3 sm:grid-cols-[minmax(0,1fr)_auto_6rem]">
+                    <FormItem
+                        label={isMemo ? 'Net amount' : 'Amount'}
+                        htmlFor="adjust-amount"
+                        className={isMemo ? '' : 'sm:col-span-2'}
+                        asterisk
+                    >
                         <Input
+                            id="adjust-amount"
                             size="sm"
-                            value={taxAmount}
-                            onChange={(e) => setTaxAmount(e.target.value)}
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            inputMode="decimal"
+                            className="font-semibold tabular-nums"
+                            placeholder="0.00"
+                            value={amount}
+                            onChange={(e) => setAmount(e.target.value)}
                         />
                     </FormItem>
-                ) : null}
-                <FormItem label="Reference">
-                    <Input
-                        size="sm"
-                        value={referenceNumber}
-                        onChange={(e) => setReferenceNumber(e.target.value)}
-                    />
-                </FormItem>
-                <FormItem
-                    label="Original AR document id"
-                    asterisk={Boolean(selectedReason?.requiresReferencedDocument)}
-                >
-                    <Input
-                        size="sm"
-                        value={referencedDocumentId}
-                        onChange={(e) => setReferencedDocumentId(e.target.value)}
-                        placeholder="Referenced FicoArDocument id"
-                    />
-                </FormItem>
-                {documentType === 'ADVANCE' ? (
-                    <FormItem label="Cash / bank G/L account id (optional)">
+                    {isMemo && (
+                        <FormItem
+                            label="Tax amount"
+                            htmlFor="adjust-tax"
+                            className="max-sm:order-last max-sm:col-span-2"
+                        >
+                            <Input
+                                id="adjust-tax"
+                                size="sm"
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                inputMode="decimal"
+                                placeholder="0.00"
+                                value={taxAmount}
+                                onChange={(e) => setTaxAmount(e.target.value)}
+                            />
+                        </FormItem>
+                    )}
+                    <FormItem label="Currency" htmlFor="adjust-currency">
                         <Input
+                            id="adjust-currency"
                             size="sm"
-                            value={bankAccountId}
-                            onChange={(e) => setBankAccountId(e.target.value)}
-                            placeholder="Override cash/bank determination"
+                            className="uppercase"
+                            value={currencyCode}
+                            onChange={(e) => setCurrencyCode(e.target.value)}
                         />
-                    </FormItem>
-                ) : null}
-                {(documentType === 'WRITE_OFF' || selectedReason?.requiresApproval) && (
-                    <FormItem label="Approved by (user id)" asterisk>
-                        <Input
-                            size="sm"
-                            value={approvedBy}
-                            onChange={(e) => setApprovedBy(e.target.value)}
-                        />
-                    </FormItem>
-                )}
-                <FormItem label="Currency">
-                    <Input
-                        size="sm"
-                        className="max-w-[80px]"
-                        value={currencyCode}
-                        onChange={(e) => setCurrencyCode(e.target.value)}
-                    />
-                </FormItem>
-                <div className="grid gap-3 sm:grid-cols-2">
-                    <FormItem label="Document date">
-                        <DatePicker value={documentDate} onChange={setDocumentDate} size="sm" />
-                    </FormItem>
-                    <FormItem label="Posting date">
-                        <DatePicker value={postingDate} onChange={setPostingDate} size="sm" />
                     </FormItem>
                 </div>
-                <FormItem
-                    label="Reason / note"
-                    asterisk={Boolean(selectedReason?.requiresDetailReason)}
-                >
-                    <Input size="sm" value={reason} onChange={(e) => setReason(e.target.value)} />
-                </FormItem>
-                <FormItem label="Supporting attachment">
-                    <input
-                        type="file"
-                        className="block w-full text-sm text-gray-600"
-                        onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <PostingDateField
+                        id="adjust-date"
+                        label="Document date"
+                        value={documentDate}
+                        onChange={setDocumentDate}
                     />
-                </FormItem>
-            </div>
-            <div className="mt-4 flex justify-end gap-2">
-                <Button size="sm" variant="plain" onClick={onClose}>
-                    Cancel
-                </Button>
-                <Button size="sm" variant="solid" loading={loading} onClick={() => void submit()}>
-                    Post adjustment
-                </Button>
-            </div>
-        </Dialog>
+                    <PostingDateField
+                        id="adjust-posting"
+                        label="Posting date"
+                        value={postingDate}
+                        onChange={setPostingDate}
+                    />
+                </div>
+            </section>
+
+            <section className="space-y-3">
+                <h5 className="text-sm font-semibold">Supporting details</h5>
+                <div className="grid gap-3 sm:grid-cols-2 sm:gap-x-4">
+                    <FormItem label="Reference" htmlFor="adjust-reference">
+                        <Input
+                            id="adjust-reference"
+                            size="sm"
+                            placeholder="Reference number"
+                            value={referenceNumber}
+                            onChange={(e) => setReferenceNumber(e.target.value)}
+                        />
+                    </FormItem>
+                    <FormItem
+                        label="Original AR document ID"
+                        htmlFor="adjust-original"
+                        asterisk={selectedReason?.requiresReferencedDocument}
+                    >
+                        <Input
+                            id="adjust-original"
+                            size="sm"
+                            placeholder="Enter the original document ID"
+                            value={referencedDocumentId}
+                            onChange={(e) =>
+                                setReferencedDocumentId(e.target.value)
+                            }
+                        />
+                    </FormItem>
+                    {documentType === 'ADVANCE' && (
+                        <FormItem
+                            label="Cash or bank G/L account ID"
+                            htmlFor="adjust-bank"
+                        >
+                            <Input
+                                id="adjust-bank"
+                                size="sm"
+                                placeholder="Leave blank for automatic selection"
+                                value={bankAccountId}
+                                onChange={(e) =>
+                                    setBankAccountId(e.target.value)
+                                }
+                            />
+                        </FormItem>
+                    )}
+                    {needsApproval && (
+                        <FormItem
+                            label="Approver user ID"
+                            htmlFor="adjust-approver"
+                            asterisk
+                        >
+                            <Input
+                                id="adjust-approver"
+                                size="sm"
+                                placeholder="Enter the approver’s user ID"
+                                value={approvedBy}
+                                onChange={(e) => setApprovedBy(e.target.value)}
+                            />
+                        </FormItem>
+                    )}
+                    <FormItem
+                        label="Reason or note"
+                        htmlFor="adjust-note"
+                        asterisk={selectedReason?.requiresDetailReason}
+                        className="sm:col-span-2"
+                    >
+                        <Input
+                            id="adjust-note"
+                            size="sm"
+                            placeholder="Explain why this adjustment is needed"
+                            value={reason}
+                            onChange={(e) => setReason(e.target.value)}
+                        />
+                    </FormItem>
+                </div>
+                <PostingAttachment
+                    file={attachmentFile}
+                    onChange={setAttachmentFile}
+                />
+            </section>
+        </ArPostingForm>
     )
 }
 

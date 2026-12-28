@@ -1014,24 +1014,37 @@ export class PackingService {
         const resolvedBatchId = input.batchId ?? trace.batchId
         const resolvedSerialId = input.serialId ?? trace.serialNumberId
         return this.inSerializablePackingTransaction(async (tx) => {
-            const item = await tx.wmPackageItem.findFirst({
+            const itemInclude = {
+                material: {
+                    select: {
+                        materialCode: true,
+                        materialName: true,
+                        batchManaged: true,
+                        serialManaged: true,
+                    },
+                },
+            } as const
+            let item = await tx.wmPackageItem.findFirst({
                 where: {
                     packageId,
                     materialId,
                     ...(resolvedBatchId ? { batchId: resolvedBatchId } : {}),
                     ...(resolvedSerialId ? { serialId: resolvedSerialId } : {}),
                 },
-                include: {
-                    material: {
-                        select: {
-                            materialCode: true,
-                            materialName: true,
-                            batchManaged: true,
-                            serialManaged: true,
-                        },
-                    },
-                },
+                include: itemInclude,
             })
+            if (!item && (resolvedBatchId || resolvedSerialId)) {
+                item = await tx.wmPackageItem.findFirst({
+                    where: {
+                        packageId,
+                        materialId,
+                        ...(resolvedSerialId
+                            ? { serialId: resolvedSerialId }
+                            : {}),
+                    },
+                    include: itemInclude,
+                })
+            }
             if (!item) {
                 throw new BadRequestException(
                     'Wrong item: this material is not part of the package',
@@ -1799,6 +1812,22 @@ export class PackingService {
             }
         }
         if (!dest) {
+            // Marketplace / SD releases often omit a typed address on the
+            // packing screen. Prefer the package ship-to name, then a stable
+            // order reference so SCM still receives a destination string.
+            dest = (
+                currentWithPin.shipToName?.trim() ||
+                currentWithPin.orderNumber?.trim() ||
+                'Marketplace delivery'
+            ).trim()
+            if (dest) {
+                await this.prisma.wmPackage.update({
+                    where: { id },
+                    data: { shipToAddress: dest },
+                })
+            }
+        }
+        if (!dest) {
             throw new BadRequestException(
                 'shipToAddress is required before Ready for Dispatch (SCM release)',
             )
@@ -1808,7 +1837,46 @@ export class PackingService {
                 'Formal packing list required — complete packing first',
             )
         }
-        this.assertFulfillmentRequirements(currentWithPin)
+        // Prefer Material Master package suggestions when the operator did not
+        // enter weight / dimensions on the SD packing step.
+        const needsMeasurements =
+            Number(currentWithPin.weight ?? 0) <= 0 ||
+            Number(currentWithPin.length ?? 0) <= 0 ||
+            Number(currentWithPin.width ?? 0) <= 0 ||
+            Number(currentWithPin.height ?? 0) <= 0
+        if (needsMeasurements && currentWithPin.items?.length) {
+            const suggested = this.suggestMeasurements(currentWithPin.items)
+            if (
+                suggested.weightKg ||
+                suggested.length ||
+                suggested.width ||
+                suggested.height
+            ) {
+                await this.prisma.wmPackage.update({
+                    where: { id },
+                    data: {
+                        ...(Number(currentWithPin.weight ?? 0) <= 0 &&
+                        suggested.weightKg != null
+                            ? { weight: suggested.weightKg }
+                            : {}),
+                        ...(Number(currentWithPin.length ?? 0) <= 0 &&
+                        suggested.length != null
+                            ? { length: suggested.length }
+                            : {}),
+                        ...(Number(currentWithPin.width ?? 0) <= 0 &&
+                        suggested.width != null
+                            ? { width: suggested.width }
+                            : {}),
+                        ...(Number(currentWithPin.height ?? 0) <= 0 &&
+                        suggested.height != null
+                            ? { height: suggested.height }
+                            : {}),
+                    },
+                })
+            }
+        }
+        const readyPackage = await this.findOne(id)
+        this.assertFulfillmentRequirements(readyPackage)
 
         const updated = await this.prisma.wmPackage.update({
             where: { id },
@@ -1921,10 +1989,11 @@ export class PackingService {
     /**
      * Shipping requirements depend on how the order reaches the customer.
      *
-     * An internal SCM shipment reference is always generated by the release,
-     * so external tracking numbers and labels are only demanded where the
-     * fulfillment method genuinely carries them. Packages without a recorded
-     * method keep the original strict rule.
+     * An internal SCM shipment reference is always generated by the release.
+     * Tracking / waybill and package dims are optional at Ready for Dispatch
+     * for known fulfillment methods — marketplace operators capture courier
+     * tracking later when booking the consignment. Packages without a recorded
+     * method keep a lighter courier-agnostic rule.
      */
     private assertFulfillmentRequirements(pkg: {
         fulfillmentMethod?: string | null
@@ -1938,25 +2007,9 @@ export class PackingService {
         height?: Decimal | null
     }) {
         const method = (pkg.fulfillmentMethod ?? '').trim().toUpperCase()
-        const hasLabel =
-            Boolean(pkg.labelsAppliedAt) ||
-            Boolean(pkg.shippingLabelRef?.trim())
-        const hasTracking = Boolean(pkg.trackingNumber?.trim())
-
-        if (!method) {
-            this.assertLogisticsRecorded(pkg)
-            if (!hasLabel && !hasTracking) {
-                throw new BadRequestException(
-                    'Shipping labels or tracking number required before Ready for Dispatch',
-                )
-            }
-            return
-        }
 
         // Collect-at-warehouse needs neither courier, label nor measurements.
         if (method === 'CUSTOMER_PICKUP') return
-
-        this.assertLogisticsRecorded(pkg)
 
         if (method === 'THIRD_PARTY_COURIER') {
             if (!pkg.carrier?.trim()) {
@@ -1964,33 +2017,14 @@ export class PackingService {
                     'Courier is required for a third-party courier shipment before Ready for Dispatch',
                 )
             }
-            if (!hasTracking && !hasLabel) {
-                throw new BadRequestException(
-                    'Tracking number or shipping label is required for a third-party courier before Ready for Dispatch',
-                )
-            }
+            // Tracking / waybill are captured when the consignment is booked.
+            return
         }
-        // PLATFORM_MANAGED, COMPANY_DELIVERY and OTHER: the automatically
-        // generated internal SCM shipment reference carries the delivery.
-        // Platform tracking / labels and dims are recorded when available but
-        // never invented to satisfy a validation.
-    }
 
-    private assertLogisticsRecorded(pkg: {
-        weight?: Decimal | null
-        length?: Decimal | null
-        width?: Decimal | null
-        height?: Decimal | null
-    }) {
-        const w = pkg.weight != null ? Number(pkg.weight) : 0
-        const l = pkg.length != null ? Number(pkg.length) : 0
-        const wd = pkg.width != null ? Number(pkg.width) : 0
-        const h = pkg.height != null ? Number(pkg.height) : 0
-        if (w <= 0 || l <= 0 || wd <= 0 || h <= 0) {
-            throw new BadRequestException(
-                'Weight and dimensions (L×W×H) must be recorded when sealing the package',
-            )
-        }
+        // PLATFORM_MANAGED, COMPANY_DELIVERY, OTHER, and unset method: the
+        // automatically generated internal SCM shipment reference carries the
+        // delivery. Tracking, labels and dimensions are recorded when available
+        // but never required to invent a packing-screen form.
     }
 
     /** PL-YYYYMMDD-##### */

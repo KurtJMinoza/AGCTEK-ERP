@@ -13,7 +13,7 @@ import { FormItem } from '@/components/ui/Form'
 import FicoLedgerTable from '../workbench/FicoLedgerTable'
 import { FicoCodeCell, formatFicoDate } from '../ficoTableUi'
 import { formatMoney } from '../journal/journalUi'
-import FicoWorkbenchTabBar from '../workbench/FicoWorkbenchTabBar'
+import FicoWorkbenchTabBar, { type FicoWorkbenchTab } from '../workbench/FicoWorkbenchTabBar'
 import {
     FicoWorkbenchAlert,
     FicoWorkbenchPanel,
@@ -34,18 +34,26 @@ import ArClearingDialog from './ArClearingDialog'
 import ArClearingHistoryDialog from './ArClearingHistoryDialog'
 import ArCollectionDetailDialog from './ArCollectionDetailDialog'
 import ArCollectionDialog from './ArCollectionDialog'
+import ArCollectionsTable from './ArCollectionsTable'
 import ArCollectionProposalsPanel from './ArCollectionProposalsPanel'
 import ArJournalDetailDialog from './ArJournalDetailDialog'
-import { isCustomerCreditOpenItem, isOrdinaryReceivableOpenItem } from './arUtils'
+import { customerDisplayName, isCustomerCreditOpenItem, isOrdinaryReceivableOpenItem } from './arUtils'
 import {
+    HiOutlineAdjustments,
+    HiOutlineChartBar,
     HiOutlineCash,
+    HiOutlineChevronRight,
     HiOutlineCheckCircle,
     HiOutlineClipboardList,
     HiOutlineCurrencyDollar,
     HiOutlineDocumentText,
     HiOutlineExclamation,
     HiOutlineClock,
+    HiOutlinePlus,
     HiOutlineRefresh,
+    HiOutlineScale,
+    HiOutlineUsers,
+    HiOutlineViewGrid,
 } from 'react-icons/hi'
 
 type TabKey =
@@ -58,15 +66,15 @@ type TabKey =
     | 'aging'
     | 'reconciliation'
 
-const TABS: { value: TabKey; label: string }[] = [
-    { value: 'overview', label: 'Overview' },
-    { value: 'open-items', label: 'Open items' },
-    { value: 'collections', label: 'Collections' },
-    { value: 'proposals', label: 'Collection proposals' },
-    { value: 'clearings', label: 'Clearings' },
-    { value: 'adjustments', label: 'Adjustments' },
-    { value: 'aging', label: 'Aging detail' },
-    { value: 'reconciliation', label: 'G/L reconciliation' },
+const TABS: (FicoWorkbenchTab & { value: TabKey })[] = [
+    { value: 'overview', label: 'Overview', icon: <HiOutlineViewGrid /> },
+    { value: 'open-items', label: 'Open items', icon: <HiOutlineDocumentText /> },
+    { value: 'collections', label: 'Collections', icon: <HiOutlineCash /> },
+    { value: 'proposals', label: 'Collection proposals', icon: <HiOutlineClipboardList /> },
+    { value: 'clearings', label: 'Clearings', icon: <HiOutlineCheckCircle /> },
+    { value: 'adjustments', label: 'Adjustments', icon: <HiOutlineAdjustments /> },
+    { value: 'aging', label: 'Aging detail', icon: <HiOutlineChartBar /> },
+    { value: 'reconciliation', label: 'G/L reconciliation', icon: <HiOutlineScale /> },
 ]
 
 const ADJUSTMENT_DOC_TYPES = new Set([
@@ -90,15 +98,6 @@ type ClearingSeed = {
 function num(v: string | number | undefined) {
     const n = Number(v)
     return Number.isFinite(n) ? n : 0
-}
-
-const customerDisplayName = (row: ArOpenItemRow) => {
-    const c = row.customer
-    if (!c) return row.customerId
-    const contact = c.contactName?.trim()
-    const company = c.companyName?.trim()
-    if (contact && company && contact !== company) return contact
-    return contact || company || c.customerNumber
 }
 
 const referenceLabel = (row: ArOpenItemRow) =>
@@ -714,137 +713,32 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
         [companyId, documentActionBusy, reload, reloadDocuments],
     )
 
-    const paymentColumns = useMemo<ColumnDef<ArPaymentRow>[]>(
-        () => [
-            {
-                header: 'Payment ref',
-                cell: ({ row }) => (
-                    <span className="font-mono text-xs font-medium">
-                        {row.original.paymentNumber}
-                    </span>
-                ),
-            },
-            {
-                header: 'Customer',
-                cell: ({ row }) =>
-                    row.original.customer?.customerNumber ?? row.original.customerId,
-            },
-            {
-                header: 'Collection date',
-                size: 120,
-                cell: ({ row }) => formatFicoDate(row.original.paymentDate),
-            },
-            {
-                header: 'Method',
-                size: 110,
-                cell: ({ row }) => row.original.paymentMethodCode ?? '—',
-            },
-            {
-                header: 'Cash received',
-                size: 110,
-                cell: ({ row }) =>
-                    formatMoney(row.original.currencyCode, row.original.cashAmount),
-            },
-            {
-                header: 'Receipt gross',
-                size: 110,
-                cell: ({ row }) =>
-                    formatMoney(row.original.currencyCode, row.original.totalAmount),
-            },
-            {
-                header: 'Allocated',
-                size: 110,
-                cell: ({ row }) =>
-                    formatMoney(row.original.currencyCode, row.original.allocatedAmount),
-            },
-            {
-                header: 'Unallocated',
-                size: 110,
-                cell: ({ row }) =>
-                    formatMoney(
-                        row.original.currencyCode,
-                        row.original.unallocatedAmount,
-                    ),
-            },
-            {
-                header: 'Journal',
-                size: 88,
-                cell: ({ row }) => (
-                    <Link
-                        className="text-xs font-medium text-primary hover:underline"
-                        href={`/modules/fico/journal-entries/${row.original.journalEntryId}`}
-                    >
-                        View JE
-                    </Link>
-                ),
-            },
-            {
-                header: 'Status',
-                size: 100,
-                cell: ({ row }) => (
-                    <StatusBadge
-                        status={row.original.status}
-                        tone={
-                            row.original.status === 'POSTED'
-                                ? 'success'
-                                : row.original.status === 'REVERSED'
-                                  ? 'warning'
-                                  : 'default'
-                        }
-                    />
-                ),
-            },
-            {
-                header: 'Actions',
-                size: 180,
-                cell: ({ row }) => (
-                    <div className="flex flex-wrap gap-1">
-                        <Button
-                            size="xs"
-                            variant="plain"
-                            onClick={() => setPaymentDetailId(row.original.id)}
-                        >
-                            Details
-                        </Button>
-                        {row.original.status === 'POSTED' ? (
-                            <Button
-                                size="xs"
-                                variant="plain"
-                                loading={paymentActionBusy === row.original.id}
-                                onClick={() => {
-                                    const reason = window.prompt(
-                                        'Reason for reversing this collection',
-                                    )
-                                    if (!reason || reason.trim().length < 3) return
-                                    setPaymentActionBusy(row.original.id)
-                                    void accountsReceivableService
-                                        .reversePayment({
-                                            paymentId: row.original.id,
-                                            companyId,
-                                            reason: reason.trim(),
-                                        })
-                                        .then(() => {
-                                            void reload()
-                                            void reloadPayments()
-                                        })
-                                        .catch((err) =>
-                                            setError(
-                                                err instanceof Error
-                                                    ? err.message
-                                                    : 'Collection reverse failed',
-                                            ),
-                                        )
-                                        .finally(() => setPaymentActionBusy(null))
-                                }}
-                            >
-                                Reverse
-                            </Button>
-                        ) : null}
-                    </div>
-                ),
-            },
-        ],
-        [companyId, paymentActionBusy, reload, reloadPayments],
+    const reverseCollection = useCallback(
+        async (payment: ArPaymentRow) => {
+            if (
+                paymentActionBusy ||
+                payment.status !== 'POSTED' ||
+                payment.companyId !== companyId
+            ) return
+            const reason = window
+                .prompt(`Reason for reversing collection ${payment.paymentNumber}`)
+                ?.trim()
+            if (!reason || reason.length < 3) return
+            setPaymentActionBusy(payment.id)
+            try {
+                await accountsReceivableService.reversePayment({
+                    paymentId: payment.id,
+                    companyId,
+                    reason,
+                })
+                reload()
+            } catch (err) {
+                setError(err instanceof Error ? err.message : 'Collection reverse failed')
+            } finally {
+                setPaymentActionBusy(null)
+            }
+        },
+        [companyId, paymentActionBusy, reload],
     )
 
     const agingBucketRows: AgingBucketRow[] = (() => {
@@ -985,45 +879,58 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
 
             <FicoWorkbenchPanel>
                 <FicoWorkbenchTabBar
+                    responsiveLabel="Accounts receivable view"
                     value={tab}
                     onChange={(v) => setTab(v as TabKey)}
                     tabs={TABS}
                     actions={
-                        <div className="flex flex-wrap gap-2">
-                            <Button
-                                size="sm"
-                                variant="solid"
-                                onClick={() => {
-                                    setCollectionCustomerId(undefined)
-                                    setCollectionOpen(true)
-                                }}
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-3">
+                            <Link
+                                href="/modules/fico/accounts-receivable/customer-accounts"
+                                className="group mr-auto inline-flex min-h-10 items-center gap-2 rounded-lg text-sm font-semibold text-gray-700 hover:text-primary focus-visible:outline-primary dark:text-gray-200"
                             >
-                                Record collection
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="plain"
-                                onClick={() => {
-                                    setAdjustmentCustomerId(undefined)
-                                    setAdjustmentOpen(true)
-                                }}
-                            >
-                                New adjustment
-                            </Button>
-                            <Link href="/modules/fico/accounts-receivable/customer-accounts">
-                                <Button size="sm" variant="plain">
-                                    Customer accounts
-                                </Button>
+                                <HiOutlineUsers aria-hidden className="text-lg text-primary" />
+                                Customer accounts
+                                <HiOutlineChevronRight aria-hidden className="hidden text-gray-400 @min-[16rem]:block motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5" />
                             </Link>
                             <Button
                                 size="sm"
                                 variant="plain"
                                 loading={loading}
+                                aria-label="Refresh receivables"
+                                title="Refresh receivables"
+                                className="!px-2 text-gray-500 dark:text-gray-300"
                                 icon={<HiOutlineRefresh />}
                                 onClick={() => void reload()}
                             >
-                                Refresh
+                                <span className="hidden @min-[20rem]:inline">Refresh</span>
                             </Button>
+                            <div className="grid w-full grid-cols-1 gap-2 @min-[18rem]:grid-cols-2 @min-[42rem]:flex @min-[42rem]:w-auto @min-[42rem]:border-l @min-[42rem]:border-gray-200 @min-[42rem]:pl-4 dark:border-gray-700">
+                                <Button
+                                    size="sm"
+                                    variant="default"
+                                    className="!px-2 !text-xs @min-[24rem]:!px-3 @min-[24rem]:!text-sm"
+                                    icon={<HiOutlineAdjustments className="hidden @min-[22rem]:block" />}
+                                    onClick={() => {
+                                        setAdjustmentCustomerId(undefined)
+                                        setAdjustmentOpen(true)
+                                    }}
+                                >
+                                    New adjustment
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="solid"
+                                    className="!px-2 !text-xs @min-[24rem]:!px-3 @min-[24rem]:!text-sm"
+                                    icon={<HiOutlinePlus className="hidden @min-[22rem]:block" />}
+                                    onClick={() => {
+                                        setCollectionCustomerId(undefined)
+                                        setCollectionOpen(true)
+                                    }}
+                                >
+                                    Record collection
+                                </Button>
+                            </div>
                         </div>
                     }
                 />
@@ -1207,30 +1114,16 @@ const ArAccountsReceivableWorkbench = ({ companyId }: { companyId: string }) => 
                 )}
 
                 {tab === 'collections' && (
-                    <div className="mt-4 space-y-4">
-                        <FicoLedgerTable
-                            title="Customer collections"
-                            description="Posted receipts with invoice allocations, unapplied remainders, and journal links."
-                            toolbar={
-                                <Button
-                                    size="sm"
-                                    variant="solid"
-                                    onClick={() => {
-                                        setCollectionCustomerId(undefined)
-                                        setCollectionOpen(true)
-                                    }}
-                                >
-                                    Record collection
-                                </Button>
-                            }
-                            columns={paymentColumns}
-                            data={payments}
-                            loading={loading}
-                            noData={!loading && !payments.length}
-                            hidePagination={payments.length <= 25}
-                            tableMinWidthClass="min-w-[1100px]"
-                        />
-                    </div>
+                    <ArCollectionsTable
+                        key={companyId}
+                        payments={payments.filter(
+                            (payment) => payment.companyId === companyId,
+                        )}
+                        loading={loading}
+                        busyId={paymentActionBusy}
+                        onView={setPaymentDetailId}
+                        onReverse={reverseCollection}
+                    />
                 )}
 
                 {tab === 'proposals' && <ArCollectionProposalsPanel companyId={companyId} />}

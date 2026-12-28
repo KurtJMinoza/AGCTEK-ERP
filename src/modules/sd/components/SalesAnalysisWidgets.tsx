@@ -235,7 +235,7 @@ export const TopCustomersList = ({
         )
     }
     return (
-        <ul className="space-y-4">
+        <ul className="min-h-0 flex-1 space-y-4 overflow-y-auto">
             {customers.map((customer, index) => {
                 const share = sharePercent(customer.revenue, totalRevenue)
                 return (
@@ -431,8 +431,8 @@ export const BestSellersLeaderboard = ({
     const totalUnits = products.reduce((sum, p) => sum + p.units, 0)
 
     return (
-        <div>
-            <div className="mb-3 flex items-center justify-between gap-2">
+        <div className="flex min-h-0 flex-1 flex-col">
+            <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
                 <span className="text-xs text-gray-500">
                     Top {products.length} by {metric === 'revenue' ? 'revenue' : 'units sold'}
                 </span>
@@ -445,7 +445,7 @@ export const BestSellersLeaderboard = ({
                     <Segment.Item value="units">Units</Segment.Item>
                 </Segment>
             </div>
-            <ol className="max-h-[360px] space-y-1 overflow-y-auto pr-1">
+            <ol className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
                 {ranked.map((product, index) => {
                     const value = product[metric]
                     const share =

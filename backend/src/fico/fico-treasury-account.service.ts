@@ -59,6 +59,17 @@ export class FicoTreasuryAccountService {
         })
     }
 
+    async listMarketplaceSettlementAccounts(companyId: string, user: Actor) {
+        const accounts = await this.listAccounts(
+            { companyId, accountKind: 'BANK' },
+            user,
+        )
+        return accounts.filter(
+            (account) =>
+                account.status === 'ACTIVE' && !account.postingBlocked,
+        )
+    }
+
     async upsertAccount(
         accountId: string | null,
         dto: UpsertFicoTreasuryAccountDto,

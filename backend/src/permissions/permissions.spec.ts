@@ -225,8 +225,8 @@ function mockPrisma(modules: ModuleFixture[] = MODULES, roles: RoleFixture[] = R
 }
 
 describe('permission flag helpers', () => {
-    it('write grants imply read', () => {
-        expect(normalizeFlags(flags(false, false, true, false))).toEqual(flags(true, false, true, false))
+    it('keeps read and write grants independent', () => {
+        expect(normalizeFlags(flags(false, false, true, false))).toEqual(flags(false, false, true, false))
         expect(normalizeFlags(flags(false, false, false, false))).toEqual(NO_ACCESS)
     })
 

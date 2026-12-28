@@ -442,6 +442,7 @@ const MonthlyCollectionDashboard = () => {
                         />
                         {(activeMonth.rows?.length ?? 0) > 0 ? (
                             <MonthlyCollectionDetailTable
+                                key={`${year}-${activeMonth.month}`}
                                 month={activeMonth}
                                 monthLabel={activeTab}
                                 year={year}

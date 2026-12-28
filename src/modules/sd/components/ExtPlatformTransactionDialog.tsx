@@ -67,6 +67,10 @@ type CatalogOption = Option & {
     stockState: string | null
     /** Variant barcode, else the material's primary MM barcode. */
     barcode: string | null
+    /** Latest or stocked MM batch on the resolved material. */
+    primaryBatchNumber: string | null
+    primaryLotNumber: string | null
+    primaryProductExpiry: string | null
 }
 
 /** Max catalog items per stock request (backend limit). */
@@ -87,10 +91,14 @@ type DraftLine = {
     quantity: string
     unitPrice: string
     pricingSource: string
-    manualOverrideReason: string
     discount: string
     batchNumber: string
     lotNumber: string
+    /**
+     * True until the operator edits batch, lot, or expiry. Lets a late stock
+     * response fill the material's batch without putting it back after a clear.
+     */
+    applyMaterialTracking: boolean
     /** Read-only: filled from the chosen product (saved lines show what was recorded). */
     barcode: string
     /** YYYY-MM-DD; auto-filled from batch or entered manually. */
@@ -114,10 +122,10 @@ const blankLine = (): DraftLine => ({
     quantity: '1',
     unitPrice: '',
     pricingSource: 'DEFAULT_SRP',
-    manualOverrideReason: '',
     discount: '',
     batchNumber: '',
     lotNumber: '',
+    applyMaterialTracking: true,
     barcode: '',
     productExpiry: '',
 })
@@ -138,8 +146,9 @@ const lineSignature = (l: DraftLine) =>
         l.variantId,
         num(l.quantity),
         l.unitPrice.trim(),
-        l.manualOverrideReason.trim(),
         num(l.discount),
+        l.batchNumber.trim(),
+        l.lotNumber.trim(),
     ].join('|')
 
 /**
@@ -356,12 +365,12 @@ export default function ExtPlatformTransactionDialog({
                             ? String(Number(l.unitPrice))
                             : '',
                     pricingSource: l.pricingSource ?? 'DEFAULT_SRP',
-                    manualOverrideReason: l.manualOverrideReason ?? '',
                     discount: Number(l.discount)
                         ? String(Number(l.discount))
                         : '',
                     batchNumber: l.batchNumber ?? '',
                     lotNumber: l.lotNumber ?? '',
+                    applyMaterialTracking: false,
                     barcode: l.barcode ?? '',
                     productExpiry: l.expiryDate
                         ? dayjs(l.expiryDate).format('YYYY-MM-DD')
@@ -444,41 +453,15 @@ export default function ExtPlatformTransactionDialog({
                         available: null,
                         stockState: null,
                         barcode: null,
+                        primaryBatchNumber: null,
+                        primaryLotNumber: null,
+                        primaryProductExpiry: null,
                     })
                     return p.productConfig === 'VARIABLE' && p.variants?.length
                         ? p.variants.map(entry)
                         : [entry()]
                 })
                 setCatalog(options)
-                // Stock comes from MM (same ATP as the POS); the list stays usable if it fails.
-                const stock = new Map<string, ExtPlatformStock>()
-                for (let i = 0; i < options.length; i += STOCK_QUERY_LIMIT) {
-                    const rows = await fetchExtPlatformStock(
-                        options.slice(i, i + STOCK_QUERY_LIMIT).map((o) => ({
-                            productId: o.productId,
-                            variantId: o.variantId || undefined,
-                        })),
-                    )
-                    rows.forEach((row) =>
-                        stock.set(
-                            catalogKey(row.productId, row.variantId ?? ''),
-                            row,
-                        ),
-                    )
-                }
-                setCatalog(
-                    options.map((o) => {
-                        const row = stock.get(o.value)
-                        return row
-                            ? {
-                                  ...o,
-                                  available: row.availableQuantity,
-                                  stockState: row.state,
-                                  barcode: row.barcode ?? null,
-                              }
-                            : o
-                    }),
-                )
             })
             .catch(() => setStockError(true))
         getCustomers({ status: 'ACTIVE' })
@@ -492,6 +475,68 @@ export default function ExtPlatformTransactionDialog({
             )
             .catch(() => setCustomers([]))
     }, [isOpen])
+
+    // Fulfillment-warehouse ATP (matches order confirmation), scoped by company/branch.
+    useEffect(() => {
+        if (!isOpen || !companyId) return
+        let cancelled = false
+        setStockError(false)
+        const refresh = async () => {
+            const options = catalog
+            if (!options.length) return
+            try {
+                const stock = new Map<string, ExtPlatformStock>()
+                for (let i = 0; i < options.length; i += STOCK_QUERY_LIMIT) {
+                    const rows = await fetchExtPlatformStock(
+                        options.slice(i, i + STOCK_QUERY_LIMIT).map((o) => ({
+                            productId: o.productId,
+                            variantId: o.variantId || undefined,
+                        })),
+                        {
+                            companyId,
+                            branchId: branchId || undefined,
+                        },
+                    )
+                    rows.forEach((row) =>
+                        stock.set(
+                            catalogKey(row.productId, row.variantId ?? ''),
+                            row,
+                        ),
+                    )
+                }
+                if (cancelled) return
+                setCatalog((prev) =>
+                    prev.map((o) => {
+                        const row = stock.get(o.value)
+                        return row
+                            ? {
+                                  ...o,
+                                  available: row.availableQuantity,
+                                  stockState: row.state,
+                                  barcode: row.barcode ?? o.barcode,
+                                  primaryBatchNumber:
+                                      row.primaryBatchNumber ?? null,
+                                  primaryLotNumber:
+                                      row.primaryLotNumber ?? null,
+                                  primaryProductExpiry:
+                                      row.primaryProductExpiry ?? null,
+                              }
+                            : {
+                                  ...o,
+                                  available: null,
+                                  stockState: null,
+                              }
+                    }),
+                )
+            } catch {
+                if (!cancelled) setStockError(true)
+            }
+        }
+        void refresh()
+        return () => {
+            cancelled = true
+        }
+    }, [isOpen, companyId, branchId, catalog.length])
 
     useEffect(() => {
         if (!isOpen || !companyId) {
@@ -510,6 +555,43 @@ export default function ExtPlatformTransactionDialog({
         () => new Map(catalog.map((c) => [c.value, c])),
         [catalog],
     )
+
+    // Stock arrives after the product is chosen. Fill an untouched line from
+    // the material batch so the external sale shows the same batch and lot.
+    useEffect(() => {
+        setLines((prev) => {
+            let changed = false
+            const next = prev.map((line) => {
+                if (!line.applyMaterialTracking || !line.productId) return line
+                if (
+                    line.batchNumber.trim() ||
+                    line.lotNumber.trim() ||
+                    line.productExpiry.trim()
+                ) {
+                    return line
+                }
+                const option = catalogByKey.get(
+                    catalogKey(line.productId, line.variantId),
+                )
+                if (
+                    !option?.primaryBatchNumber &&
+                    !option?.primaryLotNumber &&
+                    !option?.primaryProductExpiry
+                ) {
+                    return line
+                }
+                changed = true
+                return {
+                    ...line,
+                    batchNumber: option.primaryBatchNumber ?? '',
+                    lotNumber: option.primaryLotNumber ?? '',
+                    productExpiry: option.primaryProductExpiry ?? '',
+                    barcode: line.barcode || option.barcode || '',
+                }
+            })
+            return changed ? next : prev
+        })
+    }, [catalogByKey])
     const selectedSource = activeSources.find((s) => s.id === salesSourceId)
     const ymd = transactionDate
         ? dayjs(transactionDate).format('YYYY-MM-DD')
@@ -525,6 +607,7 @@ export default function ExtPlatformTransactionDialog({
                 companyId,
                 salesSourceId: salesSourceId || undefined,
                 shopId: shopId || undefined,
+                branchId: branchId || undefined,
                 transactionDate: ymd,
                 isCompanyInventory,
                 lines: ready.map((l) => ({
@@ -534,17 +617,25 @@ export default function ExtPlatformTransactionDialog({
                     ...(l.unitPrice.trim() !== ''
                         ? { unitPrice: num(l.unitPrice) }
                         : {}),
-                    ...(l.manualOverrideReason.trim()
-                        ? {
-                              manualOverrideReason:
-                                  l.manualOverrideReason.trim(),
-                          }
-                        : {}),
                     discount: num(l.discount),
+                    ...(l.batchNumber.trim()
+                        ? { batchNumber: l.batchNumber.trim() }
+                        : {}),
+                    ...(l.lotNumber.trim()
+                        ? { lotNumber: l.lotNumber.trim() }
+                        : {}),
                 })),
             },
         }
-    }, [lines, companyId, salesSourceId, shopId, ymd, isCompanyInventory])
+    }, [
+        lines,
+        companyId,
+        branchId,
+        salesSourceId,
+        shopId,
+        ymd,
+        isCompanyInventory,
+    ])
     const previewKey = JSON.stringify(previewInput)
 
     useEffect(() => {
@@ -648,12 +739,6 @@ export default function ExtPlatformTransactionDialog({
             else if (!Number.isFinite(price) || price < 0)
                 nextLineErrors[l.key] =
                     'Selling price could not be resolved from shop pricing or the catalog SRP.'
-            else if (
-                l.unitPrice.trim() !== '' &&
-                !l.manualOverrideReason.trim()
-            )
-                nextLineErrors[l.key] =
-                    'Give a reason for the manual selling-price override.'
             else if (discount < 0 || discount > qty * price) {
                 nextLineErrors[l.key] =
                     'Discount cannot exceed the line amount.'
@@ -677,9 +762,6 @@ export default function ExtPlatformTransactionDialog({
             quantity: num(l.quantity),
             ...(l.unitPrice.trim() !== ''
                 ? { unitPrice: num(l.unitPrice) }
-                : {}),
-            ...(l.manualOverrideReason.trim()
-                ? { manualOverrideReason: l.manualOverrideReason.trim() }
                 : {}),
             discount: num(l.discount),
             ...(l.batchNumber.trim()
@@ -1171,16 +1253,19 @@ export default function ExtPlatformTransactionDialog({
                                                             unitPrice: '',
                                                             pricingSource:
                                                                 'DEFAULT_SRP',
-                                                            manualOverrideReason:
+                                                            applyMaterialTracking: true,
+                                                            batchNumber:
+                                                                o?.primaryBatchNumber ??
                                                                 '',
-                                                            // Batch/lot are physical-stock choices. Do not copy the catalog's
-                                                            // primary batch into a new sale; it may not contain any stock.
-                                                            batchNumber: '',
-                                                            lotNumber: '',
+                                                            lotNumber:
+                                                                o?.primaryLotNumber ??
+                                                                '',
                                                             barcode:
                                                                 o?.barcode ??
                                                                 '',
-                                                            productExpiry: '',
+                                                            productExpiry:
+                                                                o?.primaryProductExpiry ??
+                                                                '',
                                                         })
                                                     }
                                                 />
@@ -1377,6 +1462,7 @@ export default function ExtPlatformTransactionDialog({
                                                     }
                                                     onChange={(d) =>
                                                         updateLine(line.key, {
+                                                            applyMaterialTracking: false,
                                                             productExpiry: d
                                                                 ? dayjs(
                                                                       d,
@@ -1398,6 +1484,7 @@ export default function ExtPlatformTransactionDialog({
                                                     placeholder="Assigned during picking"
                                                     onChange={(value) =>
                                                         updateLine(line.key, {
+                                                            applyMaterialTracking: false,
                                                             batchNumber: value,
                                                         })
                                                     }
@@ -1413,6 +1500,7 @@ export default function ExtPlatformTransactionDialog({
                                                     placeholder="Assigned during picking"
                                                     onChange={(value) =>
                                                         updateLine(line.key, {
+                                                            applyMaterialTracking: false,
                                                             lotNumber: value,
                                                         })
                                                     }
@@ -1420,34 +1508,13 @@ export default function ExtPlatformTransactionDialog({
                                             </FormItem>
                                         </div>
                                         <p className="mt-2 px-1 text-[11px] text-gray-500">
-                                            Leave batch and lot blank to let MM
-                                            allocate available stock during
-                                            picking. Enter them only when the
-                                            marketplace order requires a
-                                            specific existing MM batch/lot.
+                                            Filled from the material when a
+                                            batch or lot already exists. Type a
+                                            new batch or lot to add it to the
+                                            material on save. Leave both blank
+                                            to let MM allocate stock during
+                                            picking.
                                         </p>
-                                        {line.unitPrice.trim() !== '' ? (
-                                            <div className="mt-2 max-w-md">
-                                                <Input
-                                                    size="sm"
-                                                    placeholder="Reason for manual price override"
-                                                    value={
-                                                        line.manualOverrideReason
-                                                    }
-                                                    onChange={(e) =>
-                                                        updateLine(line.key, {
-                                                            manualOverrideReason:
-                                                                e.target.value,
-                                                        })
-                                                    }
-                                                />
-                                                <p className="mt-1 text-[11px] text-gray-400">
-                                                    Manual prices require update
-                                                    permission and are stored
-                                                    with this reason.
-                                                </p>
-                                            </div>
-                                        ) : null}
                                         {tax ? (
                                             <p className="mt-1 flex flex-wrap justify-between gap-x-3 px-1 text-[11px] text-gray-500 tabular-nums">
                                                 <span>

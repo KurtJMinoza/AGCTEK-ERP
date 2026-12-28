@@ -449,11 +449,16 @@ export async function createExtPlatformTransaction(
 /** Live MM availability for catalog items (max 2000 per call). */
 export async function fetchExtPlatformStock(
     items: Array<{ productId: string; variantId?: string }>,
+    scope?: {
+        companyId?: string
+        branchId?: string
+        warehouseId?: string
+    },
 ): Promise<ExtPlatformStock[]> {
     try {
         const { data } = await ErpAxiosBase.post<ExtPlatformStock[]>(
             `${BASE}/stock`,
-            { items },
+            { items, ...scope },
         )
         return data
     } catch (error) {
@@ -466,6 +471,8 @@ export async function previewExtPlatformTransaction(input: {
     companyId: string
     salesSourceId?: string
     shopId?: string
+    branchId?: string
+    warehouseId?: string
     transactionDate: string
     isCompanyInventory?: boolean
     platformFees?: number

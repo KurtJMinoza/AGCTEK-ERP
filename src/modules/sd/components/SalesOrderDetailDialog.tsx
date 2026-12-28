@@ -114,9 +114,31 @@ const OrderLineRow = ({ line }: { line: Line }) => (
                     ) : null}
                 </div>
                 <div className="shrink-0 text-right">
-                    <div className="text-xs text-gray-500">
-                        {line.quantity} × {formatOrderPrice(line.unitPrice)}
-                    </div>
+                    {(() => {
+                        const listUnitPrice =
+                            line.listUnitPrice ??
+                            line.unitPrice + line.discountAmount
+                        const lineDiscount = Math.max(
+                            0,
+                            (listUnitPrice - line.unitPrice) * line.quantity,
+                        )
+                        return (
+                            <>
+                                <div className="text-xs text-gray-500">
+                                    {line.quantity} ×{' '}
+                                    {formatOrderPrice(listUnitPrice)} SRP
+                                </div>
+                                {lineDiscount > 0.005 ? (
+                                    <div className="mt-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                        Discount −{formatOrderPrice(lineDiscount)}
+                                    </div>
+                                ) : null}
+                                <div className="mt-0.5 text-[11px] text-gray-500">
+                                    Net unit {formatOrderPrice(line.unitPrice)}
+                                </div>
+                            </>
+                        )
+                    })()}
                     <div className="mt-0.5 text-sm font-bold tabular-nums">
                         {formatOrderPrice(line.lineTotal)}
                     </div>

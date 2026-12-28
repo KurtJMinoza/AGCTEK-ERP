@@ -11,6 +11,7 @@ import { PrismaService } from '../prisma/prisma.service'
 import { FicoAccountResolutionService } from '../fico/fico-account-resolution.service'
 import { FicoAccountsReceivableService } from '../fico/fico-accounts-receivable.service'
 import { FicoCompanyAccessService } from '../fico/fico-company-access.service'
+import { FicoTreasuryAccountService } from '../fico/fico-treasury-account.service'
 import type { RecordExtPlatformSettlementDto } from './dto/ext-platform-settlement.dto'
 import type { ReverseFicoArDocumentDto } from '../fico/dto/fico-accounts-receivable.dto'
 import { externalPlatformFeeDeterminationKey } from './external-platform-configuration.constants'
@@ -33,6 +34,76 @@ function day(value: Date | string) {
     )
 }
 
+function quantizeMoney(value: Decimal, precision: number): Decimal {
+    return money(value).toDecimalPlaces(precision, Decimal.ROUND_HALF_UP)
+}
+
+function allocateProportionalAmounts(
+    total: Decimal,
+    weights: Array<{ key: string; weight: Decimal }>,
+    precision: number,
+): Map<string, Decimal> {
+    const result = new Map<string, Decimal>()
+    const weightSum = weights.reduce((sum, item) => sum.plus(item.weight), new Decimal(0))
+    if (!total.gt(0) || !weightSum.gt(0)) return result
+    let allocated = new Decimal(0)
+    weights.forEach((item, index) => {
+        const share =
+            index === weights.length - 1
+                ? quantizeMoney(total.minus(allocated), precision)
+                : quantizeMoney(total.mul(item.weight).div(weightSum), precision)
+        result.set(item.key, share)
+        allocated = allocated.plus(share)
+    })
+    return result
+}
+
+type SettlementJournalLine = {
+    glAccountId: string
+    debit: Decimal
+    credit: Decimal
+    description: string
+}
+
+function balanceSettlementJournalLines(
+    lines: SettlementJournalLine[],
+    precision: number,
+    receivableGlAccountId: string,
+): SettlementJournalLine[] {
+    const rounded = lines
+        .map((line) => ({
+            ...line,
+            debit: quantizeMoney(line.debit, precision),
+            credit: quantizeMoney(line.credit, precision),
+        }))
+        .filter((line) => line.debit.gt(0) || line.credit.gt(0))
+
+    const sumSide = (side: 'debit' | 'credit') =>
+        rounded.reduce((sum, line) => sum.plus(line[side]), new Decimal(0))
+
+    let imbalance = sumSide('debit').minus(sumSide('credit'))
+    if (imbalance.abs().lte(MONEY_TOLERANCE)) return rounded
+
+    const creditLine =
+        [...rounded]
+            .reverse()
+            .find((line) => line.glAccountId === receivableGlAccountId && line.credit.gt(0)) ??
+        [...rounded].reverse().find((line) => line.credit.gt(0))
+    if (!creditLine) {
+        throw new BadRequestException(
+            'Unable to balance marketplace settlement journal after applying company posting precision.',
+        )
+    }
+    creditLine.credit = quantizeMoney(creditLine.credit.plus(imbalance), precision)
+    imbalance = sumSide('debit').minus(sumSide('credit'))
+    if (imbalance.abs().gt(MONEY_TOLERANCE)) {
+        throw new BadRequestException(
+            `Marketplace settlement journal is out of balance by ${imbalance.toString()} after posting rounding.`,
+        )
+    }
+    return rounded
+}
+
 /**
  * Marketplace settlement (policy A): gross AR stays until payout; one journal
  * Dr Bank (net) · Dr marketplace fee · Cr AR (gross). Does not repost revenue/COGS.
@@ -44,7 +115,24 @@ export class SdExtPlatformSettlementService {
         private readonly access: FicoCompanyAccessService,
         private readonly accountResolution: FicoAccountResolutionService,
         private readonly ar: FicoAccountsReceivableService,
+        private readonly treasuryAccounts: FicoTreasuryAccountService,
     ) {}
+
+    async listSettlementAccounts(transactionId: string, companyId: string, user: Actor) {
+        const transaction = await this.prisma.sdExtPlatformTransaction.findUnique({
+            where: { id: transactionId },
+            select: { companyId: true },
+        })
+        if (!transaction) throw new NotFoundException('Transaction not found.')
+        if (transaction.companyId !== companyId) {
+            throw new BadRequestException('Company mismatch.')
+        }
+        await this.access.assertAccess(user, transaction.companyId)
+        return this.treasuryAccounts.listMarketplaceSettlementAccounts(
+            transaction.companyId,
+            user,
+        )
+    }
 
     async recordSettlement(
         transactionId: string,
@@ -260,6 +348,7 @@ export class SdExtPlatformSettlementService {
             where: { companyId: tx.companyId, status: 'ACTIVE' },
             select: {
                 chartOfAccountsId: true,
+                postingPrecision: true,
                 defaultReceivableAccountId: true,
                 defaultInventoryAccountId: true,
                 defaultTaxInputAccountId: true,
@@ -268,6 +357,24 @@ export class SdExtPlatformSettlementService {
         })
         if (!companyAccounting?.chartOfAccountsId) {
             throw new BadRequestException('Configure an active company Chart of Accounts before recording marketplace payouts.')
+        }
+        const postingPrecision =
+            Number.isInteger(companyAccounting.postingPrecision) &&
+            companyAccounting.postingPrecision >= 0 &&
+            companyAccounting.postingPrecision <= 4
+                ? companyAccounting.postingPrecision
+                : 2
+        let settlementGrossPosted = quantizeMoney(settlementGross, postingPrecision)
+        let feePosted = quantizeMoney(fee, postingPrecision)
+        let netPosted = quantizeMoney(net, postingPrecision)
+        const postingAmountDrift = settlementGrossPosted.minus(feePosted.plus(netPosted))
+        if (!postingAmountDrift.isZero()) {
+            netPosted = quantizeMoney(netPosted.plus(postingAmountDrift), postingPrecision)
+        }
+        let receivableClearPosted = quantizeMoney(receivableClearAmount, postingPrecision)
+        const receivableDrift = settlementGrossPosted.minus(receivableClearPosted)
+        if (receivableDrift.abs().gt(MONEY_TOLERANCE) && receivableDrift.abs().lte(new Decimal('0.05'))) {
+            receivableClearPosted = quantizeMoney(receivableClearPosted.plus(receivableDrift), postingPrecision)
         }
         const treasury = await this.prisma.ficoTreasuryAccount.findFirst({
             where: {
@@ -323,7 +430,9 @@ export class SdExtPlatformSettlementService {
             throw new BadRequestException('Receivable G/L account missing on AR document.')
         }
 
-        const feeAdjustment = fee.minus(recognizedAtConfirmation)
+        const feeAdjustment = feePosted.minus(
+            quantizeMoney(recognizedAtConfirmation, postingPrecision),
+        )
         const actualBySnapshot = new Map<string, Decimal>()
         if (dto.actualDeductions?.length) {
             for (const deduction of dto.actualDeductions) {
@@ -332,20 +441,48 @@ export class SdExtPlatformSettlementService {
                 if (!Number.isFinite(Number(deduction.amount)) || Number(deduction.amount) < 0) {
                     throw new BadRequestException(`Actual deduction ${deduction.classification} must be a non-negative amount.`)
                 }
-                actualBySnapshot.set(snapshot.id, (actualBySnapshot.get(snapshot.id) ?? new Decimal(0)).plus(money(deduction.amount)))
+                const quantized = quantizeMoney(money(deduction.amount), postingPrecision)
+                actualBySnapshot.set(
+                    snapshot.id,
+                    (actualBySnapshot.get(snapshot.id) ?? new Decimal(0)).plus(quantized),
+                )
+            }
+            const itemizedTotal = [...actualBySnapshot.values()].reduce(
+                (sum, amount) => sum.plus(amount),
+                new Decimal(0),
+            )
+            if (itemizedTotal.minus(feePosted).abs().gt(MONEY_TOLERANCE)) {
+                actualBySnapshot.clear()
+                const weights = dto.actualDeductions.map((deduction) => {
+                    const snapshot = deduction.snapshotId
+                        ? feeSnapshots.find((item) => item.id === deduction.snapshotId)
+                        : null
+                    if (!snapshot) {
+                        throw new BadRequestException(
+                            `Actual deduction ${deduction.classification} must match a settlement-deductible fee snapshot.`,
+                        )
+                    }
+                    return { key: snapshot.id, weight: money(deduction.amount) }
+                })
+                for (const [snapshotId, share] of allocateProportionalAmounts(
+                    feePosted,
+                    weights,
+                    postingPrecision,
+                )) {
+                    actualBySnapshot.set(snapshotId, share)
+                }
             }
         } else {
             const eligible = feeSnapshots.filter((item) => item.settlementDeductible)
-            const estimate = eligible.reduce((sum, item) => sum.plus(item.estimatedAmount), new Decimal(0))
-            if (estimate.gt(0)) {
-                let allocated = new Decimal(0)
-                eligible.forEach((item, index) => {
-                    const share = index === eligible.length - 1
-                        ? fee.minus(allocated)
-                        : fee.mul(item.estimatedAmount).div(estimate).toDecimalPlaces(4)
-                    actualBySnapshot.set(item.id, share)
-                    allocated = allocated.plus(share)
-                })
+            for (const [snapshotId, share] of allocateProportionalAmounts(
+                feePosted,
+                eligible.map((item) => ({
+                    key: item.id,
+                    weight: item.estimatedAmount,
+                })),
+                postingPrecision,
+            )) {
+                actualBySnapshot.set(snapshotId, share)
             }
         }
         const configuredFeeLines = await this.resolveSnapshotFeeLines(
@@ -357,9 +494,10 @@ export class SdExtPlatformSettlementService {
                 currencyCode,
                 channelCode,
                 receivableGlId,
-                settlementGross,
+                settlementGross: settlementGrossPosted,
                 originalGross,
                 directSettlementBankGlId: treasury.glAccountId,
+                postingPrecision,
             },
         )
         const feeAccountId = configuredFeeLines.length
@@ -386,11 +524,11 @@ export class SdExtPlatformSettlementService {
                 referenceNumber: generatedInternalReference,
                 externalStatementId: externalReference,
                 evidenceReference: dto.settlementEvidenceReference?.trim() || null,
-                grossReceivableAmount: settlementGross,
-                deductionTotal: fee,
-                netPayout: net,
+                grossReceivableAmount: settlementGrossPosted,
+                deductionTotal: feePosted,
+                netPayout: netPosted,
                 matchedGrossAmount: new Decimal(0),
-                unmatchedAmount: settlementGross,
+                unmatchedAmount: settlementGrossPosted,
                 currencyCode,
                 source: 'MANUAL',
                 status: 'DRAFT',
@@ -405,9 +543,9 @@ export class SdExtPlatformSettlementService {
         // earlier preflight read is not sufficient to protect the immutable
         // amounts/bank details attached to that idempotency key.
         if (
-            money(settlementRecord.grossReceivableAmount).minus(settlementGross).abs().gt(MONEY_TOLERANCE) ||
-            money(settlementRecord.deductionTotal).minus(fee).abs().gt(MONEY_TOLERANCE) ||
-            money(settlementRecord.netPayout).minus(net).abs().gt(MONEY_TOLERANCE) ||
+            money(settlementRecord.grossReceivableAmount).minus(settlementGrossPosted).abs().gt(MONEY_TOLERANCE) ||
+            money(settlementRecord.deductionTotal).minus(feePosted).abs().gt(MONEY_TOLERANCE) ||
+            money(settlementRecord.netPayout).minus(netPosted).abs().gt(MONEY_TOLERANCE) ||
             settlementRecord.treasuryAccountId !== treasury.id ||
             day(settlementRecord.settlementDate).getTime() !== day(settlementDate).getTime()
         ) {
@@ -428,6 +566,11 @@ export class SdExtPlatformSettlementService {
         const offsetClearingLines = await Promise.all(Array.from(actualBySnapshot.entries()).map(async ([snapshotId, amount]) => {
                 const snapshot = feeSnapshots.find((item) => item.id === snapshotId)
                 if (!snapshot || snapshot.offsetDeterminationKey === 'CUSTOMER_RECON' || !amount.gt(0)) return []
+                // AT_SETTLEMENT fees are withheld from the bank payout itself:
+                // Dr Bank (net) + Dr fee / Cr AR (gross) already balances. No
+                // separate payment-clearing account is needed (and requiring
+                // one blocked marketplace payouts with no clearing rule).
+                if (snapshot.recognitionPolicy === 'AT_SETTLEMENT' && snapshot.offsetDeterminationKey === 'PAYMENT_CLEARING') return []
                 const offsetAccountId = await this.resolveFeeOffsetAccount({ companyId: tx.companyId, postingDate, currencyCode, channelCode, determinationKey: snapshot.offsetDeterminationKey, configuredAccountId: snapshot.offsetAccountId })
                 // A fee recognized now and withheld directly from this payout
                 // never enters a separate clearing account. The bank debit is
@@ -441,12 +584,13 @@ export class SdExtPlatformSettlementService {
                           description: `Clear marketplace fee offset · ${snapshot.code} · ${tx.transactionNumber}`,
                       }]
             }))
-        const flatLines = [
+        const flatLines = balanceSettlementJournalLines(
+            [
             ...configuredFeeLines,
             ...offsetClearingLines.flat(),
             {
                 glAccountId: treasury.glAccountId,
-                debit: net,
+                debit: netPosted,
                 credit: new Decimal(0),
                 description: `Marketplace payout · ${tx.transactionNumber}`,
             },
@@ -471,10 +615,13 @@ export class SdExtPlatformSettlementService {
             {
                 glAccountId: receivableGlId,
                 debit: new Decimal(0),
-                credit: receivableClearAmount,
+                credit: receivableClearPosted,
                 description: `Clear marketplace AR · ${tx.transactionNumber}`,
             },
-        ]
+            ],
+            postingPrecision,
+            receivableGlId,
+        )
 
         const settlementResult = await this.ar.postMarketplaceSettlementCollection({
             companyId: tx.companyId,
@@ -483,15 +630,15 @@ export class SdExtPlatformSettlementService {
             paymentDate: settlementDate,
             postingDate,
             currencyCode,
-            totalAmount: receivableClearAmount,
-            cashAmount: net,
+            totalAmount: receivableClearPosted,
+            cashAmount: netPosted,
             treasuryAccountId: treasury.id,
             paymentReference: externalReference ?? settlementRecord.referenceNumber ?? settlementRecord.settlementNumber,
             remarks: dto.remarks?.trim() || `Marketplace settlement · ${tx.transactionNumber}`,
             idempotencyKey,
             allocations: [{
                 openItemId: tx.ficoArDocument.openItem.id,
-                amount: receivableClearAmount,
+                amount: receivableClearPosted,
             }],
             lines: flatLines,
             attachment: dto.attachment,
@@ -501,15 +648,15 @@ export class SdExtPlatformSettlementService {
                 salesSourceCode: channelCode,
                 grossAmount: originalGross.toString(),
                 settlementGrossAmount: settlementGross.toString(),
-                feeAmount: fee.toString(),
-                netPayout: net.toString(),
+                feeAmount: feePosted.toString(),
+                netPayout: netPosted.toString(),
                 settlementReference: externalReference,
                 settlementDate: settlementDate.toISOString().slice(0, 10),
             },
         })
         const remainingReceivable = canFinalizeExistingPostedPayout
             ? openAmount
-            : openAmount.minus(receivableClearAmount)
+            : openAmount.minus(receivableClearPosted)
         const nextSettlementStatus = remainingReceivable.lte(MONEY_TOLERANCE)
             ? 'SETTLED'
             : 'PARTIALLY_SETTLED'
@@ -521,7 +668,7 @@ export class SdExtPlatformSettlementService {
                     status: 'POSTED',
                     journalEntryId: settlementResult.journalEntryId ?? null,
                     arPaymentId: settlementResult.id ?? null,
-                    matchedGrossAmount: settlementGross,
+                    matchedGrossAmount: settlementGrossPosted,
                     unmatchedAmount: new Decimal(0),
                     postedAt: new Date(),
                 },
@@ -533,8 +680,8 @@ export class SdExtPlatformSettlementService {
                     settlementStatus: nextSettlementStatus,
                     // Buyer payment is a separate marketplace status. A payout
                     // must never silently mark the buyer tender as paid.
-                    actualPlatformFees: money(tx.actualPlatformFees ?? 0).plus(fee),
-                    actualPayout: money(tx.actualPayout ?? 0).plus(net),
+                    actualPlatformFees: money(tx.actualPlatformFees ?? 0).plus(feePosted),
+                    actualPayout: money(tx.actualPayout ?? 0).plus(netPosted),
                     ...(nextSettlementStatus === 'SETTLED'
                         ? { settledAt: tx.settledAt ?? settlementDate }
                         : {}),
@@ -549,10 +696,10 @@ export class SdExtPlatformSettlementService {
                     settlementId: settlementRecord.id,
                     transactionId: tx.id,
                     openItemId: tx.ficoArDocument!.openItem!.id,
-                    amount: receivableClearAmount,
+                    amount: receivableClearPosted,
                     status: 'ALLOCATED',
                 },
-                update: { amount: receivableClearAmount, status: 'ALLOCATED' },
+                update: { amount: receivableClearPosted, status: 'ALLOCATED' },
             })
             const deductionRows: Array<{ settlementId: string; classification: string; amount: Decimal; glAccountId: string; glAccountCode: string | null; description: string }> = []
             for (const [snapshotId, amount] of actualBySnapshot) {
@@ -783,18 +930,32 @@ export class SdExtPlatformSettlementService {
             settlementDeductible: boolean
         }>,
         actualBySnapshot: Map<string, Decimal>,
-        context: { companyId: string; postingDate: Date; currencyCode: string; channelCode: string; receivableGlId: string; settlementGross: Decimal; originalGross: Decimal; directSettlementBankGlId: string },
+        context: {
+            companyId: string
+            postingDate: Date
+            currencyCode: string
+            channelCode: string
+            receivableGlId: string
+            settlementGross: Decimal
+            originalGross: Decimal
+            directSettlementBankGlId: string
+            postingPrecision: number
+        },
     ) {
         const lines: Array<{ glAccountId: string; debit: Decimal; credit: Decimal; description: string }> = []
+        const precision = context.postingPrecision
         for (const snapshot of snapshots) {
             if (!snapshot.settlementDeductible) continue
             const actualAmount = actualBySnapshot.get(snapshot.id) ?? new Decimal(0)
             const previouslyRecognized = snapshot.recognitionPolicy === 'AT_CONFIRMATION' && snapshot.postingStatus === 'POSTED'
-                ? snapshot.estimatedAmount.mul(context.settlementGross).div(context.originalGross).toDecimalPlaces(4)
+                ? quantizeMoney(
+                      snapshot.estimatedAmount.mul(context.settlementGross).div(context.originalGross),
+                      precision,
+                  )
                 : new Decimal(0)
             const adjustment = actualAmount.minus(previouslyRecognized)
             if (adjustment.isZero()) continue
-            const amount = adjustment.abs()
+            const amount = quantizeMoney(adjustment.abs(), precision)
             const deductionLines = await this.deductionLines([{
                 classification: snapshot.classification,
                 amount,
@@ -803,7 +964,10 @@ export class SdExtPlatformSettlementService {
                 offsetDeterminationKey: snapshot.offsetDeterminationKey,
                 taxRate: money(snapshot.taxRate),
                 taxAmount: snapshot.estimatedAmount.gt(0)
-                    ? money(snapshot.taxAmount).mul(amount).div(snapshot.estimatedAmount).toDecimalPlaces(4)
+                    ? quantizeMoney(
+                          money(snapshot.taxAmount).mul(amount).div(snapshot.estimatedAmount),
+                          precision,
+                      )
                     : new Decimal(0),
                 glAccountId: snapshot.glAccountId,
                 offsetAccountId: snapshot.offsetAccountId,
@@ -811,7 +975,7 @@ export class SdExtPlatformSettlementService {
                 taxCalculationMethod: snapshot.taxCalculationMethod,
                 settlementDeductible: snapshot.settlementDeductible,
                 directSettlementBankGlId: snapshot.recognitionPolicy === 'AT_SETTLEMENT' ? context.directSettlementBankGlId : null,
-            }], context)
+            }], { ...context, postingPrecision: precision })
             lines.push(...(adjustment.lt(0)
                 ? deductionLines.map((line) => ({
                       ...line,
@@ -825,9 +989,10 @@ export class SdExtPlatformSettlementService {
     }
     private async deductionLines(
         deductions: Array<{ classification: string; amount: Decimal; description: string; taxTreatment: string; offsetDeterminationKey: string; taxRate: Decimal; taxAmount: Decimal; glAccountId: string | null; offsetAccountId: string | null; taxCodeId: string | null; taxCalculationMethod: string; settlementDeductible: boolean; directSettlementBankGlId?: string | null }>,
-        context: { companyId: string; postingDate: Date; currencyCode: string; channelCode: string; receivableGlId: string },
+        context: { companyId: string; postingDate: Date; currencyCode: string; channelCode: string; receivableGlId: string; postingPrecision: number },
     ) {
         const output: Array<{ glAccountId: string; debit: Decimal; credit: Decimal; description: string }> = []
+        const precision = context.postingPrecision
         for (const deduction of deductions) {
             if (deduction.amount.lte(0)) continue
             if (deduction.taxTreatment === 'CREDITABLE_WITHHOLDING_TAX' || deduction.classification === 'WITHHOLDING_TAX' || deduction.classification === 'VAT_ON_PLATFORM_FEE') {
@@ -838,17 +1003,23 @@ export class SdExtPlatformSettlementService {
                 if (!assetAccountId || !(await this.assertFeePostingAccount(assetAccountId, context.companyId, 'ASSET'))) throw new BadRequestException(`${withholding ? 'Creditable withholding' : 'Recoverable input VAT'} ${deduction.classification} needs an active FICO tax asset account.`)
                 output.push({
                     glAccountId: assetAccountId,
-                    debit: deduction.amount,
+                    debit: quantizeMoney(deduction.amount, precision),
                     credit: new Decimal(0),
                     description: deduction.description,
                 })
-                if (deduction.offsetDeterminationKey !== 'CUSTOMER_RECON') {
+                // A fee recognized at settlement is withheld from the payout;
+                // the net bank debit is its clearing. Do not require a separate
+                // PAYMENT_CLEARING determination for marketplace payouts.
+                const withheldFromPayout =
+                    Boolean(deduction.directSettlementBankGlId) &&
+                    deduction.offsetDeterminationKey === 'PAYMENT_CLEARING'
+                if (deduction.offsetDeterminationKey !== 'CUSTOMER_RECON' && !withheldFromPayout) {
                     const offsetId = await this.resolveFeeOffsetAccount({ ...context, determinationKey: deduction.offsetDeterminationKey, configuredAccountId: deduction.offsetAccountId })
                     if (deduction.directSettlementBankGlId && offsetId === deduction.directSettlementBankGlId) continue
                     output.push({
                         glAccountId: offsetId,
                         debit: new Decimal(0),
-                        credit: deduction.amount,
+                        credit: quantizeMoney(deduction.amount, precision),
                         description: `Marketplace fee clearing · ${deduction.description}`,
                     })
                 }
@@ -862,10 +1033,17 @@ export class SdExtPlatformSettlementService {
                         ? new Decimal(1).plus(deduction.taxRate.div(100))
                         : new Decimal(1)
                     inputTax = deduction.taxCalculationMethod === 'TAX_INCLUSIVE'
-                        ? deduction.amount.minus(deduction.amount.div(divisor).toDecimalPlaces(4))
-                        : deduction.amount.mul(deduction.taxRate).div(100)
+                        ? quantizeMoney(
+                              deduction.amount.minus(deduction.amount.div(divisor)),
+                              precision,
+                          )
+                        : quantizeMoney(
+                              deduction.amount.mul(deduction.taxRate).div(100),
+                              precision,
+                          )
                 }
-                feeExpense = deduction.amount.minus(inputTax)
+                inputTax = quantizeMoney(inputTax, precision)
+                feeExpense = quantizeMoney(deduction.amount.minus(inputTax), precision)
             }
             if (feeExpense.gt(0)) {
                 let feeAccountId: string
@@ -905,13 +1083,19 @@ export class SdExtPlatformSettlementService {
                     description: `Recoverable fee tax · ${deduction.description}`,
                 })
             }
-            if (deduction.offsetDeterminationKey !== 'CUSTOMER_RECON') {
+            if (
+                deduction.offsetDeterminationKey !== 'CUSTOMER_RECON' &&
+                !(
+                    deduction.directSettlementBankGlId &&
+                    deduction.offsetDeterminationKey === 'PAYMENT_CLEARING'
+                )
+            ) {
                 const offsetId = await this.resolveFeeOffsetAccount({ ...context, determinationKey: deduction.offsetDeterminationKey, configuredAccountId: deduction.offsetAccountId })
                 if (deduction.directSettlementBankGlId && offsetId === deduction.directSettlementBankGlId) continue
                 output.push({
                     glAccountId: offsetId,
                     debit: new Decimal(0),
-                    credit: deduction.amount,
+                    credit: quantizeMoney(deduction.amount, precision),
                     description: `Marketplace fee clearing · ${deduction.description}`,
                 })
             }

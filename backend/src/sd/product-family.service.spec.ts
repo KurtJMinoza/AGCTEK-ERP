@@ -34,7 +34,12 @@ const mockPrisma = {
     },
     sdProductVariantOptionValue: { create: jest.fn() },
     sdProductMaterialAssignment: { create: jest.fn() },
-    mmMaterial: { findFirst: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    mmMaterial: {
+        findFirst: jest.fn(),
+        findUnique: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+    },
     mmMaterialCategory: { findUnique: jest.fn() },
     company: { findUnique: jest.fn() },
     $transaction: jest.fn(),

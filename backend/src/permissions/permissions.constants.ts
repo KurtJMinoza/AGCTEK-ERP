@@ -781,15 +781,17 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
     },
 }
 
-/** Any write grant implies read. */
+/** Read and write grants are independent; a create-only role can use an operational API without module read access. */
 export function normalizeFlags(flags: CrudFlags): CrudFlags {
+    return pickPermissionFlags(flags)
+}
+
+function pickPermissionFlags(flags: CrudFlags): CrudFlags {
     return {
-        ...flags,
-        canRead:
-            flags.canRead ||
-            flags.canCreate ||
-            flags.canUpdate ||
-            flags.canDelete,
+        canRead: Boolean(flags.canRead),
+        canCreate: Boolean(flags.canCreate),
+        canUpdate: Boolean(flags.canUpdate),
+        canDelete: Boolean(flags.canDelete),
     }
 }
 

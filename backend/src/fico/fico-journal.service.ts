@@ -45,6 +45,7 @@ import type {
     FinancialPostingResult,
 } from './fico-financial-posting.types'
 import { FicoPostingValidationService } from './fico-posting-validation.service'
+import { quantizePostingAmount } from './fico-phase01-policy'
 import { FicoApReconciliationGuardService } from './fico-ap-reconciliation-guard.service'
 import {
     FICO_JOURNAL_APPROVAL_AUDIT_ACTIONS,
@@ -603,12 +604,72 @@ export class FicoJournalService {
             subledgerPosting: request.subledgerPosting,
         })
 
+        const precisionRow =
+            await this.prisma.ficoCompanyAccountingSettings.findUnique({
+                where: { companyId: request.companyId },
+                select: { postingPrecision: true },
+            })
+        const postingPrecision =
+            Number.isInteger(precisionRow?.postingPrecision) &&
+            precisionRow!.postingPrecision >= 0 &&
+            precisionRow!.postingPrecision <= 4
+                ? precisionRow!.postingPrecision
+                : 2
+        let postingLines = request.lines.map((line) => ({
+            ...line,
+            debit: new Decimal(
+                quantizePostingAmount(
+                    Number(line.debit.toString()),
+                    postingPrecision,
+                ),
+            ),
+            credit: new Decimal(
+                quantizePostingAmount(
+                    Number(line.credit.toString()),
+                    postingPrecision,
+                ),
+            ),
+        }))
+        const sumSide = (side: 'debit' | 'credit') =>
+            postingLines.reduce(
+                (sum, line) => sum.plus(line[side]),
+                new Decimal(0),
+            )
+        let imbalance = sumSide('debit').minus(sumSide('credit'))
+        const moneyTolerance = new Decimal('0.01')
+        if (imbalance.abs().gt(moneyTolerance)) {
+            const creditLine = [...postingLines]
+                .reverse()
+                .find((line) => line.credit.gt(0))
+            if (!creditLine) {
+                throw new BadRequestException(
+                    'Automatic journal is out of balance after posting precision rounding.',
+                )
+            }
+            creditLine.credit = new Decimal(
+                quantizePostingAmount(
+                    Number(creditLine.credit.plus(imbalance).toString()),
+                    postingPrecision,
+                ),
+            )
+            imbalance = sumSide('debit').minus(sumSide('credit'))
+            if (imbalance.abs().gt(moneyTolerance)) {
+                throw new BadRequestException(
+                    `Automatic journal is out of balance by ${imbalance.toString()} after posting precision rounding.`,
+                )
+            }
+        }
+        const balancedRequest: FinancialPostingRequest = {
+            ...request,
+            lines: postingLines,
+        }
+
         await this.validation.validate({
             companyId: request.companyId,
             postingDate: request.postingDate,
             source: 'AUTOMATIC',
             currencyCode: request.currencyCode,
-            lines: request.lines.map((line) => ({
+            lines: postingLines.map((line) => ({
                 glAccountId: line.glAccountId,
                 debitAmount: Number(line.debit.toString()),
                 creditAmount: Number(line.credit.toString()),
@@ -664,7 +725,7 @@ export class FicoJournalService {
             )
 
             const postedRequest: FinancialPostingRequest = {
-                ...request,
+                ...balancedRequest,
                 postImmediately: true,
             }
             const created = await this.postingEngine.persistJournalInTransaction(

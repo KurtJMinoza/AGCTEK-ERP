@@ -53,7 +53,9 @@ import {
     TaxClassTag,
     paymentMethodLabel,
 } from './extPlatformUi'
-import ExtPlatformAccountingPanel from './ExtPlatformAccountingPanel'
+import ExtPlatformAccountingPanel, {
+    EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT,
+} from './ExtPlatformAccountingPanel'
 import { apiUpdateConsignmentStatus } from '@/modules/scm/services/scmApi'
 
 const STATUS_META: Record<string, { label: string; tone: StatusTone }> = {
@@ -120,7 +122,6 @@ type FulfillmentMethodOption = (typeof FULFILLMENT_METHOD_OPTIONS)[number]
 const FULFILLMENT_METHOD_LABEL: Record<string, string> = Object.fromEntries(
     FULFILLMENT_METHOD_OPTIONS.map((o) => [o.value, o.label]),
 )
-const methodNeedsMeasurements = (method: string) => method !== 'CUSTOMER_PICKUP'
 const methodNeedsCourier = (method: string) => method === 'THIRD_PARTY_COURIER'
 
 const TRANSPORT_STEPS = [
@@ -532,12 +533,20 @@ function TransportationPanel({
     busy,
     onUpdated,
     onBook,
+    trackingNumber,
+    shippingLabelRef,
+    onTrackingNumberChange,
+    onShippingLabelChange,
 }: {
     tx: ExtPlatformTransaction
     canUpdate: boolean
     busy: boolean
     onUpdated?: (tx: ExtPlatformTransaction) => void
     onBook: () => void
+    trackingNumber: string
+    shippingLabelRef: string
+    onTrackingNumberChange: (value: string) => void
+    onShippingLabelChange: (value: string) => void
 }) {
     const [nextStatus, setNextStatus] = useState('')
     const [note, setNote] = useState('')
@@ -608,6 +617,11 @@ function TransportationPanel({
             const refreshed = await fetchExtPlatformTransaction(tx.id)
             onUpdated?.(refreshed)
             window.dispatchEvent(new Event('erp:fulfillment-changed'))
+            window.dispatchEvent(
+                new CustomEvent(EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT, {
+                    detail: { transactionId: tx.id },
+                }),
+            )
             setNote('')
             setPodUrl('')
             setNextStatus('')
@@ -811,19 +825,44 @@ function TransportationPanel({
             shipment &&
             !consignment &&
             tx.fulfillmentMethod === 'THIRD_PARTY_COURIER' ? (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 dark:border-sky-900/50 dark:bg-sky-900/20">
+                <div className="mt-4 space-y-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-3 dark:border-sky-900/50 dark:bg-sky-900/20">
                     <p className="text-xs text-sky-800 dark:text-sky-200">
-                        Courier assignment is ready. Book the SCM consignment
-                        from this transaction.
+                        Courier assignment is ready. Enter the tracking or
+                        waybill from the courier booking, then create the SCM
+                        consignment.
                     </p>
-                    <Button
-                        size="sm"
-                        loading={busy}
-                        variant="solid"
-                        onClick={onBook}
-                    >
-                        Book Consignment
-                    </Button>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                        <Input
+                            size="sm"
+                            placeholder="Tracking number (optional)"
+                            value={trackingNumber}
+                            onChange={(e) =>
+                                onTrackingNumberChange(e.target.value)
+                            }
+                        />
+                        <Input
+                            size="sm"
+                            placeholder="Shipping label / waybill (optional)"
+                            value={shippingLabelRef}
+                            onChange={(e) =>
+                                onShippingLabelChange(e.target.value)
+                            }
+                        />
+                    </div>
+                    <div className="flex justify-end">
+                        <Button
+                            size="sm"
+                            loading={busy}
+                            variant="solid"
+                            disabled={
+                                !trackingNumber.trim() &&
+                                !shippingLabelRef.trim()
+                            }
+                            onClick={onBook}
+                        >
+                            Book Consignment
+                        </Button>
+                    </div>
                 </div>
             ) : null}
 
@@ -1022,14 +1061,8 @@ export default function ExtPlatformTransactionDetailDialog({
                 ]),
             ),
         )
-        setBatchByLine(
-            Object.fromEntries(
-                tx.lines.map((l) => [l.id, l.batchNumber ?? '']),
-            ),
-        )
-        setLotByLine(
-            Object.fromEntries(tx.lines.map((l) => [l.id, l.lotNumber ?? ''])),
-        )
+        setBatchByLine(Object.fromEntries(tx.lines.map((l) => [l.id, ''])))
+        setLotByLine(Object.fromEntries(tx.lines.map((l) => [l.id, ''])))
         setPackVerified(Boolean(tx.packingVerifiedAt))
         setPackageRef(tx.packageReference ?? '')
         setPackingNotes(tx.packingNotes ?? '')
@@ -1112,6 +1145,20 @@ export default function ExtPlatformTransactionDetailDialog({
             )
             onUpdated?.(updated)
             window.dispatchEvent(new Event('erp:fulfillment-changed'))
+            window.dispatchEvent(
+                new CustomEvent(EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT, {
+                    detail: { transactionId: updated.id },
+                }),
+            )
+            if (
+                ['SHIPPED', 'DELIVERED', 'COMPLETED', 'APPROVED'].includes(
+                    updated.status,
+                )
+            ) {
+                void fetchExtPlatformTransaction(updated.id)
+                    .then((refreshed) => onUpdated?.(refreshed))
+                    .catch(() => undefined)
+            }
         } catch (err) {
             toast.push(
                 <Notification type="danger" title="Error">
@@ -1187,7 +1234,7 @@ export default function ExtPlatformTransactionDetailDialog({
         if (tx.status === 'PACKED' && !detailShipment) return {
             step: 3,
             title: 'Prepare dispatch details',
-            description: 'Choose the fulfillment method, complete its required shipping fields, then select Mark as Ready for Dispatch.',
+            description: 'Choose the fulfillment method and courier when needed, then select Mark as Ready for Dispatch. Tracking number or waybill is optional on this step.',
         }
         if (tx.status === 'PACKED' && detailConsignment?.status === 'BOOKED') return {
             step: 4,
@@ -1454,7 +1501,11 @@ export default function ExtPlatformTransactionDetailDialog({
                                                 <div className="col-span-2">
                                                     <Input
                                                         size="sm"
-                                                        placeholder="Batch #"
+                                                        placeholder={
+                                                            line.batchNumber?.trim()
+                                                                ? `Batch (order: ${line.batchNumber})`
+                                                                : 'Batch # (optional)'
+                                                        }
                                                         value={
                                                             batchByLine[
                                                                 line.id
@@ -1475,7 +1526,11 @@ export default function ExtPlatformTransactionDetailDialog({
                                                 <div className="col-span-3">
                                                     <Input
                                                         size="sm"
-                                                        placeholder="Lot #"
+                                                        placeholder={
+                                                            line.lotNumber?.trim()
+                                                                ? `Lot (order: ${line.lotNumber})`
+                                                                : 'Lot # (optional)'
+                                                        }
                                                         value={
                                                             lotByLine[
                                                                 line.id
@@ -1632,11 +1687,12 @@ export default function ExtPlatformTransactionDetailDialog({
 
                             {tx.status === 'PACKED' ? (
                                 <div className="space-y-3">
-                                    <p className="text-xs text-gray-600 dark:text-gray-300">
-                                        The MM package and its SCM shipment are
-                                        handled here — no need to open Warehouse
-                                        Management. Only the fields required by
-                                        the selected fulfillment method apply.
+                                    <p className="text-xs leading-5 text-gray-600 dark:text-gray-300">
+                                        Release the MM package to SCM from this
+                                        step. Enter a tracking number or a
+                                        waybill if you have one. Either value
+                                        is enough, and both can be left blank
+                                        until the courier is booked.
                                     </p>
                                     <div className="grid gap-3 sm:grid-cols-2">
                                         <label className="block text-xs">
@@ -1663,114 +1719,85 @@ export default function ExtPlatformTransactionDetailDialog({
                                                 }
                                             />
                                         </label>
-                                        <Select
-                                            size="sm"
-                                            options={couriers.map(
-                                                (courier) => ({
-                                                    value: courier.name,
-                                                    label: `${courier.name} (${courier.code})`,
-                                                }),
-                                            )}
-                                            value={
-                                                couriers
-                                                    .map((courier) => ({
+                                        <label className="block text-xs">
+                                            <span className="mb-1 block font-medium text-gray-500">
+                                                {methodNeedsCourier(
+                                                    fulfillmentMethod,
+                                                )
+                                                    ? 'Courier *'
+                                                    : 'Courier (optional)'}
+                                            </span>
+                                            <Select
+                                                size="sm"
+                                                options={couriers.map(
+                                                    (courier) => ({
                                                         value: courier.name,
                                                         label: `${courier.name} (${courier.code})`,
-                                                    }))
-                                                    .find(
-                                                        (option) =>
-                                                            option.value ===
-                                                            courierName,
-                                                    ) ?? null
-                                            }
-                                            placeholder={
-                                                methodNeedsCourier(
-                                                    fulfillmentMethod,
-                                                )
-                                                    ? 'Select courier *'
-                                                    : 'Select courier (optional)'
-                                            }
-                                            onChange={(option) =>
-                                                setCourierName(
-                                                    option?.value ?? '',
-                                                )
-                                            }
-                                        />
-                                        <Input
-                                            size="sm"
-                                            placeholder={
-                                                methodNeedsCourier(
-                                                    fulfillmentMethod,
-                                                )
-                                                    ? 'Tracking number *'
-                                                    : 'Tracking number (optional)'
-                                            }
-                                            value={trackingNumber}
-                                            onChange={(e) =>
-                                                setTrackingNumber(
-                                                    e.target.value,
-                                                )
-                                            }
-                                        />
-                                        <Input
-                                            size="sm"
-                                            placeholder="Shipping label / waybill reference (optional)"
-                                            value={shippingLabelRef}
-                                            onChange={(e) =>
-                                                setShippingLabelRef(
-                                                    e.target.value,
-                                                )
-                                            }
-                                        />
-                                        <Input
-                                            size="sm"
-                                            className="sm:col-span-2"
-                                            placeholder="Ship-to address (customer address; warehouse for pickup)"
-                                            value={shipToAddress}
-                                            onChange={(e) =>
-                                                setShipToAddress(e.target.value)
-                                            }
-                                        />
-                                    </div>
-                                    <div className="grid gap-3 sm:grid-cols-4">
-                                        {(
-                                            [
-                                                ['weight', 'Weight (kg)'],
-                                                ['length', 'L (cm)'],
-                                                ['width', 'W (cm)'],
-                                                ['height', 'H (cm)'],
-                                            ] as const
-                                        ).map(([field, label]) => (
-                                            <Input
-                                                key={field}
-                                                size="sm"
-                                                type="number"
-                                                min={0}
+                                                    }),
+                                                )}
+                                                value={
+                                                    couriers
+                                                        .map((courier) => ({
+                                                            value: courier.name,
+                                                            label: `${courier.name} (${courier.code})`,
+                                                        }))
+                                                        .find(
+                                                            (option) =>
+                                                                option.value ===
+                                                                courierName,
+                                                        ) ?? null
+                                                }
                                                 placeholder={
-                                                    methodNeedsMeasurements(
+                                                    methodNeedsCourier(
                                                         fulfillmentMethod,
                                                     )
-                                                        ? `${label} *`
-                                                        : label
+                                                        ? 'Select courier *'
+                                                        : 'Select courier (optional)'
                                                 }
-                                                value={measurements[field]}
-                                                onChange={(e) =>
-                                                    setMeasurements((prev) => ({
-                                                        ...prev,
-                                                        [field]: e.target.value,
-                                                    }))
+                                                onChange={(option) =>
+                                                    setCourierName(
+                                                        option?.value ?? '',
+                                                    )
                                                 }
                                             />
-                                        ))}
+                                        </label>
                                     </div>
-                                    <p className="text-[11px] text-gray-400">
-                                        An internal SCM shipment reference is
-                                        generated automatically on release.
-                                        {fulfillmentMethod ===
-                                        'THIRD_PARTY_COURIER'
-                                            ? ' SCM courier pickup posts Goods Issue and advances the order to Shipped.'
-                                            : ''}
-                                    </p>
+                                    {methodNeedsCourier(fulfillmentMethod) ? (
+                                        <div className="grid gap-3 sm:grid-cols-2">
+                                            <Input
+                                                size="sm"
+                                                placeholder="Tracking number (optional)"
+                                                value={trackingNumber}
+                                                onChange={(e) =>
+                                                    setTrackingNumber(
+                                                        e.target.value,
+                                                    )
+                                                }
+                                            />
+                                            <Input
+                                                size="sm"
+                                                placeholder="Shipping label / waybill (optional)"
+                                                value={shippingLabelRef}
+                                                onChange={(e) =>
+                                                    setShippingLabelRef(
+                                                        e.target.value,
+                                                    )
+                                                }
+                                            />
+                                        </div>
+                                    ) : null}
+                                    {fulfillmentMethod ===
+                                    'THIRD_PARTY_COURIER' ? (
+                                        <p className="text-[11px] text-gray-500">
+                                            One of tracking number or waybill
+                                            books the consignment. Leave both
+                                            blank to release now and record
+                                            them in Transportation & Shipping
+                                            later. Courier pickup posts Goods
+                                            Issue and advances the order to
+                                            Shipped.
+                                        </p>
+                                    ) : null}
                                     <div className="flex flex-wrap justify-end gap-2">
                                         <Button
                                             size="sm"
@@ -1895,6 +1922,10 @@ export default function ExtPlatformTransactionDetailDialog({
                             canUpdate={canUpdate}
                             busy={busy}
                             onUpdated={onUpdated}
+                            trackingNumber={trackingNumber}
+                            shippingLabelRef={shippingLabelRef}
+                            onTrackingNumberChange={setTrackingNumber}
+                            onShippingLabelChange={setShippingLabelRef}
                             onBook={() =>
                                 void runAction('Consignment booked', () =>
                                     readyForDispatchExtPlatformOrder(
@@ -2351,6 +2382,16 @@ export default function ExtPlatformTransactionDetailDialog({
                     transactionId={tx.id}
                     companyId={tx.companyId}
                     status={tx.status}
+                    accountingPostingStatus={
+                        tx.accountingPostingStatus ?? tx.accountingStatus
+                    }
+                    financialSettlementStatus={
+                        tx.financialSettlementStatus ??
+                        (tx.settlementStatus === 'PARTIAL'
+                            ? 'PARTIALLY_SETTLED'
+                            : tx.settlementStatus)
+                    }
+                    syncRevision={tx.updatedAt}
                     feeSnapshots={tx.feeSnapshots ?? []}
                     grossAmount={String(tx.grandTotal)}
                     shopId={tx.shopId}

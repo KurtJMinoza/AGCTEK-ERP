@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common'
+import { Decimal } from '@prisma/client/runtime/library'
 
 /** Phase 01 — reusable controls shared by journal entry and posting validation. */
 
@@ -50,6 +51,17 @@ export function decimalPlaces(value: number): number {
         return fraction.length + Number(exponent ?? 0)
     }
     return (text.split('.')[1] ?? '').length
+}
+
+/** Round a monetary amount to the company's journal posting precision (half-up). */
+export function quantizePostingAmount(value: number, precision: number): number {
+    if (!Number.isFinite(value) || value === 0) return 0
+    if (!Number.isInteger(precision) || precision < 0 || precision > 4) return value
+    return Number(
+        new Decimal(value)
+            .toDecimalPlaces(precision, Decimal.ROUND_HALF_UP)
+            .toString(),
+    )
 }
 
 export function assertPostingPrecision(

@@ -200,6 +200,7 @@ import { FicoTaxReconciliationService } from './fico-tax-reconciliation.service'
         FicoSdAccountingBridgeService,
         FicoSdRevenueGuardService,
         FicoArCreditCheckService,
+        FicoTreasuryAccountService,
         FicoTreasuryPaymentResolutionService,
         FicoAccountingEventProcessorService,
         FicoAccountingEventsService,

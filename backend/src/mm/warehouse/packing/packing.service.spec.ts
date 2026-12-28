@@ -639,7 +639,10 @@ describe('PackingService fulfillment method requirements', () => {
             fulfillmentMethod: 'CUSTOMER_PICKUP',
         })
 
-        expect(shipments.createFromPackage).toHaveBeenCalledWith('pkg-1')
+        expect(shipments.createFromPackage).toHaveBeenCalledWith(
+            'pkg-1',
+            undefined,
+        )
         expect(result.status).toBe('READY_FOR_DISPATCH')
         expect(result.scmReleaseError).toBeNull()
     })
@@ -653,10 +656,13 @@ describe('PackingService fulfillment method requirements', () => {
             fulfillmentMethod: 'COMPANY_DELIVERY',
         })
 
-        expect(shipments.createFromPackage).toHaveBeenCalledWith('pkg-1')
+        expect(shipments.createFromPackage).toHaveBeenCalledWith(
+            'pkg-1',
+            undefined,
+        )
     })
 
-    it('still requires courier and waybill for a third-party courier', async () => {
+    it('still requires courier for a third-party courier at Ready for Dispatch', async () => {
         const { service } = methodSetup({
             fulfillmentMethod: 'THIRD_PARTY_COURIER',
         })
@@ -670,8 +676,8 @@ describe('PackingService fulfillment method requirements', () => {
         )
     })
 
-    it('still requires dimensions for a platform-managed shipment', async () => {
-        const { service } = methodSetup({
+    it('releases a platform-managed shipment without packing-screen dimensions', async () => {
+        const { service, shipments } = methodSetup({
             fulfillmentMethod: 'PLATFORM_MANAGED',
             weight: null,
             length: null,
@@ -679,10 +685,13 @@ describe('PackingService fulfillment method requirements', () => {
             height: null,
         })
 
-        await expect(
-            service.markReadyForDispatch('pkg-1', {
-                fulfillmentMethod: 'PLATFORM_MANAGED',
-            }),
-        ).rejects.toThrow('Weight and dimensions')
+        await service.markReadyForDispatch('pkg-1', {
+            fulfillmentMethod: 'PLATFORM_MANAGED',
+        })
+
+        expect(shipments.createFromPackage).toHaveBeenCalledWith(
+            'pkg-1',
+            undefined,
+        )
     })
 })

@@ -146,8 +146,12 @@ export class MonthlyCollectionService {
     async report(dto: MonthlyCollectionQueryDto): Promise<MonthlyCollectionReport> {
         const company =
             (await this.prisma.company.findFirst({
+                where: { code: 'AWIC' },
+            })) ??
+            (await this.prisma.company.findFirst({
                 where: { code: 'AGCTEK' },
-            })) ?? (await this.prisma.company.findFirstOrThrow())
+            })) ??
+            (await this.prisma.company.findFirstOrThrow())
 
         const { from: yearFrom, to: yearTo } = manilaYearBounds(dto.year)
         const rowsByMonth = new Map<number, MonthlyCollectionRow[]>()
@@ -157,6 +161,7 @@ export class MonthlyCollectionService {
 
         const payments = await this.prisma.sdSalesOrderPayment.findMany({
             where: {
+                companyId: company.id,
                 status: { in: COLLECTED_STATUSES },
                 NOT: { status: 'Corrected' },
                 verificationStatus: 'VERIFIED',
@@ -252,6 +257,83 @@ export class MonthlyCollectionService {
                         order.customerName ?? 'Walk-in',
                         line.description?.trim() || order.orderNumber,
                         order.orderNumber,
+                        bucket,
+                        allocated,
+                    ),
+                )
+            }
+        }
+
+        const marketplacePayouts =
+            await this.prisma.sdExtPlatformTransaction.findMany({
+                where: {
+                    companyId: company.id,
+                    settlementStatus: {
+                        in: ['SETTLED', 'PARTIALLY_SETTLED', 'PARTIAL'],
+                    },
+                    settledAt: { not: null },
+                    actualPayout: { gt: 0 },
+                    status: { notIn: ['DRAFT', 'VOIDED'] },
+                },
+                include: {
+                    lines: { orderBy: { lineNumber: 'asc' } },
+                    salesSource: { select: { name: true } },
+                },
+                orderBy: { settledAt: 'asc' },
+            })
+
+        for (const tx of marketplacePayouts) {
+            const paidAt = tx.settledAt!
+            if (paidAt < yearFrom || paidAt > yearTo) continue
+            const month = monthFromManilaDate(paidAt)
+            if (month < 1 || month > 12) continue
+
+            const lines = tx.lines
+            const payoutTotal = Number(tx.actualPayout)
+            const bucket = collectionPaymentBucket(
+                tx.paymentMethod ?? 'BANK_TRANSFER',
+            )
+            const arNumber =
+                tx.settlementReference?.trim() || tx.transactionNumber
+            const customerLabel =
+                tx.customerName?.trim() ||
+                tx.salesSource?.name ||
+                'Marketplace'
+
+            const lineGross = lines.reduce(
+                (sum, line) => sum + Number(line.grossAmount ?? 0),
+                0,
+            )
+
+            if (!lines.length || lineGross <= 0) {
+                rowsByMonth.get(month)!.push(
+                    buildRow(
+                        paidAt,
+                        arNumber,
+                        customerLabel,
+                        `${tx.salesSource?.name ?? 'Marketplace'} payout`,
+                        tx.transactionNumber,
+                        bucket,
+                        payoutTotal,
+                    ),
+                )
+                continue
+            }
+
+            for (const line of lines) {
+                const gross = Number(line.grossAmount ?? 0)
+                const share = lineGross > 0 ? gross / lineGross : 0
+                const allocated = roundMoney(payoutTotal * share)
+                if (allocated <= 0) continue
+                rowsByMonth.get(month)!.push(
+                    buildRow(
+                        paidAt,
+                        arNumber,
+                        customerLabel,
+                        line.productName?.trim() ||
+                            line.description?.trim() ||
+                            tx.transactionNumber,
+                        tx.transactionNumber,
                         bucket,
                         allocated,
                     ),

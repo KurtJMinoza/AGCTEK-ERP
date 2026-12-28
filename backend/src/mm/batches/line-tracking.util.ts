@@ -103,28 +103,39 @@ export async function ensureMaterialBatch(
     materialId: string,
     rawBatch?: string | null,
     rawLot?: string | null,
+    options?: { create?: boolean },
 ): Promise<LineBatchTracking | null> {
-    const batchNumber = rawBatch?.trim()
-        ? formatTrackingNumber(rawBatch.trim())
+    const rawBatchValue = rawBatch?.trim() || null
+    const rawLotValue = rawLot?.trim() || null
+    const batchNumber = rawBatchValue
+        ? formatTrackingNumber(rawBatchValue)
         : null
-    const lotNumber = rawLot?.trim()
-        ? formatTrackingNumber(rawLot.trim())
-        : null
+    const lotNumber = rawLotValue ? formatTrackingNumber(rawLotValue) : null
     if (!batchNumber && !lotNumber) return null
 
     /** When operators enter only a lot, use it as the batch identity (same tracking key). */
     const resolvedBatchNumber = batchNumber ?? lotNumber!
+    const candidates = [
+        ...new Set(
+            [
+                batchNumber,
+                rawBatchValue?.toUpperCase() ?? null,
+                lotNumber,
+                rawLotValue?.toUpperCase() ?? null,
+                resolvedBatchNumber,
+            ].filter((value): value is string => Boolean(value)),
+        ),
+    ]
+    const create = options?.create !== false
 
-    await prisma.mmMaterial.updateMany({
-        where: { id: materialId, deletedAt: null, batchManaged: false },
-        data: { batchManaged: true },
-    })
-
-    const existing = await prisma.mmBatch.findFirst({
+    const rows = await prisma.mmBatch.findMany({
         where: {
             materialId,
-            batchNumber: resolvedBatchNumber,
             deletedAt: null,
+            OR: [
+                { batchNumber: { in: candidates } },
+                { lotNumber: { in: candidates } },
+            ],
         },
         select: {
             id: true,
@@ -133,13 +144,32 @@ export async function ensureMaterialBatch(
             expiryDate: true,
         },
     })
+    const existing =
+        rows.find((row) => row.batchNumber === resolvedBatchNumber) ??
+        rows.find((row) => batchNumber && row.batchNumber === batchNumber) ??
+        rows.find((row) => lotNumber && row.lotNumber === lotNumber) ??
+        rows.find((row) => candidates.includes(row.batchNumber)) ??
+        rows.find(
+            (row) =>
+                Boolean(row.lotNumber) &&
+                candidates.includes(row.lotNumber as string),
+        ) ??
+        null
     if (existing) {
-        if (lotNumber && existing.lotNumber && existing.lotNumber !== lotNumber) {
+        const matchedBatchNumber =
+            existing.batchNumber === resolvedBatchNumber ||
+            (batchNumber != null && existing.batchNumber === batchNumber)
+        if (
+            lotNumber &&
+            existing.lotNumber &&
+            existing.lotNumber !== lotNumber &&
+            matchedBatchNumber
+        ) {
             throw new BadRequestException(
-                `Batch ${resolvedBatchNumber} already exists with lot ${existing.lotNumber}.`,
+                `Batch ${existing.batchNumber} already exists with lot ${existing.lotNumber}.`,
             )
         }
-        if (lotNumber && !existing.lotNumber) {
+        if (create && lotNumber && !existing.lotNumber) {
             const updated = await prisma.mmBatch.update({
                 where: { id: existing.id },
                 data: { lotNumber },
@@ -164,6 +194,13 @@ export async function ensureMaterialBatch(
             expiryDate: existing.expiryDate ?? null,
         }
     }
+
+    if (!create) return null
+
+    await prisma.mmMaterial.updateMany({
+        where: { id: materialId, deletedAt: null, batchManaged: false },
+        data: { batchManaged: true },
+    })
 
     const created = await prisma.mmBatch.create({
         data: {

@@ -268,7 +268,7 @@ export class PermissionsService {
         }))
     }
 
-    /** Validates resource codes (known, no duplicates) and normalizes flags (any write implies read). */
+    /** Validates resource codes (known, no duplicates); read and write flags are independent. */
     async resolveEntries(entries: RolePermissionInput[]) {
         const codes = entries.map((e) => e.resourceCode)
         if (new Set(codes).size !== codes.length) {

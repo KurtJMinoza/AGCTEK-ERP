@@ -2,10 +2,16 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import dayjs from 'dayjs'
-import Dialog from '@/components/ui/Dialog'
+import { HiOutlineCash, HiOutlineDocumentText } from 'react-icons/hi'
+import ArPostingForm, {
+    PostingAttachment,
+    PostingDateField,
+    postingSelectProps,
+    readFileAsBase64,
+} from './ArPostingForm'
 import Button from '@/components/ui/Button'
 import Input from '@/components/ui/Input'
-import DatePicker from '@/components/ui/DatePicker'
+import Select from '@/components/ui/Select'
 import { FormItem } from '@/components/ui/Form'
 import Alert from '@/components/ui/Alert'
 import {
@@ -14,7 +20,7 @@ import {
     type ArOpenItemRow,
 } from '../../services/accountsReceivableService'
 import { formatFicoDate } from '../ficoTableUi'
-import { formatMoney } from '../journal/journalUi'
+import { formatJournalMoney } from '../journal/journalUi'
 import {
     arAmount,
     isMarketplaceReceivableOpenItem,
@@ -42,21 +48,6 @@ type Props = {
     onSuccess: () => void
 }
 
-const readFileAsBase64 = (file: File) =>
-    new Promise<{ contentBase64: string; mimeType: string }>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => {
-            const result = String(reader.result ?? '')
-            const comma = result.indexOf(',')
-            resolve({
-                contentBase64: comma >= 0 ? result.slice(comma + 1) : result,
-                mimeType: file.type || 'application/octet-stream',
-            })
-        }
-        reader.onerror = () => reject(new Error('Unable to read attachment'))
-        reader.readAsDataURL(file)
-    })
-
 const ArCollectionDialog = ({
     companyId,
     open,
@@ -67,7 +58,9 @@ const ArCollectionDialog = ({
     onSuccess,
 }: Props) => {
     const [customerId, setCustomerId] = useState(initialCustomerId ?? '')
-    const [collectionDate, setCollectionDate] = useState<Date | null>(new Date())
+    const [collectionDate, setCollectionDate] = useState<Date | null>(
+        new Date(),
+    )
     const [postingDate, setPostingDate] = useState<Date | null>(new Date())
     const [paymentMethodCode, setPaymentMethodCode] = useState('CASH')
     const [treasuryAccountId, setTreasuryAccountId] = useState('')
@@ -78,9 +71,17 @@ const ArCollectionDialog = ({
     const [attachmentFile, setAttachmentFile] = useState<File | null>(null)
     const [allocations, setAllocations] = useState<AllocationDraft[]>([])
     const [invoices, setInvoices] = useState<ArOpenItemRow[]>([])
-    const [marketplaceReceivables, setMarketplaceReceivables] = useState<ArOpenItemRow[]>([])
-    const [reference, setReference] = useState<ArCollectionReference | null>(null)
+    const [marketplaceReceivables, setMarketplaceReceivables] = useState<
+        ArOpenItemRow[]
+    >([])
+    const [reference, setReference] = useState<ArCollectionReference | null>(
+        null,
+    )
     const [loading, setLoading] = useState(false)
+    const [invoiceState, setInvoiceState] = useState<
+        'loading' | 'ready' | 'failed'
+    >('ready')
+    const [retry, setRetry] = useState(0)
     const [error, setError] = useState('')
 
     const selectedCustomer = customers.find((c) => c.customerId === customerId)
@@ -100,59 +101,92 @@ const ArCollectionDialog = ({
         setAttachmentFile(null)
         setAllocations([])
         setError('')
+        let active = true
+        setReference(null)
         void accountsReceivableService
             .fetchCollectionReference(companyId)
-            .then(setReference)
-            .catch(() => setReference(null))
+            .then((result) => {
+                if (active) setReference(result)
+            })
+            .catch(() => {
+                if (active) setReference(null)
+            })
+        return () => {
+            active = false
+        }
     }, [open, companyId, initialCustomerId])
 
     useEffect(() => {
+        setInvoices([])
+        setMarketplaceReceivables([])
+        setAllocations([])
         if (!open || !customerId) {
-            setInvoices([])
-            setMarketplaceReceivables([])
-            setAllocations([])
+            setInvoiceState('ready')
             return
         }
+        let active = true
+        setInvoiceState('loading')
         void accountsReceivableService
             .fetchOpenItems(companyId, false, undefined, customerId)
             .then((rows) => {
-                const allReceivables = rows.filter((row) =>
-                    isOrdinaryReceivableOpenItem(row) ||
-                    isMarketplaceReceivableOpenItem(row),
+                if (!active) return
+                setInvoiceState('ready')
+                const allReceivables = rows.filter(
+                    (row) =>
+                        isOrdinaryReceivableOpenItem(row) ||
+                        isMarketplaceReceivableOpenItem(row),
                 )
-                const marketplaceItems = allReceivables.filter(isMarketplaceReceivableOpenItem)
+                const marketplaceItems = allReceivables.filter(
+                    isMarketplaceReceivableOpenItem,
+                )
                 const receivable = allReceivables
                     .filter(isOrdinaryReceivableOpenItem)
                     .slice()
                     .sort((a, b) => {
-                        const aDue = a.dueDate ? new Date(a.dueDate).getTime() : Number.MAX_SAFE_INTEGER
-                        const bDue = b.dueDate ? new Date(b.dueDate).getTime() : Number.MAX_SAFE_INTEGER
+                        const aDue = a.dueDate
+                            ? new Date(a.dueDate).getTime()
+                            : Number.MAX_SAFE_INTEGER
+                        const bDue = b.dueDate
+                            ? new Date(b.dueDate).getTime()
+                            : Number.MAX_SAFE_INTEGER
                         return aDue - bDue
                     })
                 setInvoices(receivable)
                 setMarketplaceReceivables(marketplaceItems)
                 setAllocations(
-                    receivable.map((row) => ({ openItemId: row.id, amount: '' })),
+                    receivable.map((row) => ({
+                        openItemId: row.id,
+                        amount: '',
+                    })),
                 )
             })
             .catch(() => {
-                setInvoices([])
-                setMarketplaceReceivables([])
-                setAllocations([])
+                if (active) setInvoiceState('failed')
             })
-    }, [open, companyId, customerId])
+        return () => {
+            active = false
+        }
+    }, [open, companyId, customerId, retry])
 
     const allocatedTotal = useMemo(
         () =>
-            allocations.reduce((sum, row) => sum + (Number(row.amount) || 0), 0),
+            allocations.reduce(
+                (sum, row) => sum + Math.max(0, arAmount(row.amount)),
+                0,
+            ),
         [allocations],
     )
     const collectionTotal = Number(totalAmount) || 0
+    const hasNegativeAllocation = allocations.some(
+        (row) => Number(row.amount) < 0,
+    )
     const unallocated = Math.max(0, collectionTotal - allocatedTotal)
     const allocationExceedsCollection = allocatedTotal > collectionTotal
-    const marketplaceOnlyCustomer = marketplaceReceivables.length > 0 && invoices.length === 0
+    const marketplaceOnlyCustomer =
+        marketplaceReceivables.length > 0 && invoices.length === 0
 
     const setAllocationAmount = (openItemId: string, amount: string) => {
+        setError('')
         setAllocations((prev) =>
             prev.map((row) =>
                 row.openItemId === openItemId ? { ...row, amount } : row,
@@ -163,7 +197,9 @@ const ArCollectionDialog = ({
     const applyOldestDueFirst = () => {
         let remaining = collectionTotal
         if (!(remaining > 0)) {
-            setError('Enter the collection amount before suggesting allocations.')
+            setError(
+                'Enter the collection amount before suggesting allocations.',
+            )
             return
         }
         setAllocations(
@@ -184,7 +220,10 @@ const ArCollectionDialog = ({
     }
 
     const clearAllocations = () => {
-        setAllocations(invoices.map((row) => ({ openItemId: row.id, amount: '' })))
+        setError('')
+        setAllocations(
+            invoices.map((row) => ({ openItemId: row.id, amount: '' })),
+        )
     }
 
     const submit = async () => {
@@ -193,7 +232,9 @@ const ArCollectionDialog = ({
             return
         }
         if (marketplaceOnlyCustomer) {
-            setError('This customer has marketplace receivables. Record the actual payout from the E-Commerce Sales transaction; ordinary customer collections cannot clear marketplace AR.')
+            setError(
+                'This customer has marketplace receivables. Record the actual payout from the E-Commerce Sales transaction; ordinary customer collections cannot clear marketplace AR.',
+            )
             return
         }
         if (!collectionDate || !postingDate) {
@@ -214,7 +255,9 @@ const ArCollectionDialog = ({
             const invoice = invoices.find((row) => row.id === draft.openItemId)
             if (!invoice) continue
             if (amt - arAmount(invoice.openAmount) > 0.0001) {
-                setError('An allocation exceeds the outstanding invoice balance.')
+                setError(
+                    'An allocation exceeds the outstanding invoice balance.',
+                )
                 return
             }
         }
@@ -258,290 +301,406 @@ const ArCollectionDialog = ({
         }
     }
 
-    return (
-        <Dialog isOpen={open} width={920} onClose={onClose} onRequestClose={onClose}>
-            <h4 className="mb-1 text-lg font-semibold heading-text">
-                Record customer collection
-            </h4>
-            <p className="mb-4 text-sm text-gray-500">
-                Posts through the existing AR collections API — Dr cash/bank, Cr AR.
-            </p>
-            {error ? (
-                <Alert showIcon className="mb-3" type="danger">
-                    {error}
-                </Alert>
-            ) : null}
-            {marketplaceReceivables.length > 0 ? (
-                <Alert showIcon className="mb-3" type="info">
-                    Marketplace receivables are excluded from ordinary collection allocations. Record the actual payout from the E-Commerce Sales transaction to clear the marketplace AR with its confirmed fees and deductions.
-                </Alert>
-            ) : null}
-
-            <div className="grid gap-3 md:grid-cols-2">
-                <FormItem label="Customer" asterisk>
-                    <select
-                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800"
-                        value={customerId}
-                        onChange={(e) => setCustomerId(e.target.value)}
+    const money = (value: number | string) =>
+        formatJournalMoney(currencyCode, String(value))
+    const methods = reference?.paymentMethods ?? [
+        { code: 'CASH', label: 'Cash' },
+    ]
+    const accountLabel = (account: {
+        accountCode: string
+        accountName: string
+    }) => `${account.accountCode} · ${account.accountName}`
+    const totals = (
+        <dl className="flex flex-wrap justify-between gap-x-3 gap-y-1 sm:gap-x-6">
+            {[
+                ['Collection', money(collectionTotal)],
+                ['Allocated', money(allocatedTotal)],
+                allocationExceedsCollection
+                    ? ['Over by', money(allocatedTotal - collectionTotal)]
+                    : ['Unallocated', money(unallocated)],
+            ].map(([label, value]) => (
+                <div key={label} className="min-w-0">
+                    <dt className="text-xs text-gray-500 dark:text-gray-400">
+                        {label}
+                    </dt>
+                    <dd
+                        className={`break-words text-xs font-bold tabular-nums sm:text-sm ${label === 'Over by' ? 'text-red-600 dark:text-red-300' : label === 'Unallocated' ? 'text-primary-deep dark:text-blue-300' : 'heading-text'}`}
                     >
-                        <option value="">Choose customer…</option>
-                        {customers.map((customer) => (
-                            <option key={customer.customerId} value={customer.customerId}>
-                                {customer.label}
-                            </option>
-                        ))}
-                    </select>
+                        {value}
+                    </dd>
+                </div>
+            ))}
+        </dl>
+    )
+
+    return (
+        <ArPostingForm
+            open={open}
+            width={980}
+            title="Record customer collection"
+            description="Record a payment and apply it to open invoices or leave it unallocated."
+            icon={<HiOutlineCash />}
+            loading={loading}
+            disabled={
+                hasNegativeAllocation ||
+                allocationExceedsCollection ||
+                marketplaceOnlyCustomer ||
+                invoiceState !== 'ready'
+            }
+            error={
+                hasNegativeAllocation
+                    ? 'Invoice allocations cannot be negative.'
+                    : allocationExceedsCollection
+                      ? 'Allocated amounts exceed the payment. Reduce the allocations before posting.'
+                      : error
+            }
+            confirmText="Post collection"
+            onSubmit={submit}
+            onClose={onClose}
+            summary={totals}
+        >
+            <div className="grid gap-3 sm:grid-cols-2 sm:gap-x-4 lg:grid-cols-6 lg:[&>.form-item]:col-span-2">
+                <FormItem
+                    label="Customer"
+                    htmlFor="receipt-customer"
+                    asterisk
+                    className="lg:!col-span-4"
+                >
+                    <Select
+                        {...postingSelectProps}
+                        inputId="receipt-customer"
+                        placeholder="Search by name or customer number"
+                        isClearable
+                        value={selectedCustomer ?? null}
+                        options={customers}
+                        getOptionValue={(customer) => customer.customerId}
+                        onChange={(customer) => {
+                            setCustomerId(customer?.customerId ?? '')
+                            setError('')
+                        }}
+                    />
                 </FormItem>
-                <FormItem label={`Collection amount (${currencyCode})`} asterisk>
+                <FormItem
+                    label={`Collection amount (${currencyCode})`}
+                    htmlFor="receipt-total"
+                    asterisk
+                >
                     <Input
+                        id="receipt-total"
                         size="sm"
                         type="number"
                         min={0}
                         step="0.01"
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        className="font-bold tabular-nums"
                         value={totalAmount}
-                        onChange={(e) => setTotalAmount(e.target.value)}
-                    />
-                </FormItem>
-                <FormItem label="Collection date" asterisk>
-                    <DatePicker
-                        size="sm"
-                        value={collectionDate}
-                        onChange={(d) => setCollectionDate(d)}
-                    />
-                </FormItem>
-                <FormItem label="Posting date" asterisk>
-                    <DatePicker
-                        size="sm"
-                        value={postingDate}
-                        onChange={(d) => setPostingDate(d)}
-                    />
-                </FormItem>
-                <FormItem label="Payment method" asterisk>
-                    <select
-                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800"
-                        value={paymentMethodCode}
-                        onChange={(e) => setPaymentMethodCode(e.target.value)}
-                    >
-                        {(reference?.paymentMethods ?? [{ code: 'CASH', label: 'Cash' }]).map(
-                            (method) => (
-                                <option key={method.code} value={method.code}>
-                                    {method.label}
-                                </option>
-                            ),
-                        )}
-                    </select>
-                </FormItem>
-                <FormItem label="Treasury account">
-                    <select
-                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800"
-                        value={treasuryAccountId}
                         onChange={(e) => {
-                            setTreasuryAccountId(e.target.value)
-                            if (e.target.value) setBankAccountId('')
+                            setError('')
+                            setTotalAmount(e.target.value)
                         }}
-                    >
-                        <option value="">— Auto by payment method —</option>
-                        {(reference?.treasuryAccounts ?? []).map((account) => (
-                            <option key={account.id} value={account.id}>
-                                {account.accountCode} · {account.accountName}
-                            </option>
-                        ))}
-                    </select>
+                    />
                 </FormItem>
-                <FormItem label="Cash / bank G/L (optional override)">
-                    <select
-                        className="w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800"
-                        value={bankAccountId}
-                        onChange={(e) => {
-                            setBankAccountId(e.target.value)
-                            if (e.target.value) setTreasuryAccountId('')
-                        }}
-                    >
-                        <option value="">— Use determination / treasury —</option>
-                        {(reference?.bankGlAccounts ?? []).map((account) => (
-                            <option key={account.id} value={account.id}>
-                                {account.accountCode} · {account.accountName}
-                            </option>
-                        ))}
-                    </select>
+                <PostingDateField
+                    id="receipt-date"
+                    label="Collection date"
+                    value={collectionDate}
+                    onChange={setCollectionDate}
+                />
+                <PostingDateField
+                    id="receipt-posting"
+                    label="Posting date"
+                    value={postingDate}
+                    onChange={setPostingDate}
+                />
+                <FormItem
+                    label="Payment method"
+                    htmlFor="receipt-method"
+                    asterisk
+                >
+                    <Select
+                        {...postingSelectProps}
+                        inputId="receipt-method"
+                        value={
+                            methods.find(
+                                (method) => method.code === paymentMethodCode,
+                            ) ?? null
+                        }
+                        options={methods}
+                        getOptionValue={(method) => method.code}
+                        placeholder="Choose payment method"
+                        onChange={(method) =>
+                            method && setPaymentMethodCode(method.code)
+                        }
+                    />
                 </FormItem>
-                <FormItem label="External reference">
+                <FormItem
+                    label="External reference"
+                    htmlFor="receipt-reference"
+                >
                     <Input
+                        id="receipt-reference"
                         size="sm"
                         value={paymentReference}
+                        placeholder="Receipt or transfer number"
                         onChange={(e) => setPaymentReference(e.target.value)}
                     />
                 </FormItem>
-                <FormItem label="Remarks" className="md:col-span-2">
+                <FormItem label="Treasury account" htmlFor="receipt-treasury">
+                    <Select
+                        {...postingSelectProps}
+                        inputId="receipt-treasury"
+                        isClearable
+                        placeholder="Auto by payment method"
+                        options={reference?.treasuryAccounts ?? []}
+                        value={
+                            reference?.treasuryAccounts.find(
+                                (a) => a.id === treasuryAccountId,
+                            ) ?? null
+                        }
+                        getOptionLabel={accountLabel}
+                        getOptionValue={(a) => a.id}
+                        onChange={(account) => {
+                            setTreasuryAccountId(account?.id ?? '')
+                            if (account) setBankAccountId('')
+                        }}
+                    />
+                </FormItem>
+                <FormItem
+                    label="Cash or bank G/L override"
+                    htmlFor="receipt-gl"
+                >
+                    <Select
+                        {...postingSelectProps}
+                        inputId="receipt-gl"
+                        isClearable
+                        placeholder="Use automatic account selection"
+                        options={reference?.bankGlAccounts ?? []}
+                        value={
+                            reference?.bankGlAccounts.find(
+                                (a) => a.id === bankAccountId,
+                            ) ?? null
+                        }
+                        getOptionLabel={accountLabel}
+                        getOptionValue={(a) => a.id}
+                        onChange={(account) => {
+                            setBankAccountId(account?.id ?? '')
+                            if (account) setTreasuryAccountId('')
+                        }}
+                    />
+                </FormItem>
+            </div>
+
+            <section className="space-y-3 border-y border-gray-200 py-4 dark:border-gray-700">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h5 className="flex items-center gap-2 text-sm font-semibold">
+                        <HiOutlineDocumentText
+                            className="text-lg text-primary"
+                            aria-hidden
+                        />
+                        Invoice allocation
+                        {invoices.length > 0 && (
+                            <span className="rounded-full bg-primary-subtle px-2 text-xs leading-5 text-primary-deep dark:text-blue-300">
+                                {invoices.length}
+                            </span>
+                        )}
+                    </h5>
+                    {invoices.length > 0 && (
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="sm"
+                                variant="plain"
+                                onClick={clearAllocations}
+                            >
+                                Clear
+                            </Button>
+                            <Button size="sm" onClick={applyOldestDueFirst}>
+                                Oldest-due first
+                            </Button>
+                        </div>
+                    )}
+                </div>
+                {marketplaceReceivables.length > 0 && (
+                    <Alert showIcon type="info">
+                        {marketplaceOnlyCustomer
+                            ? 'Only marketplace receivables are open. '
+                            : 'Marketplace receivables are excluded. '}
+                        Record the payout from the related E-Commerce Sales
+                        transaction.
+                    </Alert>
+                )}
+                {invoiceState === 'failed' ? (
+                    <Alert showIcon type="danger">
+                        Could not load open invoices.{' '}
+                        <button
+                            type="button"
+                            className="font-semibold underline"
+                            onClick={() => setRetry((n) => n + 1)}
+                        >
+                            Retry
+                        </button>
+                    </Alert>
+                ) : !invoices.length && !marketplaceOnlyCustomer ? (
+                    <div
+                        role="status"
+                        className="rounded-xl border border-dashed border-gray-300 bg-gray-50/60 p-4 text-center text-sm text-gray-500 dark:border-gray-600 dark:bg-gray-900/40 dark:text-gray-400"
+                    >
+                        {!customerId
+                            ? 'Choose a customer to see open invoices.'
+                            : invoiceState === 'loading'
+                              ? 'Loading invoices…'
+                              : 'No open invoices. This payment will remain unallocated.'}
+                    </div>
+                ) : null}
+                {invoices.length > 0 && (
+                    <div className="max-h-72 overflow-y-auto rounded-xl border border-gray-200 dark:border-gray-700 max-md:max-h-none">
+                        <table
+                            className="w-full text-left text-xs tabular-nums max-md:block md:table-fixed"
+                            aria-label="Open invoices"
+                        >
+                            <thead className="sticky top-0 z-10 bg-gray-50 text-gray-600 max-md:sr-only dark:bg-gray-900 dark:text-gray-300">
+                                <tr className="[&_th]:px-3 [&_th]:py-2.5 [&_th]:font-semibold">
+                                    <th className="w-[21%]">Invoice</th>
+                                    <th className="w-[14%]">Due date</th>
+                                    <th className="text-right">Original</th>
+                                    <th className="text-right">Outstanding</th>
+                                    <th className="text-right">Allocate</th>
+                                    <th className="text-right">Remaining</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-gray-200 max-md:block dark:divide-gray-700">
+                                {invoices.map((invoice, index) => {
+                                    const draft = allocations[index]
+                                    const allocated = Number(draft?.amount) || 0
+                                    const balance = arAmount(invoice.openAmount)
+                                    const invoiceRef =
+                                        invoice.document?.referenceNumber ??
+                                        invoice.id.slice(-8)
+                                    const over = allocated - balance > 0.0001
+                                    return (
+                                        <tr
+                                            key={invoice.id}
+                                            className="focus-within:bg-primary-subtle/50 max-md:grid max-md:grid-cols-2 max-md:items-center max-md:gap-3 max-md:p-3 md:[&_td]:px-3 md:[&_td]:py-2 [&_td]:[overflow-wrap:anywhere]"
+                                        >
+                                            <td>
+                                                <span className="block font-semibold heading-text">
+                                                    {invoiceRef}
+                                                </span>
+                                                <span className="text-gray-500 dark:text-gray-400">
+                                                    {formatFicoDate(
+                                                        invoice.document
+                                                            ?.documentDate ??
+                                                            invoice.baselineDate,
+                                                    )}
+                                                </span>
+                                            </td>
+                                            <td className="max-md:text-right">
+                                                <span className="md:hidden">
+                                                    Due{' '}
+                                                </span>
+                                                {formatFicoDate(
+                                                    invoice.dueDate,
+                                                )}
+                                            </td>
+                                            <td className="md:text-right">
+                                                <span className="block text-gray-500 md:hidden dark:text-gray-400">
+                                                    Original
+                                                </span>
+                                                {money(
+                                                    invoice.originalAmount ??
+                                                        invoice.openAmount,
+                                                )}
+                                            </td>
+                                            <td className="text-right font-semibold heading-text">
+                                                <span className="block font-normal text-gray-500 md:hidden dark:text-gray-400">
+                                                    Outstanding
+                                                </span>
+                                                {money(invoice.openAmount)}
+                                            </td>
+                                            <td>
+                                                <span className="mb-1 block md:hidden">
+                                                    Allocate
+                                                </span>
+                                                <Input
+                                                    size="sm"
+                                                    type="number"
+                                                    aria-label={`Allocate to ${invoiceRef}`}
+                                                    min={0}
+                                                    step="0.01"
+                                                    inputMode="decimal"
+                                                    placeholder="0.00"
+                                                    className="!px-2 text-right tabular-nums"
+                                                    invalid={
+                                                        over || allocated < 0
+                                                    }
+                                                    value={draft?.amount ?? ''}
+                                                    onChange={(e) =>
+                                                        setAllocationAmount(
+                                                            invoice.id,
+                                                            e.target.value,
+                                                        )
+                                                    }
+                                                />
+                                            </td>
+                                            <td
+                                                className={
+                                                    over
+                                                        ? 'text-right font-semibold text-red-600 dark:text-red-300'
+                                                        : 'text-right'
+                                                }
+                                            >
+                                                <span
+                                                    className={
+                                                        over
+                                                            ? 'block'
+                                                            : 'block text-gray-500 md:hidden dark:text-gray-400'
+                                                    }
+                                                >
+                                                    {over
+                                                        ? 'Over by'
+                                                        : 'Remaining'}
+                                                </span>
+                                                {money(
+                                                    over
+                                                        ? allocated - balance
+                                                        : Math.max(
+                                                              0,
+                                                              balance -
+                                                                  Math.max(
+                                                                      0,
+                                                                      allocated,
+                                                                  ),
+                                                          ),
+                                                )}
+                                            </td>
+                                        </tr>
+                                    )
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+                <div className="hidden [@media(max-height:480px)]:block">
+                    {totals}
+                </div>
+            </section>
+
+            <div className="grid gap-3">
+                <FormItem label="Remarks" htmlFor="receipt-remarks">
                     <Input
+                        id="receipt-remarks"
                         size="sm"
                         value={remarks}
+                        placeholder="Add a note about this payment"
                         onChange={(e) => setRemarks(e.target.value)}
                     />
                 </FormItem>
-                <FormItem label="Supporting attachment" className="md:col-span-2">
-                    <input
-                        type="file"
-                        className="block w-full text-sm text-gray-600"
-                        onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
-                    />
-                </FormItem>
+                <PostingAttachment
+                    file={attachmentFile}
+                    onChange={setAttachmentFile}
+                />
             </div>
-
-            <div className="mt-5 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <h5 className="text-sm font-semibold">Invoice allocation</h5>
-                        <p className="text-xs text-gray-500">
-                            Oldest-due invoices listed first. Leave blank for unallocated
-                            receipt.
-                        </p>
-                    </div>
-                    <div className="flex gap-2">
-                        <Button size="sm" variant="plain" onClick={clearAllocations}>
-                            Clear
-                        </Button>
-                        <Button size="sm" variant="plain" onClick={applyOldestDueFirst}>
-                            Oldest-due first
-                        </Button>
-                    </div>
-                </div>
-                <div className="max-h-72 overflow-auto">
-                    <table className="min-w-full text-left text-xs">
-                        <thead className="sticky top-0 bg-gray-50 text-gray-500 dark:bg-gray-900">
-                            <tr>
-                                <th className="px-2 py-2">Invoice</th>
-                                <th className="px-2 py-2">Invoice date</th>
-                                <th className="px-2 py-2">Due date</th>
-                                <th className="px-2 py-2 text-right">Original</th>
-                                <th className="px-2 py-2 text-right">Outstanding</th>
-                                <th className="px-2 py-2 text-right">Allocate</th>
-                                <th className="px-2 py-2 text-right">Remaining</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {!customerId ? (
-                                <tr>
-                                    <td
-                                        colSpan={7}
-                                        className="px-2 py-6 text-center text-gray-500"
-                                    >
-                                        Select a customer to load outstanding invoices.
-                                    </td>
-                                </tr>
-                            ) : null}
-                            {customerId && !invoices.length ? (
-                                <tr>
-                                    <td
-                                        colSpan={7}
-                                        className="px-2 py-6 text-center text-gray-500"
-                                    >
-                                        {marketplaceOnlyCustomer
-                                            ? 'Only marketplace receivables are open. Record the payout from the related E-Commerce Sales transaction.'
-                                            : 'No open receivable invoices for this customer.'}
-                                    </td>
-                                </tr>
-                            ) : null}
-                            {invoices.map((invoice) => {
-                                const draft = allocations.find(
-                                    (row) => row.openItemId === invoice.id,
-                                )
-                                const allocated = Number(draft?.amount) || 0
-                                const remaining = Math.max(
-                                    0,
-                                    arAmount(invoice.openAmount) - allocated,
-                                )
-                                return (
-                                    <tr
-                                        key={invoice.id}
-                                        className="border-t border-gray-100 dark:border-gray-800"
-                                    >
-                                        <td className="px-2 py-2 font-mono">
-                                            {invoice.document?.referenceNumber ??
-                                                invoice.id.slice(-8)}
-                                        </td>
-                                        <td className="px-2 py-2">
-                                            {formatFicoDate(
-                                                invoice.document?.documentDate ??
-                                                    invoice.baselineDate,
-                                            )}
-                                        </td>
-                                        <td className="px-2 py-2">
-                                            {formatFicoDate(invoice.dueDate)}
-                                        </td>
-                                        <td className="px-2 py-2 text-right tabular-nums">
-                                            {formatMoney(
-                                                currencyCode,
-                                                String(invoice.originalAmount ?? invoice.openAmount),
-                                            )}
-                                        </td>
-                                        <td className="px-2 py-2 text-right tabular-nums">
-                                            {formatMoney(
-                                                currencyCode,
-                                                String(invoice.openAmount),
-                                            )}
-                                        </td>
-                                        <td className="px-2 py-2 text-right">
-                                            <Input
-                                                size="sm"
-                                                type="number"
-                                                min={0}
-                                                step="0.01"
-                                                className="ml-auto max-w-[110px]"
-                                                value={draft?.amount ?? ''}
-                                                onChange={(e) =>
-                                                    setAllocationAmount(
-                                                        invoice.id,
-                                                        e.target.value,
-                                                    )
-                                                }
-                                            />
-                                        </td>
-                                        <td className="px-2 py-2 text-right tabular-nums">
-                                            {formatMoney(currencyCode, String(remaining))}
-                                        </td>
-                                    </tr>
-                                )
-                            })}
-                        </tbody>
-                    </table>
-                </div>
-                <div className="mt-3 grid gap-2 rounded-md bg-gray-50 p-3 text-xs dark:bg-gray-900/40 sm:grid-cols-3">
-                    <div>
-                        Collection{' '}
-                        <span className="font-semibold tabular-nums">
-                            {formatMoney(currencyCode, String(collectionTotal))}
-                        </span>
-                    </div>
-                    <div>
-                        Allocated{' '}
-                        <span className="font-semibold tabular-nums">
-                            {formatMoney(currencyCode, String(allocatedTotal))}
-                        </span>
-                    </div>
-                    <div>
-                        Unallocated{' '}
-                        <span className="font-semibold tabular-nums">
-                            {formatMoney(currencyCode, String(unallocated))}
-                        </span>
-                    </div>
-                </div>
-                {allocationExceedsCollection && (
-                    <p role="alert" className="mt-2 text-xs font-medium text-red-600">
-                        Allocated total exceeds the collection by {formatMoney(currencyCode, String(allocatedTotal - collectionTotal))}. Reduce invoice allocations before posting.
-                    </p>
-                )}
-            </div>
-
-            <div className="mt-6 flex justify-end gap-2">
-                <Button size="sm" variant="plain" disabled={loading} onClick={onClose}>
-                    Cancel
-                </Button>
-                <Button size="sm" variant="solid" loading={loading} disabled={loading || allocationExceedsCollection || marketplaceOnlyCustomer} onClick={submit}>
-                    Post collection
-                </Button>
-            </div>
-        </Dialog>
+        </ArPostingForm>
     )
 }
 

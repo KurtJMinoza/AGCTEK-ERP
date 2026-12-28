@@ -9,10 +9,11 @@ import type {
 import {
     EXT_LINE_UNIT_COST,
     EXT_SALE_AT,
-    LINE_AMOUNT,
+    LINE_NET_SALES_AMOUNT,
     LINE_UNIT_COST,
     MANILA_OFFSET_MS,
     roundMoney,
+    EXT_ANALYTICS_ELIGIBLE,
     scopedOrders,
 } from './sales-analytics.service'
 
@@ -266,10 +267,11 @@ export class SalesPerformanceService {
                 FROM (
                     SELECT
                         l."quantity" AS quantity,
-                        ${LINE_AMOUNT} AS amount,
+                        ${LINE_NET_SALES_AMOUNT} AS amount,
                         ${LINE_UNIT_COST} AS unit_cost
                     FROM scoped s
                     JOIN "sd_sales_order_lines" l ON l."salesOrderId" = s."id"
+                    JOIN "sd_sales_orders" o ON o."id" = s."id"
                     LEFT JOIN "mm_materials" m ON m."id" = l."materialId"
                     WHERE s.src = 'SO'
                     UNION ALL
@@ -335,7 +337,7 @@ export class SalesPerformanceService {
                 ? this.prisma.$queryRaw<AmountRow[]>`
                     SELECT COALESCE(SUM(t."grandTotal"), 0) AS amount
                     FROM "sd_ext_platform_transactions" t
-                    WHERE t."status" IN ('CONFIRMED', 'APPROVED')
+                    WHERE ${EXT_ANALYTICS_ELIGIBLE}
                       AND ${EXT_SALE_AT} >= ${from}
                       AND ${EXT_SALE_AT} <= ${to}`
                 : Promise.resolve<AmountRow[]>([]),

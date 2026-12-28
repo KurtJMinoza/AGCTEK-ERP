@@ -66,7 +66,7 @@ export class ListProductsQueryDto {
     @MaxLength(64)
     sku?: string
 
-    /** Matches name, SKU or category (case-insensitive). */
+    /** Matches name, SKU, category, or linked material brand (case-insensitive). */
     @IsOptional()
     @IsString()
     @MaxLength(100)
@@ -114,6 +114,17 @@ export class CreateProductDto {
     @Min(0)
     @Max(MAX_PRICE)
     originalPrice?: number | null
+
+    /**
+     * Brand of the linked MM material. Blank clears the material brand.
+     * The catalog does not store a separate brand of its own.
+     */
+    @IsOptional()
+    @Transform(emptyToNull)
+    @ValidateIf((_, value) => value !== null)
+    @IsString()
+    @MaxLength(80)
+    brand?: string | null
 
     /** Ignored for stock items: the linked MM material's category is used. */
     @IsOptional()
@@ -220,6 +231,16 @@ export class UpdateProductDto {
     @IsString()
     @MaxLength(2000)
     description?: string
+
+    /**
+     * Brand of the linked MM material. Blank clears the material brand.
+     */
+    @IsOptional()
+    @Transform(emptyToNull)
+    @ValidateIf((_, value) => value !== null)
+    @IsString()
+    @MaxLength(80)
+    brand?: string | null
 
     @IsOptional()
     @IsNumber({ maxDecimalPlaces: 2 })

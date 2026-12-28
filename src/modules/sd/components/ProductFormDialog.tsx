@@ -65,6 +65,7 @@ const productSchema = z
         videoUrls: z.array(z.string()),
         addOn: z.boolean(),
         name: z.string().trim().min(2, 'At least 2 characters').max(200),
+        brand: z.string().trim().max(80),
         price: z
             .number({ message: 'Selling price is required' })
             .min(0.01, 'Enter a selling price greater than zero')
@@ -277,6 +278,7 @@ const toFormValues = (
               autoGenerateSku: false,
               sku: product.sku,
               name: product.name,
+              brand: product.brand ?? '',
               price: product.price,
               originalPrice: product.originalPrice ?? undefined,
               imageUrl: product.imageUrl,
@@ -306,6 +308,7 @@ const toFormValues = (
               autoGenerateSku: true,
               sku: '',
               name: '',
+              brand: '',
               price: undefined as unknown as number,
               originalPrice: undefined,
               imageUrl: '',
@@ -722,6 +725,10 @@ const ProductFormDialog = ({
         const primary = materials[0]
         setMmCategory(primary?.general.materialCategory ?? null)
         setValuationCurrency(primary?.valuation.currencyCode ?? null)
+        const materialBrand = primary?.general.brand?.trim() ?? ''
+        if (materialBrand && !getValues('brand').trim()) {
+            setValue('brand', materialBrand, { shouldDirty: true })
+        }
         const ready =
             materials.length === 0
                 ? true
@@ -915,6 +922,7 @@ const ProductFormDialog = ({
             ...rest,
             sku: autoSku ? '' : values.sku.toUpperCase(),
             badge: values.badge || null,
+            brand: values.brand.trim() || null,
             productType: values.productType,
             productConfig: values.productConfig,
             autoGenerateSku: !editing && autoSku,
@@ -1272,6 +1280,23 @@ const ProductFormDialog = ({
                             render={({ field }) => (
                                 <Input
                                     placeholder="e.g. Vitamin D3 2000 IU"
+                                    {...field}
+                                />
+                            )}
+                        />
+                    </FormItem>
+                    <FormItem
+                        label="Brand"
+                        className="md:col-span-2"
+                        invalid={Boolean(errors.brand)}
+                        errorMessage={errors.brand?.message}
+                    >
+                        <Controller
+                            name="brand"
+                            control={control}
+                            render={({ field }) => (
+                                <Input
+                                    placeholder="e.g. Kirkland"
                                     {...field}
                                 />
                             )}

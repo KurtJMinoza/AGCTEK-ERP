@@ -24,3 +24,12 @@ export const isCustomerCreditOpenItem = (item: ArOpenItemRow) =>
     item.direction === 'CREDIT' &&
     ['OPEN', 'PARTIALLY_CLEARED'].includes(item.status) &&
     arAmount(item.openAmount) > 0
+
+export const customerDisplayName = (row: Pick<ArOpenItemRow, 'customer' | 'customerId'>) => {
+    const c = row.customer
+    if (!c) return row.customerId
+    const contact = c.contactName?.trim()
+    const company = c.companyName?.trim()
+    if (contact && company && contact !== company) return contact
+    return contact || company || c.customerNumber
+}

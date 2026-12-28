@@ -342,7 +342,7 @@ export class PosCollectionService {
             `
             await tx.$queryRaw`
                 SELECT id FROM sd_pos_receivables
-                WHERE sales_order_id = ${payment.salesOrderId}
+                WHERE "salesOrderId" = ${payment.salesOrderId}
                 FOR UPDATE
             `
             const lockedPayment = await tx.sdSalesOrderPayment.findUnique({

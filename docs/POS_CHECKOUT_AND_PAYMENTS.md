@@ -124,9 +124,15 @@ total), the totals box, **cash / credit** boxes, and Prepared By / Checked By /
 Received signature lines. Prepared By is the cashier's **full name**
 (`PosReceipt.cashierName`, resolved by the server from the user that served the
 sale: "First Last", else the login name). Category and brand come
-from the MM material on each line (`PosReceipt.lines[].category|brand`). A
-discount is recorded for the whole order, so the Discount column shows "—" per
-line and the order discount appears in the totals box as "Less: Discount".
+from the MM material on each line (`PosReceipt.lines[].category|brand`).
+Automatic product or category template discounts appear as a negative amount
+in that item's Discount column. A cashier-entered transaction discount appears
+in the totals box as "Less: Transaction discount".
+
+Sales Analysis uses the line's saved catalogue price as SRP, reports item and
+allocated transaction discounts separately, and uses the resulting net line
+amount in product and sales-performance totals. Sales Order detail shows SRP,
+the automatic item discount, and the net unit price from the sale snapshot.
 
 **Two copies per sheet.** `POSReceiptSheet` prints the receipt twice on one A4
 page (top and bottom half) with a dashed **cut line** between them.

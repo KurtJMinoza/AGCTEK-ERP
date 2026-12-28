@@ -122,6 +122,8 @@ const SalesAnalysisDashboard = () => {
     >(null)
     const [lineReportOpen, setLineReportOpen] = useState(false)
     const [lineReportFiltersOpen, setLineReportFiltersOpen] = useState(false)
+    const [lineReportPage, setLineReportPage] = useState(1)
+    const [lineReportPageSize, setLineReportPageSize] = useState(25)
     const [customFrom, setCustomFrom] = useState<Date | null>(() =>
         dayjs().startOf('month').toDate(),
     )
@@ -380,6 +382,15 @@ const SalesAnalysisDashboard = () => {
         clearFilters: clearLineReportFilters,
         hasActiveFilters: lineReportFiltersActive,
     } = useSalesLineReportFilters(lineReport)
+
+    const visibleLineReportPage = Math.min(
+        lineReportPage,
+        Math.max(1, Math.ceil(filteredLineReport.length / lineReportPageSize)),
+    )
+    const pagedLineReport = useMemo(() => {
+        const start = (visibleLineReportPage - 1) * lineReportPageSize
+        return filteredLineReport.slice(start, start + lineReportPageSize)
+    }, [filteredLineReport, visibleLineReportPage, lineReportPageSize])
 
     const lineReportPeriodLabel = data
         ? `${formatPeriodDate(data.from)} – ${formatPeriodDate(data.to)} · ${CHANNEL_LABEL[data.channel] ?? data.channel}`
@@ -743,8 +754,11 @@ const SalesAnalysisDashboard = () => {
                 </AdaptiveCard>
             ) : null}
 
-            <div className="mb-4 grid grid-cols-1 gap-4 xl:grid-cols-3">
-                <AdaptiveCard className="xl:col-span-2">
+            <div className="mb-4 grid grid-cols-1 items-stretch gap-4 xl:grid-cols-3">
+                <AdaptiveCard
+                    className="h-full xl:col-span-2"
+                    bodyClass="flex h-full min-h-0 flex-col"
+                >
                     <SectionTitle
                         title="Best-selling products"
                         description="Top products in the period · click one to see who bought it"
@@ -759,7 +773,7 @@ const SalesAnalysisDashboard = () => {
                     />
                 </AdaptiveCard>
 
-                <AdaptiveCard>
+                <AdaptiveCard className="h-full" bodyClass="flex h-full min-h-0 flex-col">
                     <SectionTitle
                         title="Top customers"
                         description="Who bought the most in the period"
@@ -883,9 +897,19 @@ const SalesAnalysisDashboard = () => {
                             columns={
                                 lineReportSummaryColumns as ColumnDef<unknown>[]
                             }
-                            data={filteredLineReport}
+                            data={pagedLineReport}
                             noData={!filteredLineReport.length}
-                            hidePagination
+                            pagingData={{
+                                total: filteredLineReport.length,
+                                pageIndex: visibleLineReportPage,
+                                pageSize: lineReportPageSize,
+                            }}
+                            onPaginationChange={setLineReportPage}
+                            onSelectChange={(size) => {
+                                setLineReportPageSize(size)
+                                setLineReportPage(1)
+                            }}
+                            pageSizes={[10, 25, 50, 100]}
                             compact
                         />
                     )}

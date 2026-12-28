@@ -202,12 +202,20 @@ describe('ConsignmentsService.updateStatus', () => {
     })
 
     it('CANCELLED before pickup returns the shipment to the own fleet and clears the SD projection', async () => {
-        const { service, shipmentUpdates, emitted } = setup({})
+        const { service, prisma, shipmentUpdates, emitted } = setup({})
         await service.updateStatus('cc-1', { status: 'CANCELLED' })
         expect(shipmentUpdates[0].data).toMatchObject({
             status: 'READY',
             executionMode: 'OWN_FLEET',
         })
+        expect(prisma.courierConsignment.updateMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    status: 'CANCELLED',
+                    trackingNumber: null,
+                }),
+            }),
+        )
         expect(emitted.map(([name]) => name)).toEqual([
             'courier.consignment.changed',
             'courier.consignment.status-changed',
@@ -341,7 +349,9 @@ describe('ConsignmentsService.book', () => {
                     if (opts.createError) throw opts.createError
                     return { id: 'cc-1' }
                 }),
+                update: jest.fn(async () => ({})),
                 updateMany: jest.fn(async () => ({ count: 1 })),
+                findFirst: jest.fn(async () => null),
                 findUnique: jest.fn(async () => ({
                     id: 'cc-1',
                     status: 'BOOKED',
@@ -455,6 +465,72 @@ describe('ConsignmentsService.book', () => {
                 data: expect.objectContaining({ status: 'BOOKED', pickedUpAt: null }),
             }),
         )
+    })
+
+    it('releases a waybill held only by a voided sale and books it again', async () => {
+        const { service, prisma, events } = setup()
+        ;(prisma.courierConsignment.findFirst as jest.Mock).mockResolvedValue({
+            id: 'cc-old',
+            status: 'DELIVERED',
+            shipmentId: 'sh-old',
+            shipment: {
+                reference: 'MM-PKG-000035',
+                externalOrderId: 'EPT-000849',
+                sourceDocumentId: 'tx-old',
+            },
+        })
+        ;(prisma as { sdExtPlatformTransaction?: unknown }).sdExtPlatformTransaction =
+            {
+                findFirst: jest.fn(async () => ({
+                    transactionNumber: 'EPT-000849',
+                    status: 'CANCELLED',
+                })),
+            }
+
+        await service.book(body, 'user-1')
+
+        expect(prisma.courierConsignment.update).toHaveBeenCalledWith({
+            where: { id: 'cc-old' },
+            data: { trackingNumber: null },
+        })
+        expect(events).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    consignmentId: 'cc-old',
+                    note: expect.stringContaining('EPT-000849'),
+                }),
+                expect.objectContaining({ status: 'BOOKED' }),
+            ]),
+        )
+        expect(prisma.courierConsignment.create).toHaveBeenCalled()
+    })
+
+    it('keeps a waybill that an open sale still owns', async () => {
+        const { service, prisma } = setup()
+        ;(prisma.courierConsignment.findFirst as jest.Mock).mockResolvedValue({
+            id: 'cc-live',
+            status: 'BOOKED',
+            shipmentId: 'sh-live',
+            shipment: {
+                reference: 'MM-PKG-000040',
+                externalOrderId: 'EPT-000860',
+                sourceDocumentId: 'tx-live',
+            },
+        })
+        ;(prisma as { sdExtPlatformTransaction?: unknown }).sdExtPlatformTransaction =
+            {
+                findFirst: jest.fn(async () => ({
+                    transactionNumber: 'EPT-000860',
+                    status: 'PACKED',
+                })),
+            }
+
+        await expect(service.book(body, 'user-1')).rejects.toThrow(
+            /EPT-000860 \(PACKED\)/,
+        )
+
+        expect(prisma.courierConsignment.update).not.toHaveBeenCalled()
+        expect(prisma.courierConsignment.create).not.toHaveBeenCalled()
     })
 
     it('reports a duplicate tracking number for the same carrier as a conflict', async () => {

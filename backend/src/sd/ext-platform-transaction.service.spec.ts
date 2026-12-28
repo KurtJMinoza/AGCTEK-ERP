@@ -648,25 +648,129 @@ describe('ExtPlatformTransactionService batch and lot tracking', () => {
         ).not.toHaveBeenCalled()
     })
 
-    it('rejects an unknown explicit batch without creating MM master data', async () => {
+    it('creates a missing batch and lot on the material when the sale is saved', async () => {
         const service = makeService() as unknown as {
             resolveExternalLineTracking: (
                 materialId: string,
                 batchNumber?: string,
                 lotNumber?: string,
-            ) => Promise<unknown>
+                createIfMissing?: boolean,
+            ) => Promise<Record<string, unknown>>
             prisma: {
-                mmBatch: { findFirst: jest.Mock }
+                mmBatch: {
+                    findMany: jest.Mock
+                    create: jest.Mock
+                    update: jest.Mock
+                }
+                mmMaterial: { updateMany: jest.Mock }
             }
         }
         service.prisma.mmBatch = {
-            findFirst: jest.fn().mockResolvedValue(null),
+            findMany: jest.fn().mockResolvedValue([]),
+            create: jest.fn().mockResolvedValue({
+                id: 'batch-new',
+                batchNumber: '123123123',
+                lotNumber: '123123123',
+                expiryDate: null,
+            }),
+            update: jest.fn(),
+        }
+        service.prisma.mmMaterial = {
+            updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         }
 
         await expect(
-            service.resolveExternalLineTracking('m-vat', 'BATCH-404'),
-        ).rejects.toThrow('was not found for this product')
-        expect(service.prisma.mmBatch.findFirst).toHaveBeenCalled()
+            service.resolveExternalLineTracking(
+                'm-vat',
+                '123123123',
+                '123123123',
+                true,
+            ),
+        ).resolves.toMatchObject({
+            batchId: 'batch-new',
+            batchNumber: '123123123',
+            lotNumber: '123123123',
+        })
+        expect(service.prisma.mmBatch.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    materialId: 'm-vat',
+                    batchNumber: '123123123',
+                    lotNumber: '123123123',
+                }),
+            }),
+        )
+    })
+
+    it('uses the material batch when the entered lot already exists', async () => {
+        const service = makeService() as unknown as {
+            resolveExternalLineTracking: (
+                materialId: string,
+                batchNumber?: string,
+                lotNumber?: string,
+                createIfMissing?: boolean,
+            ) => Promise<Record<string, unknown>>
+            prisma: {
+                mmBatch: { findMany: jest.Mock; create: jest.Mock }
+            }
+        }
+        service.prisma.mmBatch = {
+            findMany: jest.fn().mockResolvedValue([
+                {
+                    id: 'batch-fish',
+                    batchNumber: 'FISH-1',
+                    lotNumber: '123123123',
+                    expiryDate: null,
+                },
+            ]),
+            create: jest.fn(),
+        }
+
+        await expect(
+            service.resolveExternalLineTracking(
+                'm-vat',
+                '123123123',
+                '123123123',
+                true,
+            ),
+        ).resolves.toMatchObject({
+            batchId: 'batch-fish',
+            batchNumber: 'FISH-1',
+            lotNumber: '123123123',
+        })
+        expect(service.prisma.mmBatch.create).not.toHaveBeenCalled()
+    })
+
+    it('does not create a batch while the sale form is only previewing', async () => {
+        const service = makeService() as unknown as {
+            resolveExternalLineTracking: (
+                materialId: string,
+                batchNumber?: string,
+                lotNumber?: string,
+                createIfMissing?: boolean,
+            ) => Promise<Record<string, unknown>>
+            prisma: {
+                mmBatch: { findMany: jest.Mock; create: jest.Mock }
+            }
+        }
+        service.prisma.mmBatch = {
+            findMany: jest.fn().mockResolvedValue([]),
+            create: jest.fn(),
+        }
+
+        await expect(
+            service.resolveExternalLineTracking(
+                'm-vat',
+                '123123123',
+                '123123123',
+                false,
+            ),
+        ).resolves.toMatchObject({
+            batchId: null,
+            batchNumber: '123123123',
+            lotNumber: '123123123',
+        })
+        expect(service.prisma.mmBatch.create).not.toHaveBeenCalled()
     })
 })
 
@@ -1059,6 +1163,45 @@ describe('ExtPlatformTransactionService stock movement on approval', () => {
                 }),
             ]),
         )
+    })
+
+    it('does not scope MM reservation to line batch hints', async () => {
+        const { service, reservations, prisma } = makeStatusService({
+            tx: {
+                status: 'DRAFT',
+                fulfillmentStatus: 'UNFULFILLED',
+                packingVerifiedAt: null,
+            },
+        })
+        const originalFind =
+            prisma.sdExtPlatformTransaction.findUnique.getMockImplementation()
+        let includeCalls = 0
+        prisma.sdExtPlatformTransaction.findUnique.mockImplementation(
+            async (args: { include?: { lines?: unknown } }) => {
+                const result = await originalFind!(args)
+                if (args?.include?.lines && result?.lines?.length) {
+                    includeCalls += 1
+                    if (includeCalls >= 3) {
+                        return {
+                            ...result,
+                            lines: result.lines.map(
+                                (line: { batchId: string | null }) => ({
+                                    ...line,
+                                    batchId: 'batch-without-stock',
+                                    batchNumber: '8002359',
+                                }),
+                            ),
+                        }
+                    }
+                }
+                return result
+            },
+        )
+
+        await service.confirmOrder('tx-1', { warehouseId: 'wh-1' }, 'user-1')
+
+        const payload = reservations.createIdempotent.mock.calls[0][0]
+        expect(payload.lines[0]).not.toHaveProperty('batchId')
     })
 
     it('uses a new reservation idempotency key after a released reservation', async () => {
@@ -1526,6 +1669,59 @@ describe('ExtPlatformTransactionService stock movement on approval', () => {
                 shipmentId: 'ship-3',
                 carrierId: 'carrier-dhl',
                 trackingNumber: 'TEST',
+            }),
+            'user-1',
+        )
+    })
+
+    it('releases a third-party courier package when tracking and waybill are blank', async () => {
+        const consignments = {
+            ensureBookedForExternalPlatform: jest.fn(),
+        }
+        const { service } = makeStatusService({ consignments })
+
+        await expect(
+            service.readyForDispatch(
+                'tx-1',
+                {
+                    fulfillmentMethod: 'THIRD_PARTY_COURIER',
+                    carrierId: 'carrier-flash',
+                    courierName: 'Flash Express',
+                },
+                'user-1',
+            ),
+        ).resolves.toBeDefined()
+        expect(
+            consignments.ensureBookedForExternalPlatform,
+        ).not.toHaveBeenCalled()
+    })
+
+    it('books a third-party courier from the waybill when no tracking number is entered', async () => {
+        const consignments = {
+            ensureBookedForExternalPlatform: jest.fn().mockResolvedValue({
+                carrier: { name: 'Flash Express' },
+                trackingNumber: 'WB-100',
+            }),
+        }
+        const { service } = makeStatusService({ consignments })
+
+        await service.readyForDispatch(
+            'tx-1',
+            {
+                fulfillmentMethod: 'THIRD_PARTY_COURIER',
+                carrierId: 'carrier-flash',
+                courierName: 'Flash Express',
+                shippingLabelRef: 'WB-100',
+            },
+            'user-1',
+        )
+
+        expect(
+            consignments.ensureBookedForExternalPlatform,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                carrierId: 'carrier-flash',
+                trackingNumber: 'WB-100',
             }),
             'user-1',
         )

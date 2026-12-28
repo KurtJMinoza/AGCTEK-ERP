@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import classNames from '@/utils/classNames'
 import SdDataTable from './SdDataTable'
 import type {
@@ -28,7 +28,18 @@ export default function MonthlyCollectionDetailTable({
     loading,
     className,
 }: Props) {
-    const rows = month.rows ?? []
+    const rows = useMemo(() => month.rows ?? [], [month.rows])
+    const [page, setPage] = useState(1)
+    const [pageSize, setPageSize] = useState(25)
+    const visiblePage = Math.min(
+        page,
+        Math.max(1, Math.ceil(rows.length / pageSize)),
+    )
+    const pagedRows = useMemo(() => {
+        const start = (visiblePage - 1) * pageSize
+        return rows.slice(start, start + pageSize)
+    }, [rows, visiblePage, pageSize])
+
     const columns = useMemo(
         () => buildMonthlyCollectionDetailColumns(month),
         [month],
@@ -55,10 +66,15 @@ export default function MonthlyCollectionDetailTable({
             <MonthlyCollectionTenderLegend />
             <SdDataTable<MonthlyCollectionRow>
                 columns={columns}
-                data={rows}
+                data={pagedRows}
                 loading={loading}
                 wide
-                hidePagination={rows.length <= 25}
+                pagingData={{ total: rows.length, pageIndex: visiblePage, pageSize }}
+                onPaginationChange={setPage}
+                onSelectChange={(size) => {
+                    setPageSize(size)
+                    setPage(1)
+                }}
                 pageSizes={[25, 50, 100]}
                 tableMinWidthClass="min-w-[1180px]"
                 getRowId={(row) =>

@@ -125,7 +125,7 @@ export class ExtPlatformTransactionLineDto {
     @Min(0)
     unitPrice?: number
 
-    /** Required for an explicit manual price; retained on the line snapshot. */
+    /** Optional legacy audit note for an explicit manual price. */
     @IsOptional()
     @IsString()
     @MaxLength(500)
@@ -338,6 +338,18 @@ export class ExtPlatformStockItemDto {
 
 /** Live MM availability of catalog items for the entry form. */
 export class ExtPlatformStockQueryDto {
+    @IsOptional()
+    @IsString()
+    companyId?: string
+
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
+    @IsOptional()
+    @IsString()
+    warehouseId?: string
+
     @IsArray()
     @ArrayMinSize(1)
     @ArrayMaxSize(2000)
@@ -364,6 +376,14 @@ export class PreviewExtPlatformTransactionDto {
     @IsOptional()
     @IsBoolean()
     isCompanyInventory?: boolean
+
+    @IsOptional()
+    @IsString()
+    branchId?: string
+
+    @IsOptional()
+    @IsString()
+    warehouseId?: string
 
     @IsString()
     @IsNotEmpty()

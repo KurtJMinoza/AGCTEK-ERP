@@ -7,6 +7,7 @@ import {
     HiOutlineCurrencyDollar,
     HiOutlinePencil,
     HiOutlinePlus,
+    HiOutlineSearch,
     HiOutlineTag,
     HiOutlineTrash,
 } from 'react-icons/hi'
@@ -14,6 +15,7 @@ import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import FormDialog from '@/components/shared/FormDialog'
 import Button from '@/components/ui/Button'
 import Input from '@/components/ui/Input'
+import Pagination from '@/components/ui/Pagination'
 import Select from '@/components/ui/Select'
 import Notification from '@/components/ui/Notification'
 import toast from '@/components/ui/toast'
@@ -168,6 +170,74 @@ const humanizeCode = (value: string) =>
         .split('_')
         .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
         .join(' ')
+
+const LIST_PAGE_SIZE_OPTIONS = [10, 25, 50]
+
+function SearchablePaginationControls({
+    label,
+    search,
+    onSearchChange,
+    placeholder,
+    total,
+    page,
+    pageSize,
+    onPageChange,
+    onPageSizeChange,
+}: {
+    label: string
+    search: string
+    onSearchChange: (value: string) => void
+    placeholder: string
+    total: number
+    page: number
+    pageSize: number
+    onPageChange: (value: number) => void
+    onPageSizeChange: (value: number) => void
+}) {
+    const pageCount = Math.max(1, Math.ceil(total / pageSize))
+    const currentPage = Math.min(page, pageCount)
+    const first = total === 0 ? 0 : (currentPage - 1) * pageSize + 1
+    const last = Math.min(currentPage * pageSize, total)
+
+    return (
+        <div className="mb-3 flex flex-col gap-3 rounded-lg border border-gray-200 bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-900/30 sm:flex-row sm:items-center sm:justify-between">
+            <Input
+                className="sm:max-w-md"
+                prefix={<HiOutlineSearch className="text-base" />}
+                aria-label={label}
+                placeholder={placeholder}
+                value={search}
+                onChange={(event) => onSearchChange(event.target.value)}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end">
+                <label className="flex items-center gap-2 text-xs text-gray-500">
+                    Rows
+                    <select
+                        aria-label={`${label} rows per page`}
+                        className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-700 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                        value={pageSize}
+                        onChange={(event) => onPageSizeChange(Number(event.target.value))}
+                    >
+                        {LIST_PAGE_SIZE_OPTIONS.map((size) => (
+                            <option key={size} value={size}>{size}</option>
+                        ))}
+                    </select>
+                </label>
+                <span className="text-xs tabular-nums text-gray-500">
+                    {first}–{last} of {total}
+                </span>
+                {total > pageSize ? (
+                    <Pagination
+                        currentPage={currentPage}
+                        pageSize={pageSize}
+                        total={total}
+                        onChange={onPageChange}
+                    />
+                ) : null}
+            </div>
+        </div>
+    )
+}
 
 const feeClassificationForName = (name: string) => {
     const normalized = name.toLowerCase()
@@ -341,6 +411,12 @@ export default function ExtPlatformSalesSourcesDialog({
     const [shopPrices, setShopPrices] = useState<
         Record<string, ExternalPlatformShopPrice[]>
     >({})
+    const [shopPriceSearch, setShopPriceSearch] = useState<Record<string, string>>({})
+    const [shopPricePage, setShopPricePage] = useState<Record<string, number>>({})
+    const [shopPricePageSize, setShopPricePageSize] = useState<Record<string, number>>({})
+    const [feeRuleSearch, setFeeRuleSearch] = useState<Record<string, string>>({})
+    const [feeRulePage, setFeeRulePage] = useState<Record<string, number>>({})
+    const [feeRulePageSize, setFeeRulePageSize] = useState<Record<string, number>>({})
     const [feeDraft, setFeeDraft] = useState<Record<string, FeeDraft[]>>({})
     const [feeErrors, setFeeErrors] = useState<Record<string, FeeErrors[]>>({})
     const [shopPriceDraft, setShopPriceDraft] = useState<
@@ -892,6 +968,54 @@ export default function ExtPlatformSalesSourcesDialog({
                         {sources
                             .filter((source) => source.id === activeSourceId)
                             .map((source) => {
+                                const sourcePrices = shopPrices[source.id] ?? []
+                                const sourceFees = fees[source.id] ?? []
+                                const priceQuery = (shopPriceSearch[source.id] ?? '').trim().toLowerCase()
+                                const feeQuery = (feeRuleSearch[source.id] ?? '').trim().toLowerCase()
+                                const filteredPrices = sourcePrices.filter((price) =>
+                                    !priceQuery || [
+                                        price.product?.sku,
+                                        price.product?.name,
+                                        price.variant?.sku,
+                                        price.variant?.variantName,
+                                        price.shop?.name,
+                                        companies.find((company) => company.id === price.companyId)?.name,
+                                        price.price,
+                                        price.validFrom,
+                                        price.validTo,
+                                    ].some((value) => String(value ?? '').toLowerCase().includes(priceQuery)),
+                                )
+                                const filteredFeeRules = sourceFees.filter((item) =>
+                                    !feeQuery || [
+                                        item.code,
+                                        item.name,
+                                        item.classification,
+                                        item.applicationScope,
+                                        item.product?.sku,
+                                        item.product?.name,
+                                        item.productCategory,
+                                        item.rate,
+                                        item.fixedAmount,
+                                        item.glAccountCode,
+                                        item.glAccount?.accountCode,
+                                        item.glAccount?.accountName,
+                                        item.offsetAccount?.accountCode,
+                                        item.offsetAccount?.accountName,
+                                        item.offsetDeterminationKey,
+                                        item.taxTreatment,
+                                        item.taxCode?.code,
+                                        item.validFrom,
+                                        item.validTo,
+                                    ].some((value) => String(value ?? '').toLowerCase().includes(feeQuery)),
+                                )
+                                const pricePageSize = shopPricePageSize[source.id] ?? 10
+                                const feePageSize = feeRulePageSize[source.id] ?? 10
+                                const pricePageCount = Math.max(1, Math.ceil(filteredPrices.length / pricePageSize))
+                                const feePageCount = Math.max(1, Math.ceil(filteredFeeRules.length / feePageSize))
+                                const currentPricePage = Math.min(shopPricePage[source.id] ?? 1, pricePageCount)
+                                const currentFeePage = Math.min(feeRulePage[source.id] ?? 1, feePageCount)
+                                const visiblePrices = filteredPrices.slice((currentPricePage - 1) * pricePageSize, currentPricePage * pricePageSize)
+                                const visibleFeeRules = filteredFeeRules.slice((currentFeePage - 1) * feePageSize, currentFeePage * feePageSize)
                                 const feeRows = feeDraft[source.id] ?? [blankFee()]
                                 const feeIndex = Math.min(activeFeeIndex, Math.max(feeRows.length - 1, 0))
                                 const fee = feeRows[feeIndex] ?? blankFee()
@@ -1133,10 +1257,7 @@ export default function ExtPlatformSalesSourcesDialog({
                                                                 : 'rules'}
                                                         </span>
                                                     </div>
-                                                    {(
-                                                        shopPrices[source.id] ??
-                                                        []
-                                                    ).length === 0 ? (
+                                                    {sourcePrices.length === 0 ? (
                                                         <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 px-3 py-4 text-xs text-gray-500 dark:border-gray-600 dark:bg-gray-900/40">
                                                             No active product
                                                             overrides for this
@@ -1145,12 +1266,31 @@ export default function ExtPlatformSalesSourcesDialog({
                                                             the fallback.
                                                         </div>
                                                     ) : (
-                                                        <div className="grid min-w-0 gap-3 xl:grid-cols-2">
-                                                            {(
-                                                                shopPrices[
-                                                                    source.id
-                                                                ] ?? []
-                                                            ).map((price) => (
+                                                        <>
+                                                            <SearchablePaginationControls
+                                                                label="Search active product prices"
+                                                                search={shopPriceSearch[source.id] ?? ''}
+                                                                placeholder="Search product, SKU, variant, company or price..."
+                                                                total={filteredPrices.length}
+                                                                page={currentPricePage}
+                                                                pageSize={pricePageSize}
+                                                                onSearchChange={(value) => {
+                                                                    setShopPriceSearch((current) => ({ ...current, [source.id]: value }))
+                                                                    setShopPricePage((current) => ({ ...current, [source.id]: 1 }))
+                                                                }}
+                                                                onPageChange={(page) => setShopPricePage((current) => ({ ...current, [source.id]: page }))}
+                                                                onPageSizeChange={(pageSize) => {
+                                                                    setShopPricePageSize((current) => ({ ...current, [source.id]: pageSize }))
+                                                                    setShopPricePage((current) => ({ ...current, [source.id]: 1 }))
+                                                                }}
+                                                            />
+                                                            {filteredPrices.length === 0 ? (
+                                                                <div className="rounded-lg border border-dashed border-gray-300 px-3 py-5 text-center text-xs text-gray-500 dark:border-gray-700">
+                                                                    No active prices match this search.
+                                                                </div>
+                                                            ) : (
+                                                                <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+                                                            {visiblePrices.map((price) => (
                                                                 <div
                                                                     key={
                                                                         price.id
@@ -1232,7 +1372,9 @@ export default function ExtPlatformSalesSourcesDialog({
                                                                     </div>
                                                                 </div>
                                                             ))}
-                                                        </div>
+                                                                </div>
+                                                            )}
+                                                        </>
                                                     )}
                                                 </div>
                                             </section>
@@ -1313,15 +1455,33 @@ export default function ExtPlatformSalesSourcesDialog({
       <Button size="sm" variant="solid" disabled={hasFeeErrors || feeRows.length === 0 || feeRows.some((row)=>!row.companyId || !row.productId)} loading={saving === `${source.id}:fee`} onClick={()=>void addFee(source)}>Save {feeRows.length} Fee Rule{feeRows.length === 1 ? '' : 's'}</Button>
     </div>
   </div>
-</div>                                                {(fees[source.id] ?? [])
-                                                    .length ? (
+</div>                                                {sourceFees.length ? (
                                                     <>
+                                                        <SearchablePaginationControls
+                                                            label="Search saved fee rules"
+                                                            search={feeRuleSearch[source.id] ?? ''}
+                                                            placeholder="Search product, SKU, fee, tax, classification or G/L..."
+                                                            total={filteredFeeRules.length}
+                                                            page={currentFeePage}
+                                                            pageSize={feePageSize}
+                                                            onSearchChange={(value) => {
+                                                                setFeeRuleSearch((current) => ({ ...current, [source.id]: value }))
+                                                                setFeeRulePage((current) => ({ ...current, [source.id]: 1 }))
+                                                            }}
+                                                            onPageChange={(page) => setFeeRulePage((current) => ({ ...current, [source.id]: page }))}
+                                                            onPageSizeChange={(pageSize) => {
+                                                                setFeeRulePageSize((current) => ({ ...current, [source.id]: pageSize }))
+                                                                setFeeRulePage((current) => ({ ...current, [source.id]: 1 }))
+                                                            }}
+                                                        />
+                                                        {filteredFeeRules.length === 0 ? (
+                                                            <p className="rounded-lg border border-dashed border-gray-200 px-3 py-5 text-center text-xs text-gray-500 dark:border-gray-700">
+                                                                No saved fee rules match this search.
+                                                            </p>
+                                                        ) : (
+                                                        <>
                                                         <div className="mt-3 grid min-w-0 gap-2 md:hidden">
-                                                            {(
-                                                                fees[
-                                                                    source.id
-                                                                ] ?? []
-                                                            ).map((item) => (
+                                                            {visibleFeeRules.map((item) => (
                                                                 <div
                                                                     key={
                                                                         item.id
@@ -1381,11 +1541,7 @@ export default function ExtPlatformSalesSourcesDialog({
                                                             ))}
                                                         </div>
                                                         <div className="mt-3 grid min-w-0 gap-3 sm:grid-cols-2">
-                                                            {(
-                                                                fees[
-                                                                    source.id
-                                                                ] ?? []
-                                                            ).map((item) => (
+                                                            {visibleFeeRules.map((item) => (
                                                                 <article
                                                                     key={`card-${item.id}`}
                                                                     className="min-w-0 rounded-xl border border-gray-200 bg-white p-3 shadow-sm transition hover:border-primary/40 hover:shadow-md dark:border-gray-700 dark:bg-gray-800/70"
@@ -1581,6 +1737,8 @@ export default function ExtPlatformSalesSourcesDialog({
                                                                 </tbody>
                                                             </table>
                                                         </div>
+                                                        </>
+                                                        )}
                                                     </>
                                                 ) : (
                                                     <p className="mt-3 rounded-lg border border-dashed border-gray-200 px-3 py-3 text-xs text-gray-500 dark:border-gray-700">

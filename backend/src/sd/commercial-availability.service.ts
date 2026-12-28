@@ -80,6 +80,48 @@ export class CommercialAvailabilityService {
      * Company totals for MANY materials in one ledger read. The POS terminal
      * polls this for the whole cart instead of one query per cart line.
      */
+    /**
+     * Pickable ATP for many materials in one warehouse (bin-assigned stock only).
+     */
+    async assertWarehouseMaterialAvailable(input: {
+        companyId: string
+        warehouseId: string
+        materialId: string
+        quantity: number
+        batchId?: string | null
+    }) {
+        return this.inventoryAtp.assertAvailable(
+            input.companyId,
+            input.warehouseId,
+            input.materialId,
+            input.quantity,
+            { batchId: input.batchId ?? undefined },
+        )
+    }
+
+    async getWarehouseMaterialLedgerBatch(
+        companyId: string,
+        warehouseId: string,
+        materialIds: string[],
+    ): Promise<Map<string, CompanyMaterialLedger>> {
+        const unique = [...new Set(materialIds.filter(Boolean))]
+        const result = new Map<string, CompanyMaterialLedger>()
+        if (!unique.length) return result
+        const availability = await this.inventoryAtp.getPickableAvailabilityBatch(
+            companyId,
+            unique.map((materialId) => ({ warehouseId, materialId })),
+        )
+        for (const materialId of unique) {
+            const totals = availability.get(atpPairKey(warehouseId, materialId))
+            result.set(materialId, {
+                onHandQty: totals?.onHand ?? 0,
+                availableQty: Math.max(0, totals?.available ?? 0),
+                reservedQty: totals?.reserved ?? 0,
+            })
+        }
+        return result
+    }
+
     async getCompanyMaterialLedgerBatch(
         companyId: string,
         materialIds: string[],

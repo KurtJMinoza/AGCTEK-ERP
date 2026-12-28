@@ -179,6 +179,8 @@ const SalesOrdersDashboard = () => {
 
     const breadcrumbItems = useMemo(() => buildErpBreadcrumbs(ROUTE_PATH), [])
     const [channel, setChannel] = useState<ChannelFilter>('all')
+    const [page, setPage] = useState(1)
+    const [pageSize, setPageSize] = useState(10)
     const [selectedSnapshot, setSelectedSnapshot] =
         useState<SalesOrderRecord | null>(null)
     const [searchInput, setSearchInput] = useState(filters.search)
@@ -331,6 +333,20 @@ const SalesOrdersDashboard = () => {
                 : orders.filter((order) => order.channel === channel),
         [orders, channel],
     )
+    const pagedOrders = useMemo(() => {
+        const start = (page - 1) * pageSize
+        return visibleOrders.slice(start, start + pageSize)
+    }, [visibleOrders, page, pageSize])
+
+    useEffect(() => {
+        setPage(1)
+    }, [
+        channel,
+        filters.search,
+        filters.dateRange,
+        filters.branchId,
+        filters.companyId,
+    ])
 
     const columns = useMemo<ColumnDef<SalesOrderRecord>[]>(
         () => [
@@ -556,7 +572,10 @@ const SalesOrdersDashboard = () => {
 
             <Tabs
                 value={channel}
-                onChange={(value) => setChannel(value as ChannelFilter)}
+                onChange={(value) => {
+                    setPage(1)
+                    setChannel(value as ChannelFilter)
+                }}
             >
                 <TabList>
                     <TabNav value="all" className="shrink-0 whitespace-nowrap">
@@ -666,10 +685,19 @@ const SalesOrdersDashboard = () => {
             <Card>
                 <SdDataTable
                     columns={columns}
-                    data={visibleOrders}
+                    data={pagedOrders}
                     loading={loading && orders.length === 0}
                     noData={!loading && visibleOrders.length === 0}
-                    hidePagination
+                    pagingData={{
+                        total: visibleOrders.length,
+                        pageIndex: page,
+                        pageSize,
+                    }}
+                    onPaginationChange={setPage}
+                    onSelectChange={(size) => {
+                        setPageSize(size)
+                        setPage(1)
+                    }}
                 />
             </Card>
 

@@ -177,6 +177,7 @@ export class CreateProductFamilyDto {
 
     @IsOptional()
     @IsString()
+    @MaxLength(80)
     brand?: string
 
     @IsOptional()

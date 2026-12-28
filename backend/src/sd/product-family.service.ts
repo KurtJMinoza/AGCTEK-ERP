@@ -105,6 +105,30 @@ export class ProductFamilyService {
                         await this.createVariableVariants(tx, product, dto)
                     }
 
+                    const brand = dto.brand?.trim()
+                    if (brand) {
+                        const linked = await tx.sdProductVariant.findMany({
+                            where: {
+                                productId: product.id,
+                                materialId: { not: null },
+                            },
+                            select: { materialId: true },
+                        })
+                        const materialIds = [
+                            ...new Set(
+                                linked
+                                    .map((row) => row.materialId)
+                                    .filter((id): id is string => Boolean(id)),
+                            ),
+                        ]
+                        if (materialIds.length) {
+                            await tx.mmMaterial.updateMany({
+                                where: { id: { in: materialIds } },
+                                data: { brand },
+                            })
+                        }
+                    }
+
                     return product.id
                 },
                 { timeout: 60_000 },

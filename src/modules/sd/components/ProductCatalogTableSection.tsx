@@ -94,6 +94,7 @@ const ProductCatalogTableSection = ({
     const { canCreate, canUpdate, canDelete } = useResourceAccess('sd.product-catalog')
     const [filterOpen, setFilterOpen] = useState(false)
     const [categoryFilter, setCategoryFilter] = useState('all')
+    const [brandFilter, setBrandFilter] = useState('all')
     const [page, setPage] = useState(1)
     const [pageSize, setPageSize] = useState(10)
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -164,14 +165,57 @@ const ProductCatalogTableSection = ({
         ? categoryFilter
         : 'all'
 
+    const productBrands = (product: SdProductRecord) => {
+        const listed = (product.brands ?? [])
+            .map((value) => value.trim())
+            .filter(Boolean)
+        if (listed.length) return listed
+        const single = product.brand?.trim()
+        return single ? [single] : []
+    }
+
+    /** Brand options come from the brands actually loaded, plus products with none. */
+    const brandOptions = useMemo<FilterOption[]>(() => {
+        const names = new Set<string>()
+        let hasBlank = false
+        for (const product of products) {
+            const brands = productBrands(product)
+            if (!brands.length) hasBlank = true
+            for (const brand of brands) names.add(brand)
+        }
+        return [
+            { value: 'all', label: 'All brands' },
+            ...[...names]
+                .sort((a, b) => a.localeCompare(b))
+                .map((name) => ({ value: name, label: name })),
+            ...(hasBlank ? [{ value: '__none__', label: 'No brand' }] : []),
+        ]
+    }, [products])
+
+    const effectiveBrand = brandOptions.some(
+        (option) => option.value === brandFilter,
+    )
+        ? brandFilter
+        : 'all'
+
     const categoryFilteredProducts = useMemo(
         () =>
-            effectiveCategory === 'all'
-                ? products
-                : products.filter(
-                      (product) => product.category === effectiveCategory,
-                  ),
-        [effectiveCategory, products],
+            products.filter((product) => {
+                if (
+                    effectiveCategory !== 'all' &&
+                    product.category !== effectiveCategory
+                ) {
+                    return false
+                }
+                if (effectiveBrand === 'all') return true
+                const brands = productBrands(product)
+                if (effectiveBrand === '__none__') return brands.length === 0
+                return brands.some(
+                    (brand) =>
+                        brand.toLowerCase() === effectiveBrand.toLowerCase(),
+                )
+            }),
+        [effectiveBrand, effectiveCategory, products],
     )
 
     const sortedProducts = useMemo(() => {
@@ -536,10 +580,10 @@ const ProductCatalogTableSection = ({
                 </div>
             </div>
 
-            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_14rem_auto]">
+            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_12rem_12rem_auto]">
                 <Input
                     prefix={<HiOutlineSearch className="text-lg text-gray-400" />}
-                    placeholder="Search products…"
+                    placeholder="Search products, SKU, or brand…"
                     value={searchInput}
                     onChange={(e) => {
                         onSearchInputChange(e.target.value)
@@ -554,6 +598,17 @@ const ProductCatalogTableSection = ({
                     )}
                     onChange={(option) => {
                         setCategoryFilter(option?.value ?? 'all')
+                        setPage(1)
+                    }}
+                />
+                <Select<FilterOption>
+                    aria-label="Filter by brand"
+                    options={brandOptions}
+                    value={brandOptions.find(
+                        (option) => option.value === effectiveBrand,
+                    )}
+                    onChange={(option) => {
+                        setBrandFilter(option?.value ?? 'all')
                         setPage(1)
                     }}
                 />
@@ -582,6 +637,7 @@ const ProductCatalogTableSection = ({
                             onChange={(option) => {
                                 onCompanyFilterChange(option?.value ?? 'all')
                                 setCategoryFilter('all')
+                                setBrandFilter('all')
                                 setPage(1)
                             }}
                         />
@@ -602,6 +658,7 @@ const ProductCatalogTableSection = ({
                                     value as 'all' | ProductLifecycleStatus,
                                 )
                                 setCategoryFilter('all')
+                                setBrandFilter('all')
                                 setPage(1)
                             }}
                         />

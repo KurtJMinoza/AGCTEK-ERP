@@ -1,6 +1,6 @@
 ﻿'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import Button from '@/components/ui/Button'
 import { AccountingStatusBadge } from '@/components/shared/StatusBadge'
@@ -14,6 +14,7 @@ import {
 } from '@/modules/fico/services/treasuryService'
 import {
     fetchExtPlatformAccounting,
+    fetchExtPlatformSettlementAccounts,
     recordExtPlatformSettlement,
     retryExtPlatformAccounting,
     reverseExtPlatformFeeAccounting,
@@ -33,6 +34,9 @@ const manilaBusinessDate = () =>
         month: '2-digit',
         day: '2-digit',
     }).format(new Date())
+
+const roundSettlementMoney = (value: number) =>
+    Math.round((value + Number.EPSILON) * 100) / 100
 
 const readSettlementAttachment = (file: File) =>
     new Promise<{
@@ -74,10 +78,32 @@ const isEligibleMarketplaceBank = (account: TreasuryAccount) => {
     )
 }
 
+const FULFILLMENT_READY_FOR_PAYOUT = [
+    'SHIPPED',
+    'DELIVERED',
+    'COMPLETED',
+    'APPROVED',
+] as const
+
+const ACCOUNTING_POSTED = new Set(['POSTED', 'PARTIALLY_POSTED'])
+const ACCOUNTING_IN_FLIGHT = new Set([
+    'POSTING',
+    'PENDING',
+    'PROCESSING',
+    'RETRY_SCHEDULED',
+])
+const ACCOUNTING_FAILED = new Set(['POSTING_FAILED', 'FAILED'])
+export const EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT =
+    'erp:ext-platform-accounting-changed'
+
 type Props = {
     transactionId: string
     companyId: string
     status: string
+    accountingPostingStatus?: string | null
+    financialSettlementStatus?: string | null
+    /** Bumps when the parent transaction row changes (e.g. after fulfillment). */
+    syncRevision?: string | null
     feeSnapshots: ExternalPlatformFeeSnapshot[]
     grossAmount: string
     shopId?: string | null
@@ -87,12 +113,18 @@ export default function ExtPlatformAccountingPanel({
     transactionId,
     companyId,
     status,
+    accountingPostingStatus,
+    financialSettlementStatus,
+    syncRevision,
     feeSnapshots,
     grossAmount,
     shopId,
 }: Props) {
     const { can } = usePermissions()
-    const canConfirmPayout = can('fico.accounts-receivable', 'create')
+    // Payout confirmation is part of owning the marketplace sale. It must not
+    // require general FICO AR module access — AWIC cashiers can settle their own
+    // channel sales without being able to open the FICO modules.
+    const canConfirmPayout = can('sd.ext-platform-sales', 'update')
     const canReconcileBank = can('fico.treasury', 'update')
     const canReversePayout = can('fico.journal-reversal', 'create')
     const [loading, setLoading] = useState(true)
@@ -137,35 +169,180 @@ export default function ExtPlatformAccountingPanel({
     const [bankReconLoading, setBankReconLoading] = useState(false)
     const [bankReconSaving, setBankReconSaving] = useState(false)
     const [bankReconError, setBankReconError] = useState<string | null>(null)
+    const snapshotDigestRef = useRef('')
+    const snapshotRequestRef = useRef<symbol | null>(null)
+    const payoutRefreshPending = useRef(false)
+
+    const notifyAccountingChanged = useCallback(() => {
+        window.dispatchEvent(
+            new CustomEvent(EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT, {
+                detail: { transactionId },
+            }),
+        )
+    }, [transactionId])
+
+    const reloadSnapshot = useCallback(
+        async (options?: { silent?: boolean }) => {
+            const request = Symbol()
+            snapshotRequestRef.current = request
+            if (!options?.silent) {
+                setLoading(true)
+                setError(null)
+            }
+            try {
+                const data = await fetchExtPlatformAccounting(
+                    transactionId,
+                    companyId,
+                )
+                if (request !== snapshotRequestRef.current) return
+                setError(null)
+                setSnapshot(data)
+                const digest = JSON.stringify({
+                    accounting:
+                        data.accountingPostingStatus ?? data.accountingStatus,
+                    revenue: data.revenuePostingStatus,
+                    receivable: Boolean(data.receivable),
+                    settlement: data.settlementStatus,
+                    financialSettlement: data.financialSettlementStatus,
+                    actualSettlement: data.actualSettlement,
+                    outstandingReceivable: data.outstandingReceivable,
+                    arClearing: data.arClearingStatus,
+                    fees: data.feePostingStatus,
+                    journals: data.journals?.length ?? 0,
+                    events:
+                        data.accountingEvents?.map(
+                            (event) => `${event.eventType}:${event.status}`,
+                        ) ?? [],
+                })
+                const changed = digest !== snapshotDigestRef.current
+                snapshotDigestRef.current = digest
+                // The dashboard was already notified when the payout committed.
+                if (changed && !payoutRefreshPending.current) {
+                    notifyAccountingChanged()
+                }
+                payoutRefreshPending.current = false
+            } catch (err: unknown) {
+                if (request !== snapshotRequestRef.current) return
+                setSnapshot(null)
+                setError(
+                    payoutRefreshPending.current
+                        ? 'Payout saved. Unable to refresh accounting details.'
+                        : err instanceof Error
+                          ? err.message
+                          : 'Unable to load automatic journal entries.',
+                )
+            } finally {
+                if (request === snapshotRequestRef.current) {
+                    snapshotRequestRef.current = null
+                    setLoading(false)
+                }
+            }
+        },
+        [transactionId, companyId, notifyAccountingChanged],
+    )
 
     useEffect(() => {
-        let active = true
-        void Promise.resolve().then(() => {
-            if (!active) return
-            setLoading(true)
-            setError(null)
-            return fetchExtPlatformAccounting(transactionId, companyId)
-                .then((data) => {
-                    if (active) setSnapshot(data)
-                })
-                .catch((err: unknown) => {
-                    if (active) {
-                        setSnapshot(null)
-                        setError(
-                            err instanceof Error
-                                ? err.message
-                                : 'Unable to load automatic journal entries.',
-                        )
-                    }
-                })
-                .finally(() => {
-                    if (active) setLoading(false)
-                })
-        })
-        return () => {
-            active = false
+        snapshotDigestRef.current = ''
+        payoutRefreshPending.current = false
+    }, [transactionId])
+
+    useEffect(() => {
+        void reloadSnapshot()
+    }, [
+        reloadSnapshot,
+        status,
+        accountingPostingStatus,
+        financialSettlementStatus,
+        syncRevision,
+    ])
+
+    useEffect(() => {
+        const onRefresh = (event: Event) => {
+            const scoped = event as CustomEvent<{ transactionId?: string }>
+            if (
+                scoped.detail?.transactionId &&
+                scoped.detail.transactionId !== transactionId
+            ) {
+                return
+            }
+            void reloadSnapshot({ silent: true })
         }
-    }, [transactionId, companyId])
+        window.addEventListener('erp:fulfillment-changed', onRefresh)
+        return () => {
+            window.removeEventListener('erp:fulfillment-changed', onRefresh)
+        }
+    }, [reloadSnapshot, transactionId])
+
+    const accountingUiCatchUp = useMemo(() => {
+        if (
+            !FULFILLMENT_READY_FOR_PAYOUT.includes(
+                status as (typeof FULFILLMENT_READY_FOR_PAYOUT)[number],
+            )
+        ) {
+            return false
+        }
+        const settlement =
+            snapshot?.financialSettlementStatus ??
+            financialSettlementStatus ??
+            'PENDING'
+        if (settlement !== 'PENDING') return false
+
+        const parentAccounting = (accountingPostingStatus ?? '')
+            .trim()
+            .toUpperCase()
+        const snapshotAccounting = (
+            snapshot?.accountingPostingStatus ??
+            snapshot?.accountingStatus ??
+            ''
+        )
+            .trim()
+            .toUpperCase()
+
+        if (ACCOUNTING_FAILED.has(snapshotAccounting)) return false
+
+        if (ACCOUNTING_IN_FLIGHT.has(snapshotAccounting)) return true
+        if (!ACCOUNTING_POSTED.has(snapshotAccounting)) return true
+        if (
+            ACCOUNTING_POSTED.has(parentAccounting) &&
+            !ACCOUNTING_POSTED.has(snapshotAccounting)
+        ) {
+            return true
+        }
+        if (
+            ACCOUNTING_POSTED.has(snapshotAccounting) &&
+            !snapshot?.receivable
+        ) {
+            return true
+        }
+        const pendingEvents = (snapshot?.accountingEvents ?? []).some(
+            (event) =>
+                !['CONSUMED', 'NOT_REQUIRED', 'FAILED'].includes(
+                    (event.status ?? '').toUpperCase(),
+                ),
+        )
+        if (pendingEvents) return true
+        if (
+            ACCOUNTING_POSTED.has(snapshotAccounting) &&
+            (snapshot?.revenuePostingStatus ?? '').toUpperCase() === 'POSTED' &&
+            (snapshot?.journals?.length ?? 0) === 0
+        ) {
+            return true
+        }
+        return false
+    }, [
+        status,
+        snapshot,
+        accountingPostingStatus,
+        financialSettlementStatus,
+    ])
+
+    useEffect(() => {
+        if (!accountingUiCatchUp) return
+        const timer = window.setInterval(() => {
+            if (!snapshotRequestRef.current) void reloadSnapshot({ silent: true })
+        }, 2000)
+        return () => window.clearInterval(timer)
+    }, [accountingUiCatchUp, reloadSnapshot])
 
     const receivable = snapshot?.receivable
     const selectedTreasuryAccount = treasuryAccounts.find(
@@ -264,9 +441,9 @@ export default function ExtPlatformAccountingPanel({
                 reason: settlementReversalReason.trim(),
                 postingDate: manilaBusinessDate(),
             })
-            setSnapshot(await fetchExtPlatformAccounting(transactionId, companyId))
             setSettlementReversalId('')
             setSettlementReversalReason('')
+            await reloadSnapshot()
         } catch (err) {
             setSettlementReversalError(err instanceof Error ? err.message : 'Unable to reverse marketplace payout.')
         } finally {
@@ -329,7 +506,10 @@ export default function ExtPlatformAccountingPanel({
     const openSettlement = async () => {
         setSettlementError(null)
         try {
-            const accounts = await treasuryService.listAccounts(companyId)
+            const accounts = await fetchExtPlatformSettlementAccounts(
+                transactionId,
+                companyId,
+            )
             const activeBanks = accounts.filter(
                 (account) =>
                     account.accountKind === 'BANK' &&
@@ -373,9 +553,11 @@ export default function ExtPlatformAccountingPanel({
         const deductions = deductibleFees.map((fee) => ({
             snapshotId: fee.id,
             classification: fee.classification,
-            amount: confirmExpected
-                ? Number(fee.estimatedAmount || 0) * feeAllocationRatio
-                : Number(actualDeductionAmounts[fee.id] || 0),
+            amount: roundSettlementMoney(
+                confirmExpected
+                    ? Number(fee.estimatedAmount || 0) * feeAllocationRatio
+                    : Number(actualDeductionAmounts[fee.id] || 0),
+            ),
             description: fee.name,
         }))
         const deductionTotal = deductions.reduce(
@@ -394,9 +576,11 @@ export default function ExtPlatformAccountingPanel({
             grossAllocation - previouslyRecognizedArFees,
             0,
         )
-        const payoutAmount = confirmExpected
-            ? Math.max(0, grossAllocation - deductionTotal)
-            : actualPayoutAmount
+        const payoutAmount = roundSettlementMoney(
+            confirmExpected
+                ? Math.max(0, grossAllocation - deductionTotal)
+                : actualPayoutAmount,
+        )
 
         if (!treasuryAccountId) {
             setSettlementError('Select a receiving bank account to continue.')
@@ -475,10 +659,12 @@ export default function ExtPlatformAccountingPanel({
                 idempotencyKey: settlementIdempotencyKey,
                 ...(attachment ? { attachment } : {}),
             })
-            setSnapshot(
-                await fetchExtPlatformAccounting(transactionId, companyId),
-            )
+            // The payout is committed even if the accounting read fails.
             setSettlementOpen(false)
+            setSnapshot(null)
+            payoutRefreshPending.current = true
+            notifyAccountingChanged()
+            await reloadSnapshot()
         } catch (err) {
             setSettlementError(
                 err instanceof Error
@@ -579,6 +765,14 @@ export default function ExtPlatformAccountingPanel({
                                         >
                                             Confirm payout
                                         </Button>
+                                        {settlementError ? (
+                                            <span
+                                                role="alert"
+                                                className="w-full text-xs text-red-600"
+                                            >
+                                                {settlementError}
+                                            </span>
+                                        ) : null}
                                     </span>
                                 ) : (
                                     <span className="font-medium tabular-nums">
@@ -1453,6 +1647,11 @@ export default function ExtPlatformAccountingPanel({
                     </div>
                 ) : null}
             </Dialog>{' '}
+            {error && !snapshot && !loading ? (
+                <Button size="sm" onClick={() => void reloadSnapshot()}>
+                    Refresh accounting
+                </Button>
+            ) : null}
             <AutomaticJournalSection
                 loading={loading}
                 error={error}

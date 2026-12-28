@@ -63,6 +63,8 @@ const SalesLineReportDialog = ({
     loading = false,
 }: Props) => {
     const [filtersOpen, setFiltersOpen] = useState(false)
+    const [page, setPage] = useState(1)
+    const [pageSize, setPageSize] = useState(25)
     const viewport = useWindowSize()
     const dialogWidth = useMemo(() => {
         const w = viewport.width
@@ -80,6 +82,15 @@ const SalesLineReportDialog = ({
             }),
         [currency, productByName, onParticularClick],
     )
+
+    const visiblePage = Math.min(
+        page,
+        Math.max(1, Math.ceil(rows.length / pageSize)),
+    )
+    const pagedRows = useMemo(() => {
+        const start = (visiblePage - 1) * pageSize
+        return rows.slice(start, start + pageSize)
+    }, [rows, visiblePage, pageSize])
 
     return (
         <>
@@ -145,9 +156,19 @@ const SalesLineReportDialog = ({
                                 hoverable
                                 className={`min-w-max text-xs ${TABLE_SCROLL_CLASS}`}
                                 columns={columns as ColumnDef<unknown>[]}
-                                data={rows}
+                                data={pagedRows}
                                 noData={!rows.length}
-                                hidePagination
+                                pagingData={{
+                                    total: rows.length,
+                                    pageIndex: visiblePage,
+                                    pageSize,
+                                }}
+                                onPaginationChange={setPage}
+                                onSelectChange={(size) => {
+                                    setPageSize(size)
+                                    setPage(1)
+                                }}
+                                pageSizes={[10, 25, 50, 100]}
                                 rowClassName={sdTableRowClassName}
                             />
                         </div>

@@ -26,7 +26,7 @@ describe('SdExtPlatformSettlementService', () => {
             $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
         }
         const reversePayment = jest.fn().mockResolvedValue({ reversalId: 'reversal-je-27', reversalDocumentNumber: 'RV-2026-000099' })
-        const service = new SdExtPlatformSettlementService(
+        const service = new (SdExtPlatformSettlementService as any)(
             prisma as never,
             { assertAccess: jest.fn() } as never,
             {} as never,
@@ -81,7 +81,7 @@ describe('SdExtPlatformSettlementService', () => {
             sdExternalPlatformTransactionFee: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
             $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
         }
-        const service = new SdExtPlatformSettlementService(
+        const service = new (SdExtPlatformSettlementService as any)(
             prisma as never,
             { assertAccess: jest.fn() } as never,
             {} as never,
@@ -139,7 +139,7 @@ describe('SdExtPlatformSettlementService', () => {
             ficoArPayment: { findUnique: jest.fn().mockResolvedValue(null) },
         }
         const ar = { postMarketplaceSettlementCollection: jest.fn() }
-        const service = new SdExtPlatformSettlementService(
+        const service = new (SdExtPlatformSettlementService as any)(
             prisma as never,
             { assertAccess: jest.fn() } as never,
             {} as never,
@@ -239,7 +239,7 @@ describe('SdExtPlatformSettlementService', () => {
             },
             sdMarketplaceSettlementAllocation: { upsert: upsertAllocation },
             sdMarketplaceSettlementDeduction: { createMany: jest.fn() },
-            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1' }) },
+            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1', postingPrecision: 2 }) },
             ficoTreasuryAccount: {
                 findFirst: jest.fn().mockResolvedValue({
                     id: 'bank-26', glAccountId: 'bank-gl', accountKind: 'BANK', currencyCode: 'PHP',
@@ -258,7 +258,7 @@ describe('SdExtPlatformSettlementService', () => {
                 id: 'payment-26',
             }),
         }
-        const service = new SdExtPlatformSettlementService(
+        const service = new (SdExtPlatformSettlementService as any)(
             prisma as never,
             { assertAccess: jest.fn() } as never,
             { resolveDetermination: jest.fn() } as never,
@@ -358,7 +358,7 @@ describe('SdExtPlatformSettlementService', () => {
             },
             sdMarketplaceSettlementAllocation: { upsert: jest.fn().mockResolvedValue({}) },
             sdMarketplaceSettlementDeduction: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
-            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1' }) },
+            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1', postingPrecision: 2 }) },
             ficoGlAccount: {
                 findFirst: jest.fn(async ({ where }: { where?: { id?: string } }) => where?.id === 'bank-gl'
                     ? { id: 'bank-gl' }
@@ -380,7 +380,7 @@ describe('SdExtPlatformSettlementService', () => {
                 return { created: true, duplicate: false, journalEntryId: 'settlement-je-24', paymentNumber: 'MPS-24', id: 'payment-24' }
             }),
         }
-        const service = new SdExtPlatformSettlementService(
+        const service = new (SdExtPlatformSettlementService as any)(
             prisma as never,
             { assertAccess: jest.fn() } as never,
             { resolveDetermination: jest.fn().mockResolvedValue({ glAccountId: 'commission-expense', resolution: { debitLines: [{ glAccountId: 'commission-expense' }] } }) } as never,
@@ -437,14 +437,14 @@ describe('SdExtPlatformSettlementService', () => {
             sdMarketplaceSettlement: { findUnique: jest.fn().mockResolvedValue(null), upsert: jest.fn(({ create }: { create: Record<string, unknown> }) => Promise.resolve({ ...create, id: 'settlement-partial' })), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
             sdMarketplaceSettlementAllocation: { upsert: allocation },
             sdMarketplaceSettlementDeduction: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
-            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa' }) },
+            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa', postingPrecision: 2 }) },
             ficoGlAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'expense', accountCode: 'EXP', accountName: 'Marketplace fee', accountType: 'EXPENSE', isReconciliationAccount: false, accountGroup: { name: 'Marketplace Expense', code: 'MKT_EXP' } }), findUnique: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, accountCode: where.id })) },
             ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank', glAccountId: 'bank-gl', accountCode: 'BANK', accountName: 'Bank', accountKind: 'BANK', currencyCode: 'PHP' }) },
             ficoTaxCode: { findFirst: jest.fn() },
             $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
         }
         const ar = { postMarketplaceSettlementCollection: jest.fn().mockResolvedValue({ created: true, duplicate: false, journalEntryId: 'partial-je', paymentNumber: 'MP-26', id: 'payment-26' }) }
-        const service = new SdExtPlatformSettlementService(prisma as never, { assertAccess: jest.fn() } as never,
+        const service = new (SdExtPlatformSettlementService as any)(prisma as never, { assertAccess: jest.fn() } as never,
             { resolveDetermination: jest.fn().mockResolvedValue({ glAccountId: 'expense', resolution: { debitLines: [{ glAccountId: 'expense' }] } }) } as never, ar as never)
         const result = await service.recordSettlement('ept-partial', {
             companyId: 'company-1', treasuryAccountId: 'bank', settlementDate: '2026-12-09',
@@ -546,7 +546,7 @@ describe('SdExtPlatformSettlementService', () => {
             sdMarketplaceSettlementAllocation: { upsert: jest.fn().mockResolvedValue({}) },
             sdMarketplaceSettlementDeduction: { createMany: createSettlementDeductions },
             ficoCompanyAccountingSettings: {
-                findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1' }),
+                findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1', postingPrecision: 2 }),
             },
             ficoGlAccount: {
                 findFirst: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({
@@ -580,7 +580,7 @@ describe('SdExtPlatformSettlementService', () => {
                 id: 'payment-22',
             }),
         }
-        const service = new SdExtPlatformSettlementService(
+        const service = new (SdExtPlatformSettlementService as any)(
             prisma as never,
             { assertAccess: jest.fn() } as never,
             { resolveDetermination: jest.fn(({ transactionKey }: { transactionKey: string }) => {
@@ -686,7 +686,7 @@ describe('SdExtPlatformSettlementService', () => {
                 upsert: upsertSettlement,
             },
         }
-        const service = new SdExtPlatformSettlementService(
+        const service = new (SdExtPlatformSettlementService as any)(
             prisma as never,
             { assertAccess: jest.fn().mockResolvedValue(undefined) } as never,
             {} as never,
@@ -703,5 +703,132 @@ describe('SdExtPlatformSettlementService', () => {
             actualPayout: 4650,
         }, undefined)).rejects.toThrow(/Retry the fee accounting event before recording payout/i)
         expect(upsertSettlement).not.toHaveBeenCalled()
+    })
+
+    it('does not require PAYMENT_CLEARING determination for fees withheld from the payout', async () => {
+        const resolveDetermination = jest.fn().mockRejectedValue(new Error('no matching rule'))
+        const prisma = {
+            ficoCompanyAccountingSettings: {
+                findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1', postingPrecision: 2 }),
+            },
+            ficoGlAccount: {
+                findFirst: jest.fn().mockResolvedValue({
+                    id: 'fee-expense', accountName: 'Marketplace commission',
+                    accountGroup: { name: 'Expenses', code: 'EXPENSE' },
+                }),
+            },
+        }
+        const service = new (SdExtPlatformSettlementService as any)(
+            prisma as never,
+            { assertAccess: jest.fn() } as never,
+            { resolveDetermination } as never,
+            {} as never,
+            {} as never,
+        )
+
+        const lines = await (service as any).deductionLines([{
+            classification: 'COMMISSION',
+            amount: new D('180'),
+            description: 'Commission Fee (COMMISSION)',
+            taxTreatment: 'NONE',
+            offsetDeterminationKey: 'PAYMENT_CLEARING',
+            taxRate: new D('0'),
+            taxAmount: new D('0'),
+            glAccountId: 'fee-expense',
+            offsetAccountId: null,
+            taxCodeId: null,
+            taxCalculationMethod: 'TAX_EXCLUSIVE',
+            settlementDeductible: true,
+            directSettlementBankGlId: 'bank-gl',
+        }], {
+            companyId: 'company-1',
+            postingDate: new Date('2026-12-12T00:00:00Z'),
+            currencyCode: 'PHP',
+            channelCode: 'SHOPEE',
+            receivableGlId: 'marketplace-ar',
+            postingPrecision: 2,
+        })
+
+        expect(lines).toEqual([{
+            glAccountId: 'fee-expense',
+            debit: new D('180'),
+            credit: new D('0'),
+            description: 'Commission Fee (COMMISSION)',
+        }])
+        expect(resolveDetermination).not.toHaveBeenCalled()
+    })
+
+    it('rounds Shopee fee snapshots to company posting precision before FICO journal posting', async () => {
+        const transaction = {
+            id: 'ept-820',
+            companyId: 'company-1',
+            salesSourceId: 'shopee-source',
+            status: 'COMPLETED',
+            settlementStatus: 'PENDING',
+            grandTotal: new D('1615'),
+            platformFees: new D('286.178'),
+            actualPlatformFees: null,
+            actualPayout: null,
+            settledAt: null,
+            currency: 'PHP',
+            transactionNumber: 'EPT-000820',
+            salesSource: { code: 'SHOPEE', name: 'Shopee' },
+            shop: { defaultSettlementTreasuryAccountId: 'bank-1' },
+            feeSnapshots: [
+                { id: 'fee-commission', code: 'COMMISSION', name: 'Commission Fee', classification: 'COMMISSION', estimatedAmount: new D('161.5'), actualAmount: null, taxTreatment: 'NONE', taxRate: new D('0'), taxAmount: new D('0'), taxCodeId: null, taxCalculationMethod: 'TAX_EXCLUSIVE', glAccountId: 'fee-expense', glAccountCode: '6104', offsetAccountId: null, offsetDeterminationKey: 'PAYMENT_CLEARING', postingStatus: 'NOT_POSTED', recognitionPolicy: 'AT_SETTLEMENT', settlementDeductible: true },
+                { id: 'fee-service', code: 'SERVICE_FEE', name: 'Service Fee', classification: 'SERVICE_FEE', estimatedAmount: new D('72.352'), actualAmount: null, taxTreatment: 'NONE', taxRate: new D('0'), taxAmount: new D('0'), taxCodeId: null, taxCalculationMethod: 'TAX_EXCLUSIVE', glAccountId: 'fee-expense', glAccountCode: '6104', offsetAccountId: null, offsetDeterminationKey: 'PAYMENT_CLEARING', postingStatus: 'NOT_POSTED', recognitionPolicy: 'AT_SETTLEMENT', settlementDeductible: true },
+                { id: 'fee-transaction', code: 'TRANSACTION_FEE', name: 'Transaction Fee', classification: 'TRANSACTION_FEE', estimatedAmount: new D('36.176'), actualAmount: null, taxTreatment: 'NONE', taxRate: new D('0'), taxAmount: new D('0'), taxCodeId: null, taxCalculationMethod: 'TAX_EXCLUSIVE', glAccountId: 'fee-expense', glAccountCode: '6104', offsetAccountId: null, offsetDeterminationKey: 'PAYMENT_CLEARING', postingStatus: 'NOT_POSTED', recognitionPolicy: 'AT_SETTLEMENT', settlementDeductible: true },
+                { id: 'fee-wht', code: 'WITHHOLDING_TAX', name: 'Withholding Tax', classification: 'WITHHOLDING_TAX', estimatedAmount: new D('16.15'), actualAmount: null, taxTreatment: 'CREDITABLE_WITHHOLDING_TAX', taxRate: new D('1'), taxAmount: new D('16.15'), taxCodeId: 'tax-code', taxCalculationMethod: 'TAX_EXCLUSIVE', glAccountId: 'wht-asset', glAccountCode: '1007', offsetAccountId: null, offsetDeterminationKey: 'PAYMENT_CLEARING', postingStatus: 'NOT_POSTED', recognitionPolicy: 'AT_SETTLEMENT', settlementDeductible: true },
+            ],
+            ficoArDocument: {
+                customerId: 'marketplace-customer',
+                reconciliationAccountId: 'marketplace-ar',
+                openItem: { id: 'open-820', openAmount: new D('1615'), reconciliationAccountId: 'marketplace-ar' },
+            },
+        }
+        const postMarketplaceSettlementCollection = jest.fn().mockResolvedValue({ created: true, duplicate: false, journalEntryId: 'je-820', id: 'payment-820' })
+        const prisma: Record<string, unknown> = {
+            sdExtPlatformTransaction: { findUnique: jest.fn().mockResolvedValue(transaction), update: jest.fn().mockResolvedValue({}) },
+            sdExternalPlatformTransactionFee: { update: jest.fn().mockResolvedValue({}) },
+            sdMarketplaceSettlement: {
+                findUnique: jest.fn().mockResolvedValue(null),
+                upsert: jest.fn(({ create }: { create: Record<string, unknown> }) => Promise.resolve({ ...create, id: 'settlement-820', status: 'DRAFT' })),
+                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+            },
+            sdMarketplaceSettlementAllocation: { upsert: jest.fn().mockResolvedValue({}) },
+            sdMarketplaceSettlementDeduction: { createMany: jest.fn().mockResolvedValue({ count: 4 }) },
+            ficoCompanyAccountingSettings: { findFirst: jest.fn().mockResolvedValue({ chartOfAccountsId: 'coa-1', postingPrecision: 2 }) },
+            ficoGlAccount: {
+                findFirst: jest.fn().mockResolvedValue({ id: 'fee-expense', accountCode: '6104', accountName: 'Marketplace fee', accountType: 'EXPENSE', isReconciliationAccount: false, accountGroup: { name: 'Expenses', code: 'EXP' } }),
+                findUnique: jest.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, accountCode: where.id })),
+            },
+            ficoTaxCode: { findFirst: jest.fn().mockResolvedValue({ withholdingReceivableGlAccountId: 'wht-asset', inputTaxGlAccountId: null }) },
+            ficoTreasuryAccount: { findFirst: jest.fn().mockResolvedValue({ id: 'bank-1', glAccountId: 'bank-gl', accountCode: 'BANK', accountName: 'Bank', accountKind: 'BANK', currencyCode: 'PHP', glAccount: { taxCategory: null, accountName: 'Bank', accountGroup: { code: 'BANK', name: 'Bank' } } }) },
+            $transaction: jest.fn(async (callback: (db: unknown) => unknown) => callback(prisma)),
+        }
+        const service = new (SdExtPlatformSettlementService as any)(
+            prisma as never,
+            { assertAccess: jest.fn() } as never,
+            { resolveDetermination: jest.fn() } as never,
+            { postMarketplaceSettlementCollection } as never,
+            {} as never,
+        )
+        await service.recordSettlement('ept-820', {
+            companyId: 'company-1',
+            treasuryAccountId: 'bank-1',
+            settlementDate: '2026-12-14',
+            settlementAmount: 1615,
+            actualPlatformFees: 286.178,
+            actualPayout: 1328.822,
+        }, undefined)
+        const posting = postMarketplaceSettlementCollection.mock.calls[0][0]
+        expect(posting.totalAmount.toString()).toBe('1615')
+        expect(posting.cashAmount.toString()).toBe('1328.82')
+        for (const line of posting.lines) {
+            expect(line.debit.decimalPlaces()).toBeLessThanOrEqual(2)
+            expect(line.credit.decimalPlaces()).toBeLessThanOrEqual(2)
+        }
+        const serviceFeeLine = posting.lines.find((line: { description: string }) => line.description.includes('Service Fee'))
+        expect(serviceFeeLine?.debit.toString()).toBe('72.35')
     })
 })

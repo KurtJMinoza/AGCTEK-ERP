@@ -4,6 +4,7 @@ import {
     assertPostingPrecision,
     assertRequiredDimensions,
     decimalPlaces,
+    quantizePostingAmount,
 } from './fico-phase01-policy'
 
 describe('Phase 01 posting policy', () => {
@@ -19,6 +20,11 @@ describe('Phase 01 posting policy', () => {
             BadRequestException,
         )
         expect(() => assertPostingPrecision([10], 5)).toThrow(/between 0 and 4/)
+    })
+
+    it('quantizePostingAmount rounds marketplace fee splits to posting precision', () => {
+        expect(quantizePostingAmount(87.1808, 2)).toBe(87.18)
+        expect(quantizePostingAmount(72.352, 2)).toBe(72.35)
     })
 
     it('enforces required financial dimensions per account', () => {

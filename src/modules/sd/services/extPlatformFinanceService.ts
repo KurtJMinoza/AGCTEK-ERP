@@ -1,6 +1,7 @@
 import ErpAxiosBase from '@/services/axios/ErpAxiosBase'
 import type { SalesOrderAccountingSnapshot } from './salesOrderFinanceService'
 import { toApiError } from './apiError'
+import type { TreasuryAccount } from '@/modules/fico/services/treasuryService'
 
 export type ExtPlatformReceivableSnapshot = {
     arDocumentId: string | null
@@ -172,6 +173,21 @@ export async function recordExtPlatformSettlement(
         return data
     } catch (error) {
         throw toApiError(error, 'Unable to record marketplace payout.')
+    }
+}
+
+export async function fetchExtPlatformSettlementAccounts(
+    transactionId: string,
+    companyId: string,
+) {
+    try {
+        const { data } = await ErpAxiosBase.get<TreasuryAccount[]>(
+            `/sd/ext-platform/transactions/${encodeURIComponent(transactionId)}/settlement-accounts`,
+            { params: { companyId } },
+        )
+        return data
+    } catch (error) {
+        throw toApiError(error, 'Unable to load marketplace payout bank accounts.')
     }
 }
 

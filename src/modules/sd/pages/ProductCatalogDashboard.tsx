@@ -65,6 +65,7 @@ function buildFamilyInput(values: ProductInput): CreateProductFamilyInput | null
         divisionId: values.divisionId,
         name: values.name,
         description: values.description,
+        brand: values.brand?.trim() || undefined,
         price: values.price,
         originalPrice: values.originalPrice ?? undefined,
         imageUrl: values.imageUrl,

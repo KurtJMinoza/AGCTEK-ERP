@@ -195,6 +195,23 @@ describe('PackingService scanner-first scanning', () => {
         expect(items[0].batchId).toBeNull()
     })
 
+    it('2c. Catalog batch hint does not block packing when the package item is unbatched', async () => {
+        const { service, items } = setup()
+        items[0].material = {
+            ...(items[0].material as Record<string, unknown>),
+            batchManaged: true,
+        }
+        items[0].batchId = null
+
+        const result = await service.scanItem(
+            'pkg-1',
+            { materialId: 'm-1', batchId: 'batch-hint-only', quantity: 1 },
+            user,
+        )
+
+        expect(result.line?.scannedQuantity).toBe(1)
+    })
+
     it('3. Over-scanning is blocked', async () => {
         const { service } = setup()
         await expect(

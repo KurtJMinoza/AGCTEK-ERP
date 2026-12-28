@@ -29,6 +29,18 @@ const money = (value: number) =>
         maximumFractionDigits: 2,
     }).format(value)
 
+/** The API stores the automatic discount per unit; older rows may only have list and net prices. */
+const lineDiscountTotal = (line: PosReceiptData['lines'][number]) => {
+    const recordedPerUnit = Number(line.discountAmount ?? 0)
+    const listUnitPrice = Number(line.listUnitPrice ?? line.unitPrice ?? 0)
+    const netUnitPrice = Number(line.unitPrice ?? 0)
+    const perUnit =
+        recordedPerUnit > 0
+            ? recordedPerUnit
+            : Math.max(0, listUnitPrice - netUnitPrice)
+    return perUnit * Number(line.quantity ?? 0)
+}
+
 const formatQty = (value: number) =>
     Number.isInteger(value)
         ? String(value)
@@ -161,9 +173,8 @@ const POSReceipt = ({
     const monogram = initialsOf(business?.name ?? '') || AWIC_BRAND.initials
     const balance = Number(receipt.outstandingBalance ?? 0)
     const hasBalance = balance > 0.005
-    // Subtotal / total / tendered / change, tax, and product-level discounts
-    // are not printed; the box only holds remaining customer-facing
-    // adjustments and the balance due when there are any.
+    // Line discounts are shown in the items table. The totals box only holds
+    // transaction-level adjustments and the balance due when there are any.
     const hasTotalsBox =
         Boolean(receipt.discountAmount) || hasBalance
     const paymentStatus = String(
@@ -368,16 +379,13 @@ const POSReceipt = ({
                                 )}
                                 title={
                                     line.discountCode
-                                        ? `${line.discountCode}${line.discountName ? ` · ${line.discountName}` : ''}${line.discountType === 'PERCENT' ? ` · ${Number(line.discountValue ?? 0)}%` : ''}`
+                                        ? `${line.discountCode}${line.discountName ? ` · ${line.discountName}` : ''}`
                                         : undefined
                                 }
                             >
-                                {Number(line.discountPerUnit ?? 0) > 0 ? (
+                                {lineDiscountTotal(line) > 0 ? (
                                     <span className="font-semibold text-gray-800">
-                                        -{money(
-                                            Number(line.discountPerUnit ?? 0) *
-                                                Number(line.quantity ?? 1),
-                                        )}
+                                        -{money(lineDiscountTotal(line))}
                                     </span>
                                 ) : (
                                     <span className="text-gray-500">—</span>

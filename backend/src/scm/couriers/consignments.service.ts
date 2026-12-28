@@ -307,6 +307,10 @@ export class ConsignmentsService {
                     ...(to === CourierConsignmentStatus.DELIVERED
                         ? { deliveredAt: occurredAt, ...(podUrl ? { podUrl } : {}) }
                         : {}),
+                    // A cancelled booking must not keep the carrier waybill reserved.
+                    ...(to === CourierConsignmentStatus.CANCELLED
+                        ? { trackingNumber: null }
+                        : {}),
                 },
             })
             if (claim.count === 0) {
@@ -505,6 +509,11 @@ export class ConsignmentsService {
             throw new BadRequestException(`${carrier.name} is not active`)
         }
         await this.assertNotCod(shipment.id, shipment.package?.salesOrderId ?? null)
+        await this.releaseTrackingHeldByClosedSale(
+            carrier.id,
+            trackingNumber,
+            shipment.id,
+        )
 
         try {
             const consignmentId = await this.prisma.$transaction(async (tx) => {
@@ -611,6 +620,115 @@ export class ConsignmentsService {
             },
             performedBy,
         )
+    }
+
+    /**
+     * Drop a waybill from a consignment so another shipment can book it.
+     * History stays on the consignment; only the unique carrier tracking key is cleared.
+     */
+    async releaseShipmentTracking(shipmentId: string, note: string) {
+        const row = await this.prisma.courierConsignment.findUnique({
+            where: { shipmentId },
+            select: { id: true, status: true, trackingNumber: true },
+        })
+        if (!row?.trackingNumber) return
+        const released = row.trackingNumber
+        await this.prisma.courierConsignment.update({
+            where: { id: row.id },
+            data: { trackingNumber: null },
+        })
+        await this.prisma.courierConsignmentEvent.create({
+            data: {
+                consignmentId: row.id,
+                status: row.status,
+                source: CourierEventSource.MANUAL,
+                note: note || `Tracking ${released} released.`,
+            },
+        })
+    }
+
+    /**
+     * A voided external sale, or a cancelled consignment, must not keep the
+     * carrier waybill. An open sale that still owns the number is unchanged.
+     */
+    private async releaseTrackingHeldByClosedSale(
+        carrierId: string,
+        trackingNumber: string,
+        bookingShipmentId: string,
+    ) {
+        const holder = await this.prisma.courierConsignment.findFirst({
+            where: {
+                carrierId,
+                trackingNumber,
+                shipmentId: { not: bookingShipmentId },
+            },
+            select: {
+                id: true,
+                status: true,
+                shipmentId: true,
+                shipment: {
+                    select: {
+                        reference: true,
+                        externalOrderId: true,
+                        sourceDocumentId: true,
+                    },
+                },
+            },
+        })
+        if (!holder) return
+
+        const sales = (
+            this.prisma as PrismaService & {
+                sdExtPlatformTransaction?: PrismaService['sdExtPlatformTransaction']
+            }
+        ).sdExtPlatformTransaction
+        let sale: { transactionNumber: string; status: string } | null = null
+        if (sales) {
+            const or: Prisma.SdExtPlatformTransactionWhereInput[] = [
+                { shipmentId: holder.shipmentId },
+            ]
+            if (holder.shipment?.sourceDocumentId) {
+                or.push({ id: holder.shipment.sourceDocumentId })
+            }
+            if (holder.shipment?.externalOrderId) {
+                or.push({
+                    transactionNumber: holder.shipment.externalOrderId,
+                })
+            }
+            sale = await sales.findFirst({
+                where: { OR: or },
+                select: { transactionNumber: true, status: true },
+            })
+        }
+
+        const saleVoided = sale?.status === 'CANCELLED'
+        const bookingCancelled =
+            holder.status === CourierConsignmentStatus.CANCELLED
+        if (!saleVoided && !bookingCancelled) {
+            if (sale) {
+                throw new ConflictException(
+                    `Tracking number ${trackingNumber} is already used for this carrier on ${sale.transactionNumber} (${sale.status}).`,
+                )
+            }
+            return
+        }
+
+        await this.prisma.courierConsignment.update({
+            where: { id: holder.id },
+            data: { trackingNumber: null },
+        })
+        if (this.prisma.courierConsignmentEvent?.create) {
+            await this.prisma.courierConsignmentEvent.create({
+                data: {
+                    consignmentId: holder.id,
+                    status: holder.status,
+                    source: CourierEventSource.MANUAL,
+                    note: saleVoided
+                        ? `Tracking ${trackingNumber} released because ${sale?.transactionNumber ?? 'the sale'} was voided.`
+                        : `Tracking ${trackingNumber} released from a cancelled consignment.`,
+                },
+            })
+        }
     }
 
     /** Courier COD stays blocked until 3PL remittance exists (Phase 5). */

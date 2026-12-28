@@ -81,6 +81,10 @@ export type SalesOrderRecord = {
     lines: (PricedLine & {
         lineId: string
         divisionId: string | null
+        /** Catalog SRP captured before an automatic line discount. */
+        listUnitPrice: number | null
+        /** Automatic item discount per unit captured at sale time. */
+        discountAmount: number
         /** Commercial snapshot for order history (image may change later). */
         productImage: string | null
         productName: string | null
@@ -204,6 +208,8 @@ type ApiSalesOrderLine = {
     quantity: DecimalString
     unitPrice: DecimalString
     lineTotal: DecimalString
+    listUnitPrice?: DecimalString
+    discountAmount?: DecimalString
     /** Nested MM material from the sales-order include (cost source). */
     material?: { id?: string; standardCost?: DecimalString } | null
     taxClassification?: string | null
@@ -353,6 +359,8 @@ function toRecord(order: ApiSalesOrder): SalesOrderRecord {
             quantity: num(line.quantity),
             unitPrice: num(line.unitPrice),
             lineTotal: num(line.lineTotal),
+            listUnitPrice: numOrNull(line.listUnitPrice ?? null),
+            discountAmount: num(line.discountAmount ?? 0),
             unitCost: num(line.material?.standardCost ?? 0),
             taxClassification: line.taxClassification ?? null,
             taxRate: numOrNull(line.taxRate ?? null),

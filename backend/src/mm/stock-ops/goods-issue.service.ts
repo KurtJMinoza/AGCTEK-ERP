@@ -60,9 +60,15 @@ export class GoodsIssueService {
             dto.sourceDocumentId,
             dto.companyId,
         )
+        const allowUnbatchedBatch =
+            isPosSale || this.allowsUnbatchedBatchManagedSalesIssue(dto)
 
         for (const line of resolvedLines) {
-            await this.validateLinePreconditions(dto, line, isPosSale)
+            await this.validateLinePreconditions(
+                dto,
+                line,
+                allowUnbatchedBatch,
+            )
         }
 
         const docNumber = await this.generateDocNumber('GI')
@@ -185,6 +191,14 @@ export class GoodsIssueService {
             })
             if (!mat) throw new BadRequestException(`Material ${line.materialId} not found`)
             line.uomId = mat.baseUomId
+            if (!line.batchId && line.storageBinId) {
+                line.batchId = await this.resolveBatchIdFromBinBalance(
+                    opts.companyId,
+                    pkg.warehouseId,
+                    line.materialId,
+                    line.storageBinId,
+                )
+            }
         }
 
         return this.create({
@@ -292,6 +306,12 @@ export class GoodsIssueService {
             doc.sourceDocumentId,
             doc.companyId,
         )
+        const allowUnbatchedBatch =
+            isPosSale ||
+            this.allowsUnbatchedBatchManagedSalesIssue({
+                sourceDocumentType: doc.sourceDocumentType,
+                packageId: doc.packageId,
+            })
 
         const lineTxnIds: string[] = []
 
@@ -306,7 +326,11 @@ export class GoodsIssueService {
                 where: { id: line.materialId },
             })
             if (!material) throw new BadRequestException('Material not found')
-            if (material.batchManaged && !line.batchId && !isPosSale) {
+            if (
+                material.batchManaged &&
+                !line.batchId &&
+                !allowUnbatchedBatch
+            ) {
                 throw new BadRequestException('Batch is required for batch-managed material')
             }
             if (material.serialManaged && !line.serialNumberId) {
@@ -361,7 +385,7 @@ export class GoodsIssueService {
                 releaseReservedQuantity: consumeReserved && !isPosSale
                     ? Number(line.quantity)
                     : undefined,
-                ...(isPosSale && !line.batchId
+                ...(allowUnbatchedBatch && !line.batchId
                     ? { allowUnbatchedBatchManaged: true }
                     : {}),
                 idempotencyKey: postingKey('gi', doc.id, line.id),
@@ -912,6 +936,40 @@ export class GoodsIssueService {
         return order?.channel === 'POS' && order.companyId === companyId
     }
 
+    /**
+     * External-platform and verified package sales may issue batch-managed
+     * materials from legacy unbatched on-hand (picked bin, no MM batch row).
+     */
+    private allowsUnbatchedBatchManagedSalesIssue(doc: {
+        sourceDocumentType?: string | null
+        packageId?: string | null
+    }): boolean {
+        if (doc.sourceDocumentType === 'EXT_PLATFORM_SALE') return true
+        if (doc.sourceDocumentType === 'PACKAGE' && doc.packageId) return true
+        return false
+    }
+
+    private async resolveBatchIdFromBinBalance(
+        companyId: string,
+        warehouseId: string,
+        materialId: string,
+        storageBinId: string,
+    ): Promise<string | undefined> {
+        const row = await this.prisma.mmInventoryBalance.findFirst({
+            where: {
+                companyId,
+                warehouseId,
+                materialId,
+                storageBinId,
+                stockStatus: 'UNRESTRICTED',
+                quantity: { gt: 0 },
+            },
+            orderBy: { quantity: 'desc' },
+            select: { batchId: true },
+        })
+        return row?.batchId ?? undefined
+    }
+
     private assertProductionIssueContract(dto: CreateGoodsIssueDto) {
         const productionPath =
             dto.issuePurpose === 'PRODUCTION' ||
@@ -1144,7 +1202,7 @@ export class GoodsIssueService {
     private async validateLinePreconditions(
         dto: CreateGoodsIssueDto,
         line: CreateGoodsIssueDto['lines'][number],
-        isPosSale = false,
+        allowUnbatchedBatch = false,
     ) {
         if (!line.storageBinId) {
             throw new BadRequestException('Each GI line requires storageBinId (source bin)')
@@ -1153,7 +1211,11 @@ export class GoodsIssueService {
             where: { id: line.materialId },
         })
         if (!material) throw new BadRequestException(`Material ${line.materialId} not found`)
-        if (material.batchManaged && !line.batchId && !isPosSale) {
+        if (
+            material.batchManaged &&
+            !line.batchId &&
+            !allowUnbatchedBatch
+        ) {
             throw new BadRequestException('Batch required for batch-managed material')
         }
         if (material.serialManaged && !line.serialNumberId) {

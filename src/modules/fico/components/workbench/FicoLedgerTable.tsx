@@ -1,11 +1,22 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import classNames from '@/utils/classNames'
 import FicoResponsiveTable, { type ColumnDef } from '../FicoResponsiveTable'
 import { FicoTableToolbar } from './FicoWorkbenchChrome'
 
-type FicoLedgerTableProps<T> = {
+type FicoLedgerTableProps<T> = Pick<
+    ComponentProps<typeof FicoResponsiveTable<T>>,
+    | 'mobile'
+    | 'compact'
+    | 'fit'
+    | 'getRowId'
+    | 'instanceId'
+    | 'pagingData'
+    | 'onPaginationChange'
+    | 'onSelectChange'
+    | 'customNoDataIcon'
+> & {
     title?: string
     description?: string
     toolbar?: ReactNode
@@ -30,6 +41,7 @@ export default function FicoLedgerTable<T>({
     hidePagination,
     tableMinWidthClass = 'min-w-[960px]',
     className,
+    ...tableProps
 }: FicoLedgerTableProps<T>) {
     return (
         <div
@@ -54,6 +66,7 @@ export default function FicoLedgerTable<T>({
                 )}
             >
                 <FicoResponsiveTable
+                    {...tableProps}
                     columns={columns}
                     data={data}
                     loading={loading}

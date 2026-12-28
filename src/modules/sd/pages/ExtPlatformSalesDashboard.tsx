@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dayjs from 'dayjs'
 import {
     HiOutlineBan,
@@ -43,6 +43,7 @@ import {
 } from '../components/extPlatformTableUi'
 import ExtPlatformTransactionDialog from '../components/ExtPlatformTransactionDialog'
 import ExtPlatformTransactionDetailDialog from '../components/ExtPlatformTransactionDetailDialog'
+import { EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT } from '../components/ExtPlatformAccountingPanel'
 import ExtPlatformSalesSourcesDialog from '../components/ExtPlatformSalesSourcesDialog'
 import {
     isExternalPlatformSource,
@@ -143,7 +144,12 @@ export default function ExtPlatformSalesDashboard() {
 
     // ── Load transactions ──
 
+    const listRequest = useRef(0)
+    const summaryRequest = useRef(0)
+    const detailRequest = useRef(0)
+
     const loadTransactions = useCallback(async () => {
+        const request = ++listRequest.current
         setLoading(true)
         try {
             const params: Record<string, string | number> = { limit: 200 }
@@ -152,12 +158,13 @@ export default function ExtPlatformSalesDashboard() {
             if (filterStatus) params.status = filterStatus
             if (search) params.search = search
             const result = await fetchExtPlatformTransactions(params)
+            if (request !== listRequest.current) return
             setTransactions(result.data)
             setTotal(result.total)
         } catch {
             // silent
         } finally {
-            setLoading(false)
+            if (request === listRequest.current) setLoading(false)
         }
     }, [filterCompany, filterSource, filterStatus, search])
 
@@ -168,12 +175,13 @@ export default function ExtPlatformSalesDashboard() {
     // ── Load summary ──
 
     const loadSummary = useCallback(async () => {
+        const request = ++summaryRequest.current
         try {
             const params: Record<string, string> = {}
             if (filterCompany) params.companyId = filterCompany
             if (filterSource) params.salesSourceId = filterSource
             const res = await fetchExtPlatformReportSummary(params)
-            setSummary(res)
+            if (request === summaryRequest.current) setSummary(res)
         } catch {
             // silent
         }
@@ -197,6 +205,18 @@ export default function ExtPlatformSalesDashboard() {
 
     // ── Detail ──
 
+    const refreshDetail = useCallback(async (id: string) => {
+        const request = ++detailRequest.current
+        try {
+            const full = await fetchExtPlatformTransaction(id)
+            if (request !== detailRequest.current) return
+            setDetailTx((current) => (current?.id === full.id ? full : current))
+            return full
+        } catch {
+            // Keep the current detail if the refresh fails.
+        }
+    }, [])
+
     /**
      * Opens the detail with the full record. The list does not carry the MM
      * warehouse records, and the detail load is what mirrors MM picking and
@@ -205,18 +225,42 @@ export default function ExtPlatformSalesDashboard() {
     const openDetail = useCallback(
         async (tx: ExtPlatformTransaction) => {
             setDetailTx(tx)
-            try {
-                const full = await fetchExtPlatformTransaction(tx.id)
-                setDetailTx((current) =>
-                    current?.id === full.id ? full : current,
-                )
-                if (full.status !== tx.status) loadTransactions()
-            } catch {
-                // Keep the row snapshot; actions surface any API error.
-            }
+            const full = await refreshDetail(tx.id)
+            if (full && full.status !== tx.status) void loadTransactions()
         },
-        [loadTransactions],
+        [loadTransactions, refreshDetail],
     )
+
+    useEffect(() => {
+        const refreshSales = (transactionId?: string) => {
+            const openId = detailTx?.id
+            if (openId && (!transactionId || transactionId === openId)) {
+                void refreshDetail(openId)
+            }
+            void loadTransactions()
+            void loadSummary()
+        }
+        const refreshFromFulfillment = () => refreshSales()
+        const refreshFromAccounting = (event: Event) => {
+            const scoped = event as CustomEvent<{ transactionId?: string }>
+            refreshSales(scoped.detail?.transactionId)
+        }
+        window.addEventListener('erp:fulfillment-changed', refreshFromFulfillment)
+        window.addEventListener(
+            EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT,
+            refreshFromAccounting,
+        )
+        return () => {
+            window.removeEventListener(
+                'erp:fulfillment-changed',
+                refreshFromFulfillment,
+            )
+            window.removeEventListener(
+                EXT_PLATFORM_ACCOUNTING_CHANGED_EVENT,
+                refreshFromAccounting,
+            )
+        }
+    }, [detailTx?.id, loadTransactions, loadSummary, refreshDetail])
 
     // ── Table columns ──
 

@@ -101,6 +101,7 @@ const WITH_MATERIAL_CATEGORY = {
             },
             material: {
                 select: {
+                    brand: true,
                     standardCost: true,
                     materialCategory: {
                         select: { name: true, imageUrl: true },
@@ -139,6 +140,7 @@ const WITH_MATERIAL_CATEGORY = {
             },
             material: {
                 select: {
+                    brand: true,
                     standardCost: true,
                     materialCategory: {
                         select: { name: true, imageUrl: true },
@@ -875,6 +877,31 @@ export class ProductService {
                             mode: 'insensitive',
                         },
                     },
+                    {
+                        materialAssignments: {
+                            some: {
+                                status: 'ACTIVE',
+                                material: {
+                                    brand: {
+                                        contains: search,
+                                        mode: 'insensitive',
+                                    },
+                                },
+                            },
+                        },
+                    },
+                    {
+                        variants: {
+                            some: {
+                                material: {
+                                    brand: {
+                                        contains: search,
+                                        mode: 'insensitive',
+                                    },
+                                },
+                            },
+                        },
+                    },
                 ],
             })
         }
@@ -1017,10 +1044,63 @@ export class ProductService {
             rawCost === null || rawCost === undefined
                 ? null
                 : Number(rawCost)
+        const brands = [
+            ...assignments.map((row) => row.material.brand),
+            ...variantRows.map((row) => row.material?.brand),
+        ]
+            .map((value) => value?.trim())
+            .filter((value): value is string => Boolean(value))
+            .filter(
+                (value, index, all) =>
+                    all.findIndex(
+                        (other) =>
+                            other.toLowerCase() === value.toLowerCase(),
+                    ) === index,
+            )
+        const brand =
+            primary?.material.brand?.trim() ||
+            primaryVariant?.material?.brand?.trim() ||
+            brands[0] ||
+            null
         const base = category
             ? { ...product, category, categoryImageUrl }
             : product
-        return { ...base, company, standardCost }
+        return { ...base, company, standardCost, brand, brands }
+    }
+
+    /**
+     * Brand is owned by the linked Material Master item. The catalog reads it
+     * and, when the product form sends one, writes it back to those materials.
+     */
+    private async applyLinkedMaterialBrand(
+        productId: string,
+        brand: string | null | undefined,
+        client: Prisma.TransactionClient | PrismaService = this.prisma,
+    ) {
+        if (brand === undefined) return
+        const value = brand?.trim() ? brand.trim() : null
+        const [assignments, variants] = await Promise.all([
+            client.sdProductMaterialAssignment.findMany({
+                where: { productId, status: 'ACTIVE' },
+                select: { materialId: true },
+            }),
+            client.sdProductVariant.findMany({
+                where: { productId, materialId: { not: null } },
+                select: { materialId: true },
+            }),
+        ])
+        const ids = [
+            ...new Set(
+                [...assignments, ...variants]
+                    .map((row) => row.materialId)
+                    .filter((id): id is string => Boolean(id)),
+            ),
+        ]
+        if (!ids.length) return
+        await client.mmMaterial.updateMany({
+            where: { id: { in: ids } },
+            data: { brand: value },
+        })
     }
 
     private async materialCategoryName(materialId: string | undefined) {
@@ -1118,6 +1198,14 @@ export class ProductService {
                             status: 'ACTIVE',
                         },
                     })
+                }
+
+                if (dto.brand?.trim()) {
+                    await this.applyLinkedMaterialBrand(
+                        product.id,
+                        dto.brand,
+                        tx,
+                    )
                 }
 
                 return product
@@ -1280,6 +1368,7 @@ export class ProductService {
         }
 
         await this.prisma.sdProduct.update({ where: { id }, data })
+        await this.applyLinkedMaterialBrand(id, dto.brand)
         const updated = await this.findOne(id)
         if (updated.imageUrl !== current.imageUrl) {
             deleteProductImageByUrl(current.imageUrl)

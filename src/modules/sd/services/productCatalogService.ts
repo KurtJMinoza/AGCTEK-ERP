@@ -25,6 +25,10 @@ export type SdProductRecord = {
     /** MM material standard cost from the primary product ↔ material link. */
     standardCost?: number | null
     category: string
+    /** Brand of the primary linked MM material; null when none is set. */
+    brand?: string | null
+    /** Distinct brands across linked materials (variant products can differ). */
+    brands?: string[]
     /** Category image from the linked MM material category (storefront). */
     categoryImageUrl?: string | null
     imageUrl: string
@@ -78,6 +82,8 @@ export type ProductInput = {
     originalPrice?: number | null
     /** Stock items take the linked MM material's category server-side. */
     category?: string
+    /** Written to the linked MM material. Blank clears the material brand. */
+    brand?: string | null
     imageUrl?: string
     badge?: string | null
     isActive?: boolean
